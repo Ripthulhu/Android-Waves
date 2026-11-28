@@ -14,6 +14,7 @@ import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
+import android.opengl.GLES30;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Build;
@@ -30,6 +31,8 @@ import java.util.HashMap;
 /** Shared wallpaper/dream surface owner. Lifecycle calls arrive on the main thread. */
 final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private static final String TAG = "XMBWallpaper";
+    private static final int EGL_GL_COLORSPACE_KHR = 0x309D;
+    private static final int EGL_GL_COLORSPACE_BT2020_PQ_EXT = 0x3340;
     private static EGLDisplay sharedDisplay = EGL14.EGL_NO_DISPLAY;
     private static int displayUsers;
     private static final HashMap<Integer, WaveScene> scenes = new HashMap<>();
@@ -101,39 +104,51 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         @Override public void onDisplayChanged(int id) {
             if (screen != null && id == screen.getDisplayId()) {
                 timing.setRefreshRate(screen.getRefreshRate());
-                if (motionSensorsRequested && screen.getRotation() != motionRotation) {
+                updateDisplayHdr();
+                if (motionInput != MotionInput.OFF && screen.getRotation() != motionRotation) {
                     motionRotation = screen.getRotation();
-                    phoneMotion.start(motionRotation, SystemClock.elapsedRealtimeNanos());
+                    if (motionInput == MotionInput.WAVE) startMotionSamples();
                 }
             }
         }
     };
     private final SensorManager sensorManager;
+    private final MusicPlayback playback;
+    private final CanyonAudio canyonAudio;
+    private final float[] spectrum = new float[128];
+    private boolean canyonPreview;
     private final PhoneMotion phoneMotion = new PhoneMotion();
-    private final float[] rotationMatrix = new float[9];
-    private Sensor tiltSensor, shakeSensor;
-    private boolean motionSensorsRequested;
+    private final PadSamples padSamples = new PadSamples();
+    private enum MotionInput { OFF, WAVE, CANYON }
+    private MotionInput motionInput = MotionInput.OFF;
+    private int poseSensorType;
     private int motionRotation;
     private final SensorEventListener motionListener = new SensorEventListener() {
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
         @Override public void onSensorChanged(SensorEvent event) {
-            if (!motionSensorsRequested || !visible || !surfaceAvailable || destroyed || failed
+            if (motionInput == MotionInput.OFF || !visible || !surfaceAvailable || destroyed || failed
                     || event.values.length < 3) return;
             float[] values = event.values;
             int type = event.sensor.getType();
-            if (type == Sensor.TYPE_GAME_ROTATION_VECTOR) {
-                for (int i = 0; i < Math.min(values.length, 4); i++)
-                    if (!Float.isFinite(values[i])) return;
-                SensorManager.getRotationMatrixFromVector(rotationMatrix, values);
-                // The gravity row ignores the game sensor's unreferenced yaw drift.
-                phoneMotion.gravity(rotationMatrix[6], rotationMatrix[7], rotationMatrix[8], event.timestamp);
-            } else if (type == Sensor.TYPE_GRAVITY) {
-                phoneMotion.gravity(values[0], values[1], values[2], event.timestamp);
-            } else if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
-                phoneMotion.linearAcceleration(values[0], values[1], values[2], event.timestamp);
+            if (motionInput == MotionInput.CANYON) {
+                if (type == poseSensorType) synchronized (scene) {
+                    if (isRotationSensor(type)) {
+                        if (values.length >= 4)
+                            scene.setCanyonRotationVector(WaveRenderHost.this, motionRotation,
+                                    values[0], values[1], values[2], values[3], event.timestamp);
+                    } else {
+                        scene.setCanyonGravity(WaveRenderHost.this, motionRotation, values[0], values[1], values[2],
+                                event.timestamp, type == Sensor.TYPE_ACCELEROMETER);
+                    }
+                }
+            } else if (type == poseSensorType && values.length >= 4) {
+                phoneMotion.rotationVector(values[0], values[1], values[2], values[3], event.timestamp);
             } else if (type == Sensor.TYPE_ACCELEROMETER) {
-                phoneMotion.accelerometer(values[0], values[1], values[2], event.timestamp,
-                        event.sensor == tiltSensor, event.sensor == shakeSensor);
+                padSamples.acceleration(values[0], values[1], values[2], event.timestamp);
+                if (settings.extraWaveMotion)
+                    phoneMotion.accelerometer(values[0], values[1], values[2], event.timestamp, poseSensorType == 0, true);
+            } else if (type == Sensor.TYPE_GYROSCOPE) {
+                padSamples.gyro(values[2], event.timestamp);
             }
         }
     };
@@ -145,13 +160,15 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private boolean systemColoursChanged;
     private volatile boolean visible, surfaceAvailable, destroyed;
     private final Object scrollLock = new Object();
-    private float scrollOffset = 0.5f, scrollStep;
+    private float scrollX = .5f, scrollY = .5f, scrollXStep, scrollYStep;
     private Surface surface;
     private int width, height;
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
     private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+    private EGLConfig windowConfig;
     private WaveRenderer renderer;
+    private boolean displayHdr, hdrFailed, hdrWindowCapable, outputHdr;
     private boolean failed, retriedContext, sizeChanged, settingsChanged = true;
     private boolean framePosted;
     private boolean screensaver, screensaverChanged = true;
@@ -170,6 +187,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         sensorManager = ownerContext.getSystemService(SensorManager.class);
         thread.start();
         handler = new Handler(thread.getLooper());
+        playback = new MusicPlayback(ownerContext, handler);
+        canyonAudio = new CanyonAudio(ownerContext);
         preferenceListener = (prefs, key) -> {
             if (destroyed) return;
             requestedSettings = WallpaperSettings.read(prefs);
@@ -184,13 +203,32 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             choreographer = Choreographer.getInstance();
             updateSystemColours(colours);
             timing.setRefreshRate(screen.getRefreshRate());
+            updateDisplayHdr();
             updateSettings();
         });
-        if (wallpaper) synchronized (scene) { scene.wallpaperAttached(); }
+        if (wallpaper) synchronized (scene) {
+            scene.wallpaperAttached(this, () -> handler.post(() -> {
+                if (canDrawSurface()) drawFrame(System.nanoTime());
+            }));
+        }
     }
 
     void configurationChanged() {
         if (!destroyed) refreshSystemColours(resolveSystemColours());
+    }
+
+    void previewCanyon(boolean enabled) {
+        handler.post(() -> canyonPreview = enabled);
+    }
+
+    void onWallpaperTap(boolean changeGroup) {
+        handler.post(() -> {
+            synchronized (scene) {
+                if (canRender() && scene.tapCanyon(this, changeGroup)) {
+                    Log.d(TAG, changeGroup ? "Canyon group changed by tap" : "Canyon preset advanced by tap");
+                }
+            }
+        });
     }
 
     void setScreensaver(boolean active) {
@@ -200,9 +238,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     void wakeScreensaver(Runnable onReady) {
         setScreensaver(false, () -> {
             Log.d(TAG, "Dream exit fade submitted");
-            Runnable ready;
-            synchronized (scene) { ready = scene.beginWallpaperHandoff(this, onReady); }
-            if (ready != null) ready.run();
+            Runnable handoff;
+            synchronized (scene) { handoff = scene.beginWallpaperHandoff(this, onReady); }
+            handoff.run();
         });
     }
 
@@ -227,13 +265,12 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         });
     }
 
-    void setOffsets(float xOffset, float xStep) {
-        // Keep the latest offset and page step together without queuing each input event.
-        if (Float.isFinite(xOffset)) {
-            synchronized (scrollLock) {
-                scrollOffset = Math.max(0, Math.min(1, xOffset));
-                scrollStep = xStep;
-            }
+    void setOffsets(float x, float y, float xStep, float yStep) {
+        synchronized (scrollLock) {
+            scrollX = x;
+            scrollY = y;
+            scrollXStep = xStep;
+            scrollYStep = yStep;
         }
     }
 
@@ -251,19 +288,26 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
+        surfaceCreated(holder.getSurface());
+    }
+
+    void surfaceCreated(Surface created) {
         if (destroyed) return;
         surfaceAvailable = true;
-        Surface created = holder.getSurface();
         handler.post(() -> {
             stopFrames();
             releaseEgl();
             surface = created;
-            failed = retriedContext = false;
+            failed = retriedContext = hdrFailed = false;
             updateSurfaceFrameRate();
         });
     }
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        surfaceChanged(w, h);
+    }
+
+    void surfaceChanged(int w, int h) {
         if (destroyed) return;
         handler.post(() -> {
             width = w;
@@ -279,6 +323,10 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceDestroyed();
+    }
+
+    void surfaceDestroyed() {
         surfaceAvailable = false;
         releaseSurface(false);
     }
@@ -288,7 +336,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         destroyed = true;
         visible = false;
         surfaceAvailable = false;
-        if (wallpaper) synchronized (scene) { scene.wallpaperDetached(); }
+        if (wallpaper) synchronized (scene) { scene.wallpaperDetached(this); }
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         displayManager.unregisterDisplayListener(displayListener);
         handler.removeCallbacks(applySettings);
@@ -317,13 +365,18 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private boolean canRender() {
-        return !destroyed && visible && surfaceAvailable && !failed && width > 0 && height > 0
+        return visible && canDrawSurface();
+    }
+
+    private boolean canDrawSurface() {
+        return !destroyed && surfaceAvailable && !failed && width > 0 && height > 0
                 && surface != null && surface.isValid();
     }
 
     private void scheduleFrame() {
         if (!framePosted && canRender()) {
             synchronized (scene) { scene.activate(this, dream); }
+            playback.setListening(settings.musicVisualizer != WallpaperSettings.MUSIC_OFF || canyonPreview);
             updateMotionSensors();
             framePosted = true;
             choreographer.postFrameCallback(frame);
@@ -336,10 +389,15 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         screensaverRendered = null;
         timing.pause();
         synchronized (scene) { scene.deactivate(this); }
+        playback.setListening(false);
+        canyonAudio.stop();
         stopMotionSensors();
     }
 
     private void updateSettings() {
+        if (motionInput == MotionInput.WAVE && settings.extraWaveMotion != requestedSettings.extraWaveMotion)
+            stopMotionSensors();
+        if (settings.hdrMode != requestedSettings.hdrMode) hdrFailed = false;
         settings = requestedSettings;
         timing.setFramesPerSecond(settings.fps);
         settingsChanged = true;
@@ -347,6 +405,26 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         updateMotionSensors();
         updateSurfaceFrameRate();
         scheduleFrame();
+    }
+
+    @SuppressWarnings("deprecation")
+    static boolean supportsHdr10(Display display) {
+        // This getter also filters out HDR formats disabled in the system display settings.
+        Display.HdrCapabilities capabilities = display.getHdrCapabilities();
+        if (capabilities == null) return false;
+        for (int type : capabilities.getSupportedHdrTypes()) {
+            if (type == Display.HdrCapabilities.HDR_TYPE_HDR10) return true;
+        }
+        return false;
+    }
+
+    private void updateDisplayHdr() {
+        boolean capable = supportsHdr10(screen);
+        if (capable == displayHdr) return;
+        displayHdr = capable;
+        hdrFailed = false;
+        failed = false;
+        if (choreographer != null) scheduleFrame();
     }
 
     private void refreshSystemColours(int[] colours) {
@@ -390,11 +468,37 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private void drawFrame(long frameTimeNs) {
+        boolean retryInSdr = false;
         try {
             long submittedFrame;
             // Keep CPU state stable while each surface uploads it; swaps never hold this lock.
             synchronized (scene) {
-                if (renderer == null) createEgl();
+                boolean owner = canRender() && scene.isOwner(this);
+                if (owner) {
+                    int selected = canyonPreview ? WallpaperSettings.MUSIC_CANYON : settings.musicVisualizer;
+                    int mode = playback.mode(selected, canyonPreview ? WallpaperSettings.MUSIC_OFF : scene.visualizer);
+                    canyonAudio.setListening(mode == WallpaperSettings.MUSIC_CANYON);
+                    if (canyonPreview) mode = WallpaperSettings.MUSIC_CANYON;
+                    int prior = scene.visualizer;
+                    scene.setVisualizer(this, mode);
+                    if (prior != scene.visualizer) Log.d(TAG, "Music visualizer changed to " + scene.visualizer);
+                }
+                boolean canUseHdr = displayHdr && !hdrFailed && settings.hdrForScene(true);
+                boolean hdr = canUseHdr && settings.hdrForScene(scene.hasMusicVisualizer());
+                if (renderer != null && hdr && !hdrWindowCapable) releaseEgl();
+                if (renderer == null) {
+                    retryInSdr = canUseHdr;
+                    createEgl(hdr, canUseHdr);
+                } else if (hdr != outputHdr) {
+                    retryInSdr = true;
+                    // Reconnect only the window. The simulation, fades, programs and textures stay live.
+                    require(EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT));
+                    require(EGL14.eglDestroySurface(display, eglSurface));
+                    eglSurface = EGL14.EGL_NO_SURFACE;
+                    attachWindow(hdr);
+                    renderer.setHdr(hdr);
+                }
+                retryInSdr = hdr;
                 if (settingsChanged) {
                     renderer.applySettings(settings);
                     settingsChanged = false;
@@ -411,17 +515,33 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                     renderer.surfaceChanged(width, height);
                     sizeChanged = false;
                 }
-                float offset, step;
-                synchronized (scrollLock) {
-                    offset = scrollOffset;
-                    step = scrollStep;
+                if (!dream) {
+                    synchronized (scrollLock) {
+                        scene.setOffsets(this, scrollX, scrollY, scrollXStep, scrollYStep);
+                    }
                 }
-                if (!dream) scene.setOffset(this, offset, step);
-                if (motionSensorsRequested) phoneMotion.sample(SystemClock.elapsedRealtimeNanos());
-                scene.setPhoneMotion(this, phoneMotion.tiltX(), phoneMotion.tiltY(), phoneMotion.shake());
-                if (scene.isOwner(this)) scene.configure(settings);
-                scene.advance(this, frameTimeNs);
-                renderer.drawFrame(timing.deltaSeconds(frameTimeNs));
+                long previousFrame = scene.frameStamp();
+                if (owner) {
+                    scene.configure(settings);
+                    long sensorTimeNs = 0;
+                    boolean waveInput = motionInput == MotionInput.WAVE;
+                    if (waveInput || scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0
+                            || scene.visualizer == WallpaperSettings.MUSIC_CANYON) {
+                        long now = SystemClock.elapsedRealtimeNanos();
+                        // Sensor time includes suspend, whereas Choreographer uses uptime.
+                        sensorTimeNs = frameTimeNs + (now - System.nanoTime());
+                        if (waveInput && settings.extraWaveMotion) {
+                            phoneMotion.sample(now);
+                            scene.setPhoneMotion(this, phoneMotion.tiltX(), phoneMotion.tiltY(), phoneMotion.shake());
+                        }
+                    }
+                    scene.advance(this, frameTimeNs, waveInput ? padSamples : null, sensorTimeNs);
+                } else {
+                    canyonAudio.stop();
+                }
+                if (owner && scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0) canyonAudio.snapshot(spectrum);
+                renderer.drawFrame(timing.deltaSeconds(frameTimeNs),
+                        owner && previousFrame != scene.frameStamp() ? scene.visualizerDelta : 0, spectrum);
                 submittedFrame = scene.frameStamp();
             }
             if (!EGL14.eglSwapBuffers(display, eglSurface)) {
@@ -445,77 +565,153 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 }
             }
         } catch (RuntimeException error) {
+            releaseEgl();
+            if (retryInSdr && !hdrFailed && canDrawSurface()) {
+                Log.w(TAG, "HDR output unavailable; retrying in SDR", error);
+                hdrFailed = true;
+                timing.pause();
+                drawFrame(frameTimeNs);
+                return;
+            }
             Log.e(TAG, "Wallpaper rendering stopped", error);
             failed = true;
             stopFrames();
-            releaseEgl();
-            return;
         }
     }
 
     private void updateMotionSensors() {
-        boolean wanted = sensorManager != null && canRender()
-                && settings.phoneMotion && settings.motionStrengthPercent > 0;
-        synchronized (scene) { wanted &= scene.isOwner(this); }
-        if (wanted == motionSensorsRequested) return;
+        MotionInput wanted = MotionInput.OFF;
+        if (sensorManager != null && canRender() && settings.phoneMotion && settings.motionStrengthPercent > 0) {
+            synchronized (scene) {
+                if (scene.isOwner(this)) {
+                    if (scene.visualizer == WallpaperSettings.MUSIC_CANYON) wanted = MotionInput.CANYON;
+                    else if (scene.visualizer != WallpaperSettings.MUSIC_GAIA
+                            && (settings.particleCount > 0 || settings.extraWaveMotion)) wanted = MotionInput.WAVE;
+                }
+            }
+        }
+        if (wanted == motionInput) return;
         stopMotionSensors();
-        if (!wanted) return;
-        motionSensorsRequested = true;
+        motionInput = wanted;
+        if (wanted == MotionInput.OFF) return;
         motionRotation = screen.getRotation();
-        phoneMotion.start(motionRotation, SystemClock.elapsedRealtimeNanos());
-        tiltSensor = registerMotionSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-        if (tiltSensor == null) tiltSensor = registerMotionSensor(Sensor.TYPE_GRAVITY);
-        if (tiltSensor == null) tiltSensor = registerMotionSensor(Sensor.TYPE_ACCELEROMETER);
-        shakeSensor = registerMotionSensor(Sensor.TYPE_LINEAR_ACCELERATION);
-        if (shakeSensor == null) {
-            shakeSensor = tiltSensor != null && tiltSensor.getType() == Sensor.TYPE_ACCELEROMETER
-                    ? tiltSensor : registerMotionSensor(Sensor.TYPE_ACCELEROMETER);
+        if (wanted == MotionInput.CANYON) {
+            poseSensorType = registerRotationSensor();
+            if (poseSensorType == 0) {
+                if (registerMotionSensor(Sensor.TYPE_GRAVITY, 20_000)) poseSensorType = Sensor.TYPE_GRAVITY;
+                else if (registerMotionSensor(Sensor.TYPE_ACCELEROMETER, 20_000)) poseSensorType = Sensor.TYPE_ACCELEROMETER;
+            }
+        } else {
+            startMotionSamples();
+            if (settings.extraWaveMotion) poseSensorType = registerRotationSensor();
+            registerMotionSensor(Sensor.TYPE_ACCELEROMETER, 10_000);
+            registerMotionSensor(Sensor.TYPE_GYROSCOPE, 10_000);
         }
     }
 
-    private Sensor registerMotionSensor(int type) {
+    private static boolean isRotationSensor(int type) {
+        return type == Sensor.TYPE_GAME_ROTATION_VECTOR || type == Sensor.TYPE_ROTATION_VECTOR;
+    }
+
+    private int registerRotationSensor() {
+        // Gravity cannot sense a turn around the vertical axis while the phone is upright.
+        if (registerMotionSensor(Sensor.TYPE_GAME_ROTATION_VECTOR, 20_000)) return Sensor.TYPE_GAME_ROTATION_VECTOR;
+        if (registerMotionSensor(Sensor.TYPE_ROTATION_VECTOR, 20_000)) return Sensor.TYPE_ROTATION_VECTOR;
+        return 0;
+    }
+
+    private void startMotionSamples() {
+        long time = SystemClock.elapsedRealtimeNanos();
+        padSamples.start(motionRotation, time);
+        phoneMotion.start(motionRotation, time);
+        synchronized (scene) {
+            if (scene.isOwner(this) && scene.particles != null) scene.particles.clearPadSensors();
+        }
+    }
+
+    private boolean registerMotionSensor(int type, int periodUs) {
         try {
             Sensor sensor = sensorManager.getDefaultSensor(type);
-            if (sensor != null && sensorManager.registerListener(motionListener, sensor, 20_000, handler))
-                return sensor;
+            return sensor != null && sensorManager.registerListener(motionListener, sensor, periodUs, handler);
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "Motion sensor unavailable: " + type, unavailable);
+            return false;
         }
-        return null;
     }
 
     private void stopMotionSensors() {
-        if (motionSensorsRequested) {
-            motionSensorsRequested = false;
+        if (motionInput != MotionInput.OFF) {
+            motionInput = MotionInput.OFF;
+            poseSensorType = 0;
             sensorManager.unregisterListener(motionListener);
         }
-        tiltSensor = shakeSensor = null;
         phoneMotion.stop();
     }
 
-    private void createEgl() {
-        display = acquireDisplay();
+    private EGLConfig chooseConfig(boolean hdr) {
+        int rgb = hdr ? 10 : 8;
         int[] attributes = {
                 EGL14.EGL_RENDERABLE_TYPE, 0x40, // EGL_OPENGL_ES3_BIT
                 EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RED_SIZE, rgb, EGL14.EGL_GREEN_SIZE, rgb,
+                EGL14.EGL_BLUE_SIZE, rgb, EGL14.EGL_ALPHA_SIZE, hdr ? 2 : 8,
                 EGL14.EGL_DEPTH_SIZE, 0, EGL14.EGL_STENCIL_SIZE, 0, EGL14.EGL_NONE
         };
-        EGLConfig[] configs = new EGLConfig[1];
-        int[] count = new int[1];
-        require(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0);
-        context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+        int[] count = {1};
+        if (hdr) require(EGL14.eglChooseConfig(display, attributes, 0, null, 0, 0, count, 0));
+        EGLConfig[] configs = new EGLConfig[count[0]];
+        require(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, configs.length, count, 0));
+        if (count[0] == 0) throw new IllegalStateException("No compatible EGL window config");
+        if (!hdr) return configs[0];
+        int[] size = new int[1];
+        for (int i = 0; i < count[0]; i++) {
+            // eglChooseConfig treats channel sizes as minima. Exclude larger float formats.
+            require(EGL14.eglGetConfigAttrib(display, configs[i], EGL14.EGL_BUFFER_SIZE, size, 0));
+            if (size[0] == 32) return configs[i];
+        }
+        throw new IllegalStateException("No RGB10_A2 EGL window config");
+    }
+
+    private void createEgl(boolean hdr, boolean prepareHdr) {
+        display = acquireDisplay();
+        if (prepareHdr && !hasExtension(EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS),
+                "EGL_EXT_gl_colorspace_bt2020_pq"))
+            throw new IllegalStateException("EGL lacks a BT.2020 PQ window surface");
+        hdrWindowCapable = prepareHdr;
+        windowConfig = chooseConfig(prepareHdr);
+        context = EGL14.eglCreateContext(display, windowConfig, EGL14.EGL_NO_CONTEXT,
                 new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE }, 0);
         require(context != EGL14.EGL_NO_CONTEXT);
-        eglSurface = EGL14.eglCreateWindowSurface(display, configs[0], surface,
-                new int[] { EGL14.EGL_NONE }, 0);
+        attachWindow(hdr);
+        renderer = new WaveRenderer(ownerContext, scene, hdr);
+        sizeChanged = settingsChanged = true;
+        systemColoursChanged = screensaverChanged = true;
+    }
+
+    private void attachWindow(boolean hdr) {
+        int[] colorspace = hdr ? new int[]{EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_BT2020_PQ_EXT, EGL14.EGL_NONE}
+                : new int[]{EGL14.EGL_NONE};
+        eglSurface = EGL14.eglCreateWindowSurface(display, windowConfig, surface, colorspace, 0);
         require(eglSurface != EGL14.EGL_NO_SURFACE);
         require(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context));
         EGL14.eglSwapInterval(display, 1);
-        renderer = new WaveRenderer(ownerContext, scene);
-        sizeChanged = settingsChanged = true;
-        systemColoursChanged = screensaverChanged = true;
+        if (hdr) {
+            int[] value = new int[1];
+            require(EGL14.eglQuerySurface(display, eglSurface, EGL_GL_COLORSPACE_KHR, value, 0));
+            if (value[0] != EGL_GL_COLORSPACE_BT2020_PQ_EXT)
+                throw new IllegalStateException("EGL did not select BT.2020 PQ");
+            GLES30.glGetIntegerv(GLES30.GL_MINOR_VERSION, value, 0);
+            String extensions = GLES30.glGetString(GLES30.GL_EXTENSIONS);
+            if (value[0] < 2 && !hasExtension(extensions, "GL_EXT_color_buffer_half_float")
+                    && !hasExtension(extensions, "GL_EXT_color_buffer_float"))
+                throw new IllegalStateException("GLES lacks half-float color attachments");
+        }
+        outputHdr = hdr;
+        Log.d(TAG, hdr ? "Output: HDR10 (RGB10_A2, BT.2020 PQ)" : "Output: SDR");
+    }
+
+    private static boolean hasExtension(String list, String name) {
+        return list != null && (" " + list + " ").contains(" " + name + " ");
     }
 
     private void require(boolean success) {
@@ -542,5 +738,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         display = EGL14.EGL_NO_DISPLAY;
         context = EGL14.EGL_NO_CONTEXT;
         eglSurface = EGL14.EGL_NO_SURFACE;
+        windowConfig = null;
+        hdrWindowCapable = outputHdr = false;
     }
 }

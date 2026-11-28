@@ -17,7 +17,23 @@ public final class NavigationResponseCheck {
         if (actual != expected) throw new AssertionError(label + ": " + actual + " != " + expected);
     }
     public static void main(String[] args) throws Exception {
+        // 3.01 guest instructions 0x6669c and 0x64a78, mixed-direction case.
+        NavigationResponse mixed = new NavigationResponse();
+        mixed.step(1); mixed.step(2);
+        exact(mixed.strength, 0.05939999967813492, "up keeps building strength");
+        exact(mixed.rotationY, 0, "up clears the horizontal axis");
+        exact(mixed.brownian, 0.06384000182151794, "up adds no Brownian impulse");
+        mixed.step(0);
+        exact(mixed.rotationY, -0.000010290282261848915, "left uses strength accumulated by up");
+        mixed.reset();
+        mixed.step(2); mixed.step(3);
+        exact(mixed.strength, 0.05939999967813492, "down keeps building strength");
+        exact(mixed.brownian, 0, "vertical presses alone cause no Brownian impulse");
+
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
+        // The JS fixture covers the d-pad response alone. The live moving-icon
+        // field has its own capture check.
+        for (int i = 0; i < 4; i++) reference.getJSONArray("particleParams").put(0x8a0 + i, 0);
         JSONObject golden = new JSONObject(Files.readString(Path.of(args[1])));
         JSONArray responses = golden.getJSONArray("responseCases");
         for (int c = 0; c < responses.length(); c++) {

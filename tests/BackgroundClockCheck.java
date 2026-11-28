@@ -15,6 +15,21 @@ public final class BackgroundClockCheck {
         clock.update(time("2026-11-11T12:00:00Z"), UTC, 0, 0);
         assert clock.layers[0] == 10 && clock.layers[2] == 22;
         near(clock.dayTime, 1200); near(clock.nightTime, 0); near(clock.nightDayBlend, 1);
+        near(clock.particleOptics[0], .0464771f);
+        near(clock.particleOptics[1], .201367f);
+        int revision = clock.opticsRevision;
+        clock.update(time("2026-11-11T12:15:00Z"), UTC, 0, 0);
+        assert revision == clock.opticsRevision : "Stable optics need no new uniform upload";
+        // A retained PS3 scene independently gives these four values at an 8.25% dusk-to-night blend.
+        clock.update(time("2026-11-11T19:19:48Z"), UTC, 0, 0);
+        near(clock.particleOptics[0], .0470663f);
+        near(clock.particleOptics[1], .1851898f);
+        near(clock.particleOptics[2], 12.6989222f);
+        near(clock.particleOptics[3], 4.0330749f);
+        clock.update(time("2026-11-11T19:19:48Z"), UTC, 0, 2);
+        near(clock.particleOptics[3], 4.09678f);
+        clock.update(time("2026-11-11T06:00:00Z"), UTC, 0, 0);
+        near(clock.particleOptics[2], 12.0064f);
 
         clock.update(time("2026-03-01T00:30:00Z"), TimeZone.getTimeZone("America/New_York"), 0, 0);
         assert clock.layers[0] == 1 : "Season follows the local date, not UTC";

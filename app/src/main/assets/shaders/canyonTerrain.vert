@@ -1,0 +1,130 @@
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+uniform bool separateRows, smoothTerrain;
+uniform sampler2D heights;
+uniform int newest, joinedRows;
+uniform float progress, slide;
+uniform vec2 lens, terrainScale, detailScale, rowEffect;
+uniform vec3 eye, forward, right, up, lineShape;
+uniform vec4 valley;
+out vec3 world, normal;
+
+float sampleBand(int x, int z) {
+    return texelFetch(heights, ivec2(clamp(x,0,127), (newest + clamp(z,0,127) - 127) & 127), 0).r;
+}
+float band(int x, int z) {
+    float edge = abs(float(clamp(x, 0, 127)) / 64. - 1. - valley.y);
+    float slope = smoothstep(0., 1., (edge - valley.z) * valley.w);
+    return sampleBand(x,z) + valley.x * slope;
+}
+
+// Both the roughness and the release time belong to the cell, including its four corners.
+float releaseHeight(int column, int row) {
+    float edge = float(column) / 64. - 1.;
+    float ahead = max(0., (float(row + 1) - progress - 50. * edge * edge - rowEffect.y) * .01);
+    uint seed = (uint(newest) + uint(row)) * 128u + uint(column) + 1u;
+    seed ^= seed << 13;
+    uint noise = seed * (seed * seed * 15731u + 789221u) + 1376312589u;
+    float random = 1. - float(noise & 2147483647u) / 1073741824.;
+    return random * 500. * ahead * ahead;
+}
+
+// The scan line deforms the terrain as well as changing its colour.
+vec2 lineGain(int z) {
+    float distanceToLine = abs(float(z) - progress - lineShape.x);
+    float stripe = 1. - smoothstep(0., max(.001, detailScale.y), distanceToLine);
+    float height = terrainScale.x + lineShape.y * (stripe + lineShape.z) * cos(distanceToLine * rowEffect.x);
+    return vec2(height * (1. - .2 * stripe), .2 * stripe * terrainScale.x);
+}
+
+float ground(int x, int z, vec2 gain) {
+    return band(x,z) * (gain.x + gain.y);
+}
+
+// Height and its two slopes in grid coordinates, using the original mesh's normal.
+vec3 gridPoint(int x, int z, float release) {
+    vec2 gain = lineGain(z);
+    vec2 frontGain = lineGain(z+1), backGain = lineGain(z-1);
+    vec3 point = vec3(ground(x,z,gain),
+                .5 * (band(x+1,z) - band(x-1,z)) * (gain.x + gain.y),
+                .5 * (ground(x,z+1,frontGain) - ground(x,z-1,backGain)));
+    // Give the lens room where a ridge rises through it. Keep released tiles on their own flight paths.
+    vec2 fromEye = vec2((float(x)-64.-slide)*terrainScale.y, float(z)-progress) - eye.xz;
+    float ceiling = eye.y - 3. + .18*dot(fromEye, fromEye);
+    float excess = point.x-ceiling;
+    if (excess > -1.) {
+        float blend = clamp(.5+.5*excess, 0., 1.);
+        point.x -= blend * (excess + 1. - blend);
+        point.yz = mix(point.yz, .36*fromEye*vec2(terrainScale.y,1.), blend);
+    }
+    point.x += release*gain.x;
+    point.z += .5*release*(frontGain.x-backGain.x);
+    return point;
+}
+
+// Halfway along a cubic Hermite segment. Limit the tangents to keep its height between the ends.
+vec3 midpoint(vec3 a, vec3 b, bool across) {
+    float delta = b.x - a.x;
+    vec2 slopes = across ? vec2(a.y, b.y) : vec2(a.z, b.z);
+    slopes = clamp(slopes, min(0., 3.*delta), max(0., 3.*delta));
+    float h = .5*(a.x + b.x) + .125*(slopes.x - slopes.y);
+    float slope = 1.5*delta - .25*(slopes.x + slopes.y);
+    return across ? vec3(h, slope, .5*(a.z + b.z)) : vec3(h, .5*(a.y + b.y), slope);
+}
+
+vec3 joinedRow(int x, int z, bool halfColumn) {
+    vec3 a = gridPoint(x, z, 0.);
+    if (!halfColumn) return a;
+    vec3 b = gridPoint(x+1, z, 0.);
+    // The neighbouring loose tiles have straight edges.
+    if (z == joinedRows && joinedRows < 127) return .5*(a + b);
+    return midpoint(a, b, true);
+}
+
+void main() {
+    vec2 grid;
+    vec3 point;
+    if (separateRows) {
+        int cellX = gl_InstanceID % 127, cellZ = joinedRows + gl_InstanceID / 127;
+        int x = cellX + gl_VertexID / 2;
+        int z = cellZ + (gl_VertexID & 1);
+        grid = vec2(x,z);
+        point = gridPoint(x,z,releaseHeight(cellX, cellZ));
+    } else if (smoothTerrain) {
+        int col = gl_VertexID % 255, row = gl_VertexID / 255;
+        // Reverse both axes so the same diagonal joins each quad from either camera direction.
+        if (forward.z >= 0.) {
+            col = 254-col;
+            row = 2*joinedRows-row;
+        }
+        grid = .5*vec2(col,row);
+        int x = col / 2, z = row / 2;
+        bool halfColumn = (col & 1) == 1;
+        point = joinedRow(x,z,halfColumn);
+        if ((row & 1) == 1) point = midpoint(point, joinedRow(x,z+1,halfColumn), false);
+    } else {
+        // Two duplicate end vertices join successive rows in the solid part of the mesh.
+        int strip = gl_VertexID / 258;
+        int pair = clamp(gl_VertexID % 258 - 1, 0, 255);
+        int x = pair / 2;
+        int z = strip + (pair & 1);
+        if (forward.z >= 0.) {
+            x = 127-x;
+            z = joinedRows-z;
+        }
+        grid = vec2(x,z);
+        point = gridPoint(x,z,0.);
+    }
+    float dx = max(.05, terrainScale.y);
+    world = vec3((grid.x-64.-slide) * dx, point.x, grid.y-progress);
+    normal = normalize(vec3(-point.y/dx, 1., -point.z));
+    vec3 delta = world-eye;
+    float depth = dot(delta,forward);
+    const float nearPlane = .1, farPlane = 10000.;
+    const float depthScale = (farPlane + nearPlane) / (farPlane - nearPlane);
+    const float depthOffset = -2. * nearPlane * farPlane / (farPlane - nearPlane);
+    gl_Position = vec4(dot(delta,right)*lens.y/lens.x, dot(delta,up)*lens.y, depth*depthScale+depthOffset, depth);
+}

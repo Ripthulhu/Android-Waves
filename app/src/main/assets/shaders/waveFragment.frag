@@ -1,32 +1,31 @@
 #version 300 es
-// Recovered normals and Fresnel lookup, with an explicitly adapted linear
-// material/composite. Sony's encoded-HDR display chain is NOT reproduced here.
-// mediump ALU, the C5's Mali runs fp16 at twice the rate; the geometry
-// inputs stay highp because the clip-space normal is used raw.
+// The Android compositor accepts linear coverage. The native shader writes
+// encoded light to an intermediate render target.
 precision mediump float;
-uniform sampler2D uFresnel;
+uniform highp sampler2D uWaveMaterial;
 uniform vec3 uWave;
+uniform float uMusicTint;
 uniform float uBrightness;
-uniform vec3 uMaterial; // Fresnel coefficient, brightness coefficient, mipmap bias
-in highp vec4 tfPosition;
-in highp vec4 tfNormal;
+in highp vec4 vLightParams;
 in mediump float vEdge;
-layout(location=0) out vec4 outColor;
+in highp float vSourceClipX;
+layout(location=0) out highp vec4 outColor;
 void main() {
-  highp float plen=max(length(tfPosition.xyz),0.000001);
-  highp float nlen=max(length(tfNormal.xyz),0.000001);
-  highp vec3 eye=tfPosition.xyz/plen;
-  float cosine=abs(dot(eye,tfNormal.xyz/nlen));
-  // Edge-on the dot goes to zero, and on a fold that's a region, not a line,
-  // so the sheet dropped out in an oval. Floor it at a slice of the normal's
-  // length so the stretch-based thinning survives but never hits zero.
-  float density=max(abs(dot(eye,tfNormal.xyz)),0.12*nlen)/plen*uMaterial.z;
-  vec2 lut=texture(uFresnel,vec2(cosine*density,0.5)).rg;
+  // The stock preset samples freslut1 across X and the stripe edge across Y.
+  // Its green Fresnel channel is 1, so one bilinear lookup gives both terms.
+  vec2 lut=texture(uWaveMaterial,vLightParams.zw).rg;
   // The original vertex program passes attribute 8.y through TEX1.w;
   // its fragment program multiplies light by that taper before encoding it.
-  float light=density*dot(lut,uMaterial.xy)*vEdge;
+  highp float light=dot(lut,vLightParams.xy)*vEdge;
   // User-selected Wave Lab ceiling; port tuning, not a recovered Sony constant.
   // Keep the existing ceiling on each sheet before additive accumulation.
-  float coverage=min(1.0-exp(-light*5.0),0.30);
-  outColor=vec4(uWave*coverage*uBrightness,coverage);
+  // At a faint edge exp() is close enough to 1 that mediump loses the difference.
+  highp float coverage=min(1.0-exp(-light*5.0),0.30);
+  vec3 tint=uWave;
+  if (uMusicTint>0.0) {
+    // Reference-screen position follows the wave when the launcher pans.
+    float x=clamp(.5+.5*vSourceClipX*gl_FragCoord.w,0.0,1.0);
+    tint=mix(tint,vec3(1.0,.74-.63*x,.85+.16*x),uMusicTint);
+  }
+  outColor=vec4(tint*coverage*uBrightness,coverage);
 }

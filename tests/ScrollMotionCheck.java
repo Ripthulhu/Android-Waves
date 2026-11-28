@@ -6,7 +6,7 @@ public final class ScrollMotionCheck {
     }
 
     private static void navigation(ScrollMotion motion, float offset, float step, int direction) {
-        motion.setOffset(offset, step);
+        motion.setOffsets(offset, 0, step, 0);
         int actual = motion.consumeNavigationDirection();
         assert actual == direction : "Offset " + offset + ", step " + step + ": " + actual + " != " + direction;
         assert motion.consumeNavigationDirection() == 4 : "Consume each accepted change once";
@@ -43,12 +43,12 @@ public final class ScrollMotionCheck {
         navigation(pages, 1, 1e-12f, 4);
         for (int frame = 0; frame < 3; frame++) navigation(pages, 1, 1e-12f, 4);
         navigation(pages, .5f, .5f, 4);
-        pages.setOffset(1, .5f);
+        pages.setOffsets(1, 0, .5f, 0);
         pages.reset();
         assert pages.consumeNavigationDirection() == 4 : "Hide/reset clears pending navigation";
         navigation(pages, 0, .5f, 4); // First post-reset callback baselines without an impulse.
         navigation(pages, .5f, .5f, 1);
-        pages.setOffset(Float.NaN, .5f);
+        pages.setOffsets(Float.NaN, 0, .5f, 0);
         assert pages.consumeNavigationDirection() == 4;
 
         ScrollMotion coalesced = new ScrollMotion();
@@ -58,12 +58,25 @@ public final class ScrollMotionCheck {
         navigation(coalesced, .245f, .5f, 0); // Same rule for a fast reversal.
         navigation(coalesced, .195f, .5f, 0);
 
+        ScrollMotion grid = new ScrollMotion();
+        grid.setOffsets(.5f, .5f, .5f, .5f);
+        grid.setOffsets(.5f, 0, .5f, .5f);
+        assert grid.consumeNavigationDirection() == 2 : "Upper launcher page";
+        grid.setOffsets(.5f, 1, .5f, .5f);
+        assert grid.consumeNavigationDirection() == 3 : "Lower launcher page";
+        grid.setOffsets(.5f, 0, .5f, -1);
+        assert grid.consumeNavigationDirection() == 4 : "Ignore Y without launcher page spacing";
+        grid.setOffsets(.5f, 0, .5f, 1);
+        grid.setOffsets(1, 1, .5f, 1);
+        assert grid.consumeNavigationDirection() == 1 : "One direction for a diagonal transition";
+        assert grid.consumeNavigationDirection() == 4;
+
         for (int fps : new int[] {30, 60}) {
             ScrollMotion swipe = new ScrollMotion();
             int left = 0, right = 0;
             for (int frame = 0; frame <= fps * 2; frame++) {
                 float time = frame / (float) fps;
-                swipe.setOffset(time <= 1 ? time : 2 - time, .5f);
+                swipe.setOffsets(time <= 1 ? time : 2 - time, 0, .5f, 0);
                 int direction = swipe.consumeNavigationDirection();
                 if (direction == 0) left++;
                 if (direction == 1) right++;
@@ -76,20 +89,20 @@ public final class ScrollMotionCheck {
     public static void main(String[] args) {
         navigationChecks();
         ScrollMotion motion = new ScrollMotion();
-        motion.setOffset(.5f);
+        motion.setOffsets(.5f, 0, 0, 0);
         near(motion.pan(4, true, 1), 0); near(motion.speed(1), 1);
-        motion.setOffset(1);
+        motion.setOffsets(1, 0, 0, 0);
         motion.advance(1f / 60);
-        assert motion.pan(4, true, 1) < 0 && motion.pan(4, true, 1) > -3 : "Ease toward the next page";
+        near(motion.pan(4, true, 1), -3); // Consume the latest launcher position without another easing delay.
         assert motion.speed(1) > 1 && motion.speed(1) <= 1.45f;
         near(motion.speed(0), 1);
-        for (int i = 0; i < 180; i++) { motion.setOffset(1); motion.advance(1f / 60); }
+        for (int i = 0; i < 180; i++) { motion.setOffsets(1, 0, 0, 0); motion.advance(1f / 60); }
         near(motion.pan(4, true, 1), -3); near(motion.speed(1), 1);
         near(motion.pan(4, true, .3f), 1.2f);
         near(motion.pan(4, true, 0), 3);
         near(motion.pan(4, false, .3f), 0);
         near(motion.pan(.8f, true, 1), 0);
-        motion.setOffset(0); motion.reset();
+        motion.setOffsets(0, 0, 0, 0); motion.reset();
         near(-4 + motion.pan(4, true, 1), -1); // Original left edge meets the viewport.
         near(motion.pan(4, true, .3f), 3);
         // Every distance starts at the same visible left edge, at any aspect.
@@ -98,18 +111,32 @@ public final class ScrollMotionCheck {
                 near(-aspect + motion.pan(aspect, true, distance), -1);
         }
         near(motion.speed(1), 1);
-        motion.setOffset(.5f); motion.reset();
+        motion.setOffsets(.5f, 0, 0, 0); motion.reset();
         near(motion.pan(4, true, .3f), 2.1f);
-        motion.setOffset(1); motion.reset();
+        motion.setOffsets(1, 0, 0, 0); motion.reset();
         // Default travel remains 1.8 clip units across all three pages.
         near(3 - motion.pan(4, true, .3f), 1.8f);
         near(4 + motion.pan(4, true, 1), 1); // Original right edge meets the viewport.
-        motion.setOffset(Float.NaN); motion.advance(0); motion.advance(Float.NaN);
+        motion.setOffsets(Float.NaN, 0, 0, 0); motion.advance(0); motion.advance(Float.NaN);
         near(motion.pan(4, true, 1), -3); near(motion.speed(1), 1);
 
+        for (int fps : new int[]{30, 60}) {
+            ScrollMotion direct = new ScrollMotion();
+            direct.setOffsets(0, 0, 0, 0);
+            for (int frame = 1; frame <= fps; frame++) {
+                float offset = frame / (float) fps;
+                direct.setOffsets(offset, 0, 0, 0);
+                direct.advance(1f / fps);
+                near(direct.pan(4, true, .3f), (1 - 2 * offset * .3f) * 3);
+            }
+            direct.setOffsets(.99f, 0, 0, 0); // A small reversal must respond on this frame too.
+            direct.advance(1f / fps);
+            near(direct.pan(4, true, .3f), (1 - 2 * .99f * .3f) * 3);
+        }
+
         ScrollMotion thirty = new ScrollMotion(), sixty = new ScrollMotion();
-        thirty.setOffset(0); sixty.setOffset(0);
-        thirty.setOffset(1); sixty.setOffset(1);
+        thirty.setOffsets(0, 0, 0, 0); sixty.setOffsets(0, 0, 0, 0);
+        thirty.setOffsets(1, 0, 0, 0); sixty.setOffsets(1, 0, 0, 0);
         for (int i = 0; i < 6; i++) thirty.advance(1f / 30);
         for (int i = 0; i < 12; i++) sixty.advance(1f / 60);
         near(thirty.pan(4, true, .3f), sixty.pan(4, true, .3f));

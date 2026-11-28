@@ -51,7 +51,11 @@ void main() {
       rgb=clamp(rgb,0.0,1.0)*ambient.x+vec3(ambient.y);
     }
   }
-  // Quantize once at cache precision. Final display has its own single hash.
+  if(uCacheLevels==0.0) {
+    outColor=vec4(rgb,1.0);
+    return;
+  }
+  // Only the fixed-point fallback cache needs rounding here.
   float d=fract(dot(gl_FragCoord.xy,vec2(0.7548776662,0.5698402909)))-0.5;
   // Keep the selected UNORM code valid on nearest and truncating stores.
   vec3 code=floor(clamp(rgb,0.0,1.0)*uCacheLevels+d+0.5);

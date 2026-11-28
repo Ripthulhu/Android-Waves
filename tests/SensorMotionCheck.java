@@ -35,7 +35,115 @@ public final class SensorMotionCheck {
         return motion.tiltX();
     }
 
+    private static long hold(PhoneMotion motion, int hz, long start, double seconds, float x, float y, float z) {
+        int samples = (int) Math.round(hz * seconds);
+        long time = start;
+        for (int i = 1; i <= samples; i++) {
+            time = start + Math.round(i * 1_000_000_000d / hz);
+            motion.gravity(x, y, z, time);
+            motion.sample(time);
+        }
+        return time;
+    }
+
+    private static void canyonRest(int hz) {
+        PhoneMotion motion = new PhoneMotion(true);
+        motion.start(0, START);
+        motion.gravity(0, 0, G, START);
+        float x = G * (float) Math.sin(.27), z = G * (float) Math.cos(.27);
+        long time = hold(motion, hz, START, .20, x, 0, z);
+        assert motion.tiltX() > .45f : "A deliberate tilt should steer promptly";
+        time = hold(motion, hz, time, .54, x, 0, z);
+        float held = motion.tiltX();
+        near(held, .52f, .025f);
+        time = hold(motion, hz, time, 1.6, x, 0, z);
+        float returning = motion.tiltX();
+        near(returning / held, .37f, .11f);
+
+        // Steer further while it is easing home. It must respond from the displayed pose.
+        time = hold(motion, hz, time, 1d / hz, 4.6f, 0, 8.65f);
+        assert motion.tiltX() > returning - .03f && motion.tiltX() < returning + .25f;
+        hold(motion, hz, time, .24, 4.6f, 0, 8.65f);
+        assert motion.tiltX() > returning + .10f : "Motion resumed during recentering";
+
+        motion.start(0, START);
+        motion.gravity(0, 0, G, START);
+        for (int i = 1; i <= 3 * hz; i++) {
+            double angle = Math.toRadians(5) * i / hz;
+            time = START + Math.round(i * 1_000_000_000d / hz);
+            motion.gravity((float) Math.sin(angle) * G, 0, (float) Math.cos(angle) * G, time);
+            motion.sample(time);
+        }
+        assert motion.tiltX() > .47f : "A slow continuous turn must not be mistaken for a hold";
+    }
+
+    private static void canyonTable(int rotation, boolean faceDown) {
+        PhoneMotion motion = new PhoneMotion(true);
+        motion.start(rotation, START);
+        // Start upright before placing it on a table, or turn face-up all the way to face-down.
+        motion.gravity(0, faceDown ? 0 : G, faceDown ? G : 0, START);
+        float sign = faceDown ? -1 : 1;
+        long time = hold(motion, 50, START, 12, 0, 0, sign * G);
+        near(motion.tiltX(), 0, .01f);
+        near(motion.tiltY(), 0, .01f);
+        // Lift one edge by 15 degrees: the screen-vertical axis should steer from the table pose.
+        float y = G * (float) Math.sin(.26);
+        hold(motion, 50, time, .40, rotation == 1 ? -y : 0, rotation == 1 ? 0 : y,
+                sign * G * (float) Math.cos(.26));
+        near(motion.tiltX(), 0, .02f);
+        assert sign * motion.tiltY() > .40f : "Camera must steer relative to its new resting pose";
+    }
+
+    private static void uprightRotation(int rotation) {
+        float half = (float) Math.sqrt(.5);
+        double roll = -rotation * Math.PI / 4;
+        float[] upright = multiply(new float[]{half, 0, 0, half},
+                new float[]{0, 0, (float) Math.sin(roll), (float) Math.cos(roll)});
+        float[] screenRight = {1, 0, -1, 0}, screenUp = {0, 1, 0, -1};
+        float turn = (float) Math.sin(Math.toRadians(10)), scalar = (float) Math.cos(Math.toRadians(10));
+        float[] yaw = {screenUp[rotation] * turn, -screenRight[rotation] * turn, 0, scalar};
+        float[] pitch = {screenRight[rotation] * turn, screenUp[rotation] * turn, 0, scalar};
+
+        PhoneMotion motion = new PhoneMotion(true);
+        motion.start(rotation, START);
+        holdRotation(motion, upright, START, 1);
+        float[] turned = multiply(upright, yaw);
+        long time = holdRotation(motion, turned, START + 20_000_000L, 20);
+        near(motion.tiltX(), .673f, .02f);
+        near(motion.tiltY(), 0, .001f);
+        time = holdRotation(motion, turned, time, 820);
+        neutral(motion);
+
+        holdRotation(motion, multiply(turned, pitch), time, 20);
+        near(motion.tiltX(), 0, .002f);
+        near(motion.tiltY(), .673f, .02f);
+    }
+
+    private static long holdRotation(PhoneMotion motion, float[] q, long start, int samples) {
+        for (int i = 0; i < samples; i++) {
+            long time = start + i * 20_000_000L;
+            // Consecutive reports can use opposite quaternion signs for the same pose.
+            int sign = i % 2 == 0 ? 1 : -1;
+            motion.rotationVector(sign * q[0], sign * q[1], sign * q[2], sign * q[3], time);
+            motion.sample(time);
+        }
+        return start + samples * 20_000_000L;
+    }
+
+    private static float[] multiply(float[] a, float[] b) {
+        return new float[]{
+                a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+                a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+                a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+        };
+    }
+
     public static void main(String[] args) {
+        for (int rotation = 0; rotation < 4; rotation++) uprightRotation(rotation);
+        for (int hz : new int[]{25, 50, 100}) canyonRest(hz);
+        canyonTable(0, false);
+        canyonTable(1, true);
         PhoneMotion motion = new PhoneMotion();
         motion.gravity(G, 0, 0, START);
         motion.linearAcceleration(30, 0, 0, START);

@@ -22,12 +22,21 @@ public final class WallpaperSettings {
     public static final String CUSTOM_SECONDARY = "customSecondary";
     public static final String CUSTOM_TERTIARY = "customTertiary";
     public static final String TIME_MODE = "timeMode";
+    public static final String MUSIC_VISUALIZER = "musicVisualizer";
+    public static final String CANYON_GROUP = "canyonGroup";
+    public static final String CANYON_PRESET = "canyonPreset";
+    public static final String CANYON_SMOOTH_TERRAIN = "canyonSmoothTerrain";
+    public static final String CANYON_FOCUS_SAMPLES = "canyonFocusSamples";
+    public static final int MUSIC_OFF = 0, MUSIC_WAVE = 1, MUSIC_CANYON = 2, MUSIC_GAIA = 3;
     public static final String BRIGHTNESS = "brightnessPercent";
     public static final String FXAA = "fxaa";
+    public static final String HDR = "hdr";
+    public static final int HDR_OFF = 0, HDR_VISUALIZERS = 1, HDR_ALWAYS = 2;
     public static final String PAN_ENABLED = "panEnabled";
     public static final String PAN_DISTANCE = "panDistancePercent";
     public static final String NAVIGATION_PARTICLES = "navigationParticles";
     public static final String PHONE_MOTION = "phoneMotion";
+    public static final String EXTRA_WAVE_MOTION = "extraWaveMotion";
     public static final String MOTION_STRENGTH = "motionStrengthPercent";
     public static final String SCREENSAVER_BACKGROUND = "screensaverBackgroundPercent";
     public static final String SCREENSAVER_WAVE = "screensaverWavePercent";
@@ -36,9 +45,13 @@ public final class WallpaperSettings {
     public final int fps, resolutionPercent, mesh, particleCount;
     public final int waveSpeedPercent, wavePositionPercent, scrollStrengthPercent, panDistancePercent, colourMonth, timeMode, brightnessPercent;
     public final int motionStrengthPercent;
+    public final int musicVisualizer, canyonGroup, canyonPreset;
+    public final boolean canyonSmoothTerrain;
+    public final int canyonFocusSamples;
     public final int lastMonth, customPrimary, customSecondary, customTertiary;
     public final int screensaverBackgroundPercent, screensaverWavePercent, screensaverSparklePercent;
-    public final boolean fxaa, panEnabled, navigationParticles, phoneMotion;
+    public final int hdrMode;
+    public final boolean fxaa, panEnabled, navigationParticles, phoneMotion, extraWaveMotion;
 
     public static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("wallpaper", Context.MODE_PRIVATE);
@@ -49,13 +62,13 @@ public final class WallpaperSettings {
     }
 
     private WallpaperSettings(Map<String, ?> values) {
-        fps = choice(values, FPS, 60, 30, 60);
+        fps = choice(values, FPS, 60, 30, 60, 120);
         resolutionPercent = choice(values, RESOLUTION, 100, 50, 75, 100);
         mesh = choice(values, MESH, 128, 64, 128);
         particleCount = choice(values, PARTICLES, 2000, 0, 500, 1000, 2000);
         waveSpeedPercent = range(values, WAVE_SPEED, 100, 25, 200);
         wavePositionPercent = range(values, WAVE_POSITION, 40, 20, 80);
-        scrollStrengthPercent = range(values, SCROLL_STRENGTH, 20, 0, 100);
+        scrollStrengthPercent = range(values, SCROLL_STRENGTH, 0, 0, 100);
         panDistancePercent = range(values, PAN_DISTANCE, 30, 0, 100);
         colourMonth = range(values, COLOUR_MONTH, COLOUR_SYSTEM, 0, COLOUR_CUSTOM);
         lastMonth = range(values, LAST_MONTH, colourMonth >= 1 && colourMonth <= 12 ? colourMonth : 1, 1, 12);
@@ -63,15 +76,29 @@ public final class WallpaperSettings {
         customSecondary = number(values, CUSTOM_SECONDARY, SystemPalette.FALLBACK_SECONDARY) | 0xff000000;
         customTertiary = number(values, CUSTOM_TERTIARY, SystemPalette.FALLBACK_TERTIARY) | 0xff000000;
         timeMode = range(values, TIME_MODE, 0, 0, 2);
+        musicVisualizer = choice(values, MUSIC_VISUALIZER, MUSIC_WAVE, MUSIC_OFF, MUSIC_WAVE, MUSIC_CANYON, MUSIC_GAIA);
+        canyonGroup = range(values, CANYON_GROUP, 6, 0, CanyonPresets.GROUP_NAMES.length - 1);
+        canyonPreset = range(values, CANYON_PRESET, 0, 0, CanyonPresets.count(canyonGroup) - 1);
+        canyonSmoothTerrain = flag(values, CANYON_SMOOTH_TERRAIN, false);
+        canyonFocusSamples = choice(values, CANYON_FOCUS_SAMPLES, 4, 1, 4, 12);
         brightnessPercent = range(values, BRIGHTNESS, 100, 25, 100);
         fxaa = flag(values, FXAA, true);
+        // Older versions stored a boolean only when someone changed the HDR switch.
+        hdrMode = values.get(HDR) instanceof Boolean oldSwitch
+                ? (oldSwitch ? HDR_ALWAYS : HDR_OFF)
+                : choice(values, HDR, HDR_VISUALIZERS, HDR_OFF, HDR_VISUALIZERS, HDR_ALWAYS);
         panEnabled = flag(values, PAN_ENABLED, true);
         navigationParticles = flag(values, NAVIGATION_PARTICLES, true);
         phoneMotion = flag(values, PHONE_MOTION, true);
+        extraWaveMotion = flag(values, EXTRA_WAVE_MOTION, false);
         motionStrengthPercent = range(values, MOTION_STRENGTH, 100, 0, 100);
         screensaverBackgroundPercent = range(values, SCREENSAVER_BACKGROUND, 0, 0, 100);
         screensaverWavePercent = range(values, SCREENSAVER_WAVE, 50, 0, 100);
         screensaverSparklePercent = range(values, SCREENSAVER_SPARKLE, 100, 0, 100);
+    }
+
+    public boolean hdrForScene(boolean visualizerActive) {
+        return hdrMode == HDR_ALWAYS || (hdrMode == HDR_VISUALIZERS && visualizerActive);
     }
 
     private static int number(Map<String, ?> values, String key, int fallback) {

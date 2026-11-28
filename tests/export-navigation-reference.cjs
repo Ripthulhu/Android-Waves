@@ -27,6 +27,7 @@ const particleCases = [
   {name: 'single right', frames: 180, seconds: Math.fround(1/60), events: [[0,1]]},
   {name: 'repeated and reversed', frames: 240, seconds: Math.fround(1/60), events: Array.from({length: 20}, (_, i) => [i * 3, i < 10 ? 1 : 0])},
   {name: 'two updates per frame', frames: 90, seconds: Math.fround(1/30), events: [[0,0],[3,0],[6,0],[9,1],[12,1],[15,1]]},
+  {name: 'vertical steps between horizontal steps', frames: 60, seconds: Math.fround(1/60), events: [[0,1],[1,2],[2,0],[3,3],[4,1]]},
   {name: 'reset while active', frames: 120, seconds: Math.fround(1/60), events: Array.from({length: 10}, (_, i) => [i, 1]), reset: 12},
   {name: 'disabled while active', frames: 120, seconds: Math.fround(1/60), events: Array.from({length: 10}, (_, i) => [i, 1]), disable: 12}
 ];
@@ -39,6 +40,8 @@ for (const test of particleCases) {
     for (let k = 8; k < 12; k++) records[i * 12 + k] = ref.particles[(i % captured) * 12 + k];
   }
   const particles = new Core.Particles(records, new Core.Parameters(ref.particleParams));
+  // Runtime host baseline excludes the captured worker's one-count sensor delta.
+  particles.params.brownian = Math.fround(.22531099617481232);
   particles.emitter = new Core.Emitter(wave, particles, ref.basis, ref.viewProjection, Birth);
   particles.interaction = new Core.Interaction(particles, Birth);
   const baseline = particles.params.brownian, rotation = particles.params.rotation.slice();

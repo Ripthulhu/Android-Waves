@@ -20,10 +20,46 @@ public final class WallpaperSettingsCheck {
     public static void main(String[] args) {
         Map<String, Object> values = new HashMap<>();
         WallpaperSettings defaults = read(values);
+        check(!defaults.hdrForScene(false) && defaults.hdrForScene(true), "Only visualizers use HDR by default");
+        for (Object off : new Object[]{false, WallpaperSettings.HDR_OFF}) {
+            values.put(WallpaperSettings.HDR, off);
+            WallpaperSettings saved = read(values);
+            check(!saved.hdrForScene(false) && !saved.hdrForScene(true), "HDR off must survive an upgrade");
+        }
+        for (Object always : new Object[]{true, WallpaperSettings.HDR_ALWAYS}) {
+            values.put(WallpaperSettings.HDR, always);
+            WallpaperSettings saved = read(values);
+            check(saved.hdrForScene(false) && saved.hdrForScene(true), "An explicit HDR choice applies to every scene");
+        }
+        for (Object mode : new Object[]{WallpaperSettings.HDR_VISUALIZERS, -1, "true"}) {
+            values.put(WallpaperSettings.HDR, mode);
+            check(read(values).hdrMode == WallpaperSettings.HDR_VISUALIZERS, "Invalid values use the visualizers-only default");
+        }
+        values.remove(WallpaperSettings.HDR);
+        check(defaults.musicVisualizer == WallpaperSettings.MUSIC_WAVE && defaults.canyonGroup == 6
+                && defaults.canyonPreset == 0, "Music starts with Purple wave and the first Blue Canyon scene");
+        Map<String, Object> visualizer = new HashMap<>();
+        check(!defaults.canyonSmoothTerrain && defaults.canyonFocusSamples == 4, "Keep the original Canyon quality on upgrade");
+        visualizer.put(WallpaperSettings.CANYON_FOCUS_SAMPLES, 12);
+        check(!read(visualizer).canyonSmoothTerrain && read(visualizer).canyonFocusSamples == 12,
+                "Focus quality can be selected independently");
+        visualizer.put(WallpaperSettings.CANYON_SMOOTH_TERRAIN, true);
+        visualizer.put(WallpaperSettings.CANYON_FOCUS_SAMPLES, 1);
+        check(read(visualizer).canyonFocusSamples == 1, "Depth of field can be switched off");
+        visualizer.put(WallpaperSettings.CANYON_FOCUS_SAMPLES, 99);
+        check(read(visualizer).canyonSmoothTerrain && read(visualizer).canyonFocusSamples == 4,
+                "Invalid focus settings keep the original filter");
+        visualizer.put(WallpaperSettings.MUSIC_VISUALIZER, WallpaperSettings.MUSIC_GAIA);
+        visualizer.put(WallpaperSettings.CANYON_GROUP, 3);
+        visualizer.put(WallpaperSettings.CANYON_PRESET, 9);
+        check(read(visualizer).musicVisualizer == WallpaperSettings.MUSIC_GAIA && read(visualizer).canyonPreset == 9,
+                "Gaia keeps the selected Canyon scene for later");
+        visualizer.put(WallpaperSettings.CANYON_GROUP, 6);
+        check(read(visualizer).canyonPreset == 3, "Clamp the preset to the selected group size");
         check(defaults.fps == 60 && defaults.resolutionPercent == 100 && defaults.mesh == 128,
                 "High resolution and 60 fps must be the defaults");
         check(defaults.particleCount == 2000 && defaults.waveSpeedPercent == 100
-                && defaults.wavePositionPercent == 40 && defaults.scrollStrengthPercent == 20
+                && defaults.wavePositionPercent == 40 && defaults.scrollStrengthPercent == 0
                 && defaults.panDistancePercent == 30 && defaults.brightnessPercent == 100,
                 "Unexpected motion or brightness defaults");
         check(defaults.colourMonth == WallpaperSettings.COLOUR_SYSTEM && defaults.timeMode == 0 && defaults.fxaa && defaults.panEnabled,
@@ -46,6 +82,9 @@ public final class WallpaperSettingsCheck {
         check(read(values).screensaverBackgroundPercent == 0 && read(values).screensaverWavePercent == 100
                 && read(values).screensaverSparklePercent == 100, "Invalid screen saver levels must be safe");
         check(defaults.phoneMotion && defaults.motionStrengthPercent == 100, "Phone motion must use the selected default strength");
+        check(!defaults.extraWaveMotion, "Shaking moves particles by default");
+        values.put(WallpaperSettings.EXTRA_WAVE_MOTION, true);
+        check(read(values).extraWaveMotion, "Extra wave motion can be enabled");
         values.put("phoneMotion", false); values.put("motionStrengthPercent", 80);
         check(!read(values).phoneMotion && read(values).motionStrengthPercent == 80, "Phone motion settings must survive");
         values.put("phoneMotion", "true"); values.put("motionStrengthPercent", "80");
@@ -69,7 +108,9 @@ public final class WallpaperSettingsCheck {
                 && selected.timeMode == 2 && selected.brightnessPercent == 55
                 && !selected.fxaa && !selected.panEnabled && !selected.navigationParticles, "Valid selections must survive");
         values.put("fps", 120);
-        check(selected.fps == 30 && read(values).fps == 60, "Snapshots must be immutable; invalid choices use defaults");
+        check(selected.fps == 30 && read(values).fps == 120, "A saved change must only affect new snapshots");
+        values.put("fps", 0);
+        check(read(values).fps == 60, "Invalid frame rates use the default");
         values.put(WallpaperSettings.COLOUR_MONTH, WallpaperSettings.COLOUR_SYSTEM);
         check(read(values).colourMonth == WallpaperSettings.COLOUR_SYSTEM, "System colours must survive saving");
         values.put(WallpaperSettings.COLOUR_MONTH, "13");

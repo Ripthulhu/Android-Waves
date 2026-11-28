@@ -19,32 +19,45 @@ public final class SceneProjectionCheck {
                 0, .2f, .8f, -.3f, .1f, .2f, .7f, 1.4f};
         float[] projected = new float[16];
         float[] point = {.3f, -.7f, .5f, 1};
-        for (float lift : new float[]{-.6f, 0, .2f, .6f}) {
-            for (float pan : new float[]{-.9f, 0, .9f}) {
-                SceneProjection.particleRows(original, projected, 4, pan, lift);
+        int[][] surfaces = {{1920, 1080}, {1080, 2400}, {2400, 1080}, {1080, 1080}, {1600, 900}};
+        for (int[] size : surfaces) {
+            float sx = SceneProjection.scaleX(size[0], size[1]), sy = SceneProjection.scaleY(size[0], size[1]);
+            near(sx * size[0] / (sy * size[1]), 16f / 9);
+            near(Math.min(sx, sy), 1);
+            for (float offset : new float[]{0, .5f, 1}) {
+                ScrollMotion launcher = new ScrollMotion();
+                launcher.setOffsets(offset, .5f, .5f, 0);
+                float pan = launcher.pan(sx, true, 1);
+                float left = (-1 - pan) / sx, right = (1 - pan) / sx;
+                assert left >= -1.00001f && right <= 1.00001f : "Source viewport reveals an off-screen mesh end";
+                if (offset == 0) near(left, -1);
+                if (offset == 1) near(right, 1);
+                if (sx == 1) { near(left, -1); near(right, 1); }
+                float lift = SceneProjection.lift(40);
+                SceneProjection.particleRows(original, projected, sx, sy, pan, lift);
                 float w = row(original, 3, point);
                 // Particle centres and wave clip coordinates must undergo the
                 // same screen-space translation, including perspective W.
-                near(row(projected, 0, point) / w, row(original, 0, point) / w * 4 + pan);
-                near(row(projected, 1, point) / w, row(original, 1, point) / w + lift);
+                near(row(projected, 0, point) / w, row(original, 0, point) / w * sx + pan);
+                near(row(projected, 1, point) / w, row(original, 1, point) / w * sy + lift);
                 near(row(projected, 2, point), row(original, 2, point));
                 near(row(projected, 3, point), w);
             }
         }
         float[] controls = {0, -.4f, 0, 1, 2, 1.4f, 0, 2, -.3f, -1.2f, 0, 3};
         float[] band = new float[2];
-        for (float lift : new float[]{-.6f, 0, .2f, .6f}) {
-            SceneProjection.waveBand(controls, lift, 2400, band);
+        for (float sy : new float[]{1, 1.25f}) for (float lift : new float[]{-.6f, 0, .2f, .6f}) {
+            SceneProjection.waveBand(controls, sy, lift, 2400, band);
             for (int i = 0; i < controls.length; i += 4) {
-                float screen = (controls[i + 1] / controls[i + 3] + lift + 1) * .5f;
+                float screen = (controls[i + 1] / controls[i + 3] * sy + lift + 1) * .5f;
                 if (screen >= 0 && screen <= 1)
                     assert screen >= band[0] && screen <= band[1] : "Raised wave must stay inside compositor band";
             }
         }
-        SceneProjection.waveBand(controls, .2f, 2400, band);
+        SceneProjection.waveBand(controls, 1, .2f, 2400, band);
         near(band[0], .39f); near(band[1], .96f);
         controls[3] = 0;
-        SceneProjection.waveBand(controls, .2f, 2400, band);
+        SceneProjection.waveBand(controls, 1, .2f, 2400, band);
         near(band[0], 0); near(band[1], 1);
         System.out.println("Scene projection checks passed");
     }

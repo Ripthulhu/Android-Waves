@@ -5,10 +5,10 @@ final class FrameTiming {
     private long periodNs = 1_000_000_000L / 60;
     private long refreshNs = 1_000_000_000L / 60;
     private long previousNs, nextFrameNs;
-    private boolean scheduled;
+    private long lastRenderNs = Long.MIN_VALUE;
 
     void setFramesPerSecond(int fps) {
-        long period = 1_000_000_000L / (fps == 30 ? 30 : 60);
+        long period = 1_000_000_000L / fps;
         if (period != periodNs) {
             periodNs = period;
             pause();
@@ -21,20 +21,20 @@ final class FrameTiming {
 
     void pause() {
         previousNs = 0;
-        scheduled = false;
+        lastRenderNs = Long.MIN_VALUE;
     }
 
     boolean shouldRender(long frameTimeNs) {
-        if (!scheduled) {
-            nextFrameNs = frameTimeNs;
-            scheduled = true;
-        }
-        // Pick the nearest display refresh; never round 16.67 ms up to a 17 ms timer.
         long toleranceNs = Math.min(periodNs, refreshNs) / 2;
-        if (frameTimeNs + toleranceNs < nextFrameNs) return false;
+        if (lastRenderNs != Long.MIN_VALUE && frameTimeNs + toleranceNs < nextFrameNs) return false;
+        // Follow a steady display cadence within 3% of the request. Small clock differences
+        // otherwise accumulate until we skip a refresh. Fractional rates keep their deadlines.
+        if (lastRenderNs == Long.MIN_VALUE || Math.abs(frameTimeNs - lastRenderNs - periodNs) <= periodNs * 3 / 100
+                || nextFrameNs + periodNs <= frameTimeNs - toleranceNs) {
+            nextFrameNs = frameTimeNs;
+        }
+        lastRenderNs = frameTimeNs;
         nextFrameNs += periodNs;
-        // Drop missed frames without leaving a catch-up burst in the queue.
-        if (nextFrameNs <= frameTimeNs - toleranceNs) nextFrameNs = frameTimeNs + periodNs;
         return true;
     }
 

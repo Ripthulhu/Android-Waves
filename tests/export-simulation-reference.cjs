@@ -31,6 +31,8 @@ for(const test of cases) {
     for(let k=8;k<12;k++) records[i*12+k]=ref.particles[(i%captured)*12+k];
   }
   const particles=new Core.Particles(records,new Core.Parameters(ref.particleParams));
+  // Runtime host baseline excludes the captured worker's one-count sensor delta.
+  particles.params.brownian = Math.fround(.22531099617481232);
   particles.emitter=new Core.Emitter(wave,particles,ref.basis,ref.viewProjection,Birth);
   for(let i=0;i<test.frames;i++){wave.advance(test.seconds);particles.advance(test.seconds,true);}
   test.controls=Array.from(wave.controls);

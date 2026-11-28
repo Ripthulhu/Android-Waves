@@ -4,66 +4,77 @@ package org.lgxmb.wallpaper;
 /** Screen-space camera pan, accepted page changes and a brief speed pulse. */
 final class ScrollMotion {
     private static final int NO_NAVIGATION = 4;
-    private float target = .5f, position = .5f, pulse;
-    private float pageStep;
-    private int acceptedPage, navigationDirection = NO_NAVIGATION;
-    private boolean initialized, pageInitialized;
+    private float target = .5f, position = .5f, filteredOffset = .5f, pulse;
+    private final PageAxis horizontal = new PageAxis(), vertical = new PageAxis();
+    private boolean initialized;
 
-    void setOffset(float offset) {
-        setOffset(offset, 0);
-    }
+    private static final class PageAxis {
+        float pageStep;
+        int acceptedPage, pending;
 
-    void setOffset(float offset, float step) {
-        if (!Float.isFinite(offset)) return;
-        target = Math.max(0, Math.min(1, offset));
-        if (!initialized) {
-            initialized = true;
-            reset();
-        }
-        if (!Float.isFinite(step) || step <= 0 || step > 1 || !Float.isFinite(target / step)) {
-            pageInitialized = false;
-            navigationDirection = NO_NAVIGATION;
-            return;
-        }
-        float pagePosition = target / step;
-        int nearestPage = Math.round(pagePosition);
-        if (!pageInitialized || step != pageStep) {
-            pageInitialized = true;
-            pageStep = step;
-            acceptedPage = nearestPage;
-            navigationDirection = NO_NAVIGATION;
-        } else {
+        void update(float offset, float step) {
+            if (!Float.isFinite(offset)) return;
+            float pagePosition = Math.max(0, Math.min(1, offset)) / step;
+            if (!(step > 0 && step <= 1) || !Float.isFinite(pagePosition)) {
+                reset();
+                return;
+            }
+            if (step != pageStep) {
+                pageStep = step;
+                acceptedPage = Math.round(pagePosition);
+                pending = 0;
+                return;
+            }
             // The 0.1-page dead band also applies if coalescing skips an intermediate page.
             int nextPage = acceptedPage;
             if (pagePosition > acceptedPage + .6f) nextPage = (int) Math.floor(pagePosition + .4f);
             else if (pagePosition < acceptedPage - .6f) nextPage = (int) Math.ceil(pagePosition - .4f);
             if (nextPage != acceptedPage) {
-                navigationDirection = nextPage > acceptedPage ? 1 : 0;
+                pending = Integer.compare(nextPage, acceptedPage);
                 acceptedPage = nextPage;
             }
         }
+
+        void reset() { pageStep = 0; pending = 0; }
+    }
+
+    void setOffsets(float x, float y, float xStep, float yStep) {
+        if (Float.isFinite(x)) {
+            target = Math.max(0, Math.min(1, x));
+            if (!initialized) {
+                initialized = true;
+                position = filteredOffset = target;
+            }
+        }
+        horizontal.update(x, xStep);
+        vertical.update(y, yStep);
     }
 
     int consumeNavigationDirection() {
-        int direction = navigationDirection;
-        navigationDirection = NO_NAVIGATION;
+        // Firmware consumes one direction per update. Prefer horizontal on a diagonal page change.
+        int direction = NO_NAVIGATION;
+        if (horizontal.pending != 0) direction = horizontal.pending > 0 ? 1 : 0;
+        else if (vertical.pending != 0) direction = vertical.pending > 0 ? 3 : 2;
+        horizontal.pending = vertical.pending = 0;
         return direction;
     }
 
     void reset() {
-        position = target;
+        position = filteredOffset = target;
         pulse = 0;
-        pageInitialized = false;
-        navigationDirection = NO_NAVIGATION;
+        horizontal.reset();
+        vertical.reset();
     }
 
     void advance(float seconds) {
         if (!(seconds > 0) || !Float.isFinite(seconds)) return;
         float dt = Math.min(.1f, seconds);
-        float previous = position;
-        position += (target - position) * (1 - (float) Math.exp(-14 * dt));
-        if (Math.abs(target - position) < .0001f) position = target;
-        float velocity = Math.abs(position - previous) / dt;
+        // The launcher already animates offsets; only the extra motion pulse needs smoothing.
+        position = target;
+        float previous = filteredOffset;
+        filteredOffset += (target - filteredOffset) * (1 - (float) Math.exp(-14 * dt));
+        if (Math.abs(target - filteredOffset) < .0001f) filteredOffset = target;
+        float velocity = Math.abs(filteredOffset - previous) / dt;
         float desiredPulse = Math.min(.45f, velocity * .18f);
         pulse += (desiredPulse - pulse) * (1 - (float) Math.exp(-10 * dt));
         if (pulse < .0001f) pulse = 0;

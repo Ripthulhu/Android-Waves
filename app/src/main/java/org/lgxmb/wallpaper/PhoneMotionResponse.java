@@ -1,14 +1,11 @@
 /* LG-XMB, 2026. SPDX-License-Identifier: GPL-3.0-or-later */
 package org.lgxmb.wallpaper;
 
-/** Phone-input adaptation around the recovered PS3 rshake particle gain.
- * Sensor normalization, smoothing, limits and wave coupling are Android policy;
- * they are not a reconstruction of the controller's physical input channels.
- */
+/** Optional Android wave effect, independent of the controller-driven particle simulation. */
 final class PhoneMotionResponse {
     private boolean enabled;
-    private float strength, targetX, targetY, targetShake, x, y, shake;
-    float waveX, waveY, waveShake, particleAgitation;
+    private float strength, targetX, targetY, targetShake, x, y, shake, agitation;
+    float waveX, waveY, waveShake;
 
     void configure(boolean enabled, float strength) {
         this.strength = Float.isFinite(strength) ? Math.max(0, Math.min(1, strength)) : 0;
@@ -23,9 +20,13 @@ final class PhoneMotionResponse {
         targetShake = Math.max(0, Math.min(1, movement));
     }
 
-    void reset() {
+    void recenter() {
         targetX = targetY = targetShake = x = y = shake = 0;
-        waveX = waveY = waveShake = particleAgitation = 0;
+    }
+
+    void reset() {
+        targetX = targetY = targetShake = x = y = shake = agitation = 0;
+        waveX = waveY = waveShake = 0;
     }
 
     void advance(float seconds) {
@@ -41,20 +42,16 @@ final class PhoneMotionResponse {
         // Express filtered tilt changes per 60 Hz host interval, independent
         // of render rate. The phone's bounded shake envelope supplies Z energy.
         double dx = (x - oldX) / (60 * dt), dy = (y - oldY) / (60 * dt);
-        particleAgitation = (float) Math.min(.6, recoveredAgitation(dx, dy, shake * .08f)) * strength;
-        waveX = x * strength;
-        waveY = y * strength;
-        waveShake = shake * strength;
+        float movement = (float) Math.min(.6, ParticleSimulation.agitation((float) dx, (float) dy, shake * .08f));
+        // A movement excites the scene briefly; a held pose supplies no more energy.
+        float response = 1 - (float) Math.exp(-dt / (movement > agitation ? .08f : .65f));
+        agitation += (movement - agitation) * response;
+        if (agitation < .0001f) agitation = 0;
+        waveX = Math.max(-1, Math.min(1, (float) dx * 8)) * strength;
+        waveY = Math.max(-1, Math.min(1, (float) dy * 8)) * strength;
+        waveShake = agitation / .6f * strength;
     }
 
-    // custom_render_plugin 0x6a560; retained rshake brw=7.499199867248535.
-    // This arithmetic is supported by disassembly + one retained input/output,
-    // unlike the separately instruction-tested direction response.
-    static double recoveredAgitation(double dx, double dy, double dz) {
-        double sum = f(f(dx * dx) + f(dy * dy));
-        sum = f(sum + f(dz * dz));
-        return f(f(Math.sqrt(sum)) * f(7.499199867248535));
-    }
+    float speed() { return 1 + .75f * waveShake; }
 
-    private static double f(double value) { return (float) value; }
 }

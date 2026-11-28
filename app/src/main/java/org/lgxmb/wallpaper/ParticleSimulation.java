@@ -14,7 +14,7 @@ import static org.lgxmb.wallpaper.WaveSimulation.f;
 import static org.lgxmb.wallpaper.WaveSimulation.value;
 import static org.lgxmb.wallpaper.WaveSimulation.bits;
 
-/** Recovered particle motion, sheet emitter and optional horizontal navigation response. */
+/** Recovered particle motion, sheet emitter and optional navigation response. */
 public final class ParticleSimulation {
     public static final int CAPACITY = 4096;
     public final float[] instances = new float[CAPACITY * 8];
@@ -22,11 +22,13 @@ public final class ParticleSimulation {
     public final float[] birthHeights = new float[CAPACITY];
     private final float[] birthY = new float[CAPACITY];
     public int instanceCount, revision, limit = 2000;
+    private int packedRevision = -1;
     private static final double DEAD = -666, AGE_LIMIT = (float)0.9999899864196777;
     private final double[] state = new double[CAPACITY * 12];
     private final double[] force, drag, minimum, maximum, pivot, rotation, extra, dt, inverse = new double[3];
     private final double[] worldToField, fieldToWorld;
     private final byte[] field = new byte[1536];
+    private final IconWind iconWind;
     private final double fieldGain, brownian, angularRate;
     private final boolean hasField, rotate;
     private final double[] temp = new double[4], fieldSample = new double[4], rotated = new double[4], vector = new double[4];
@@ -45,9 +47,11 @@ public final class ParticleSimulation {
     private int trailRemaining = 112, trailX = 72, trailY;
     private int waveRevision = -1;
     private final NavigationResponse navigation = new NavigationResponse();
+    private final PadShake padShake = new PadShake();
     private boolean navigationEnabled;
     private int pendingNavigation = 4;
-    private float phoneAgitation;
+    private boolean hasPadSensors;
+    private float padX, padY, padZ, padG, padStrength, rshake;
 
     public ParticleSimulation(JSONObject reference, WaveSimulation wave) throws JSONException {
         this.wave = wave;
@@ -73,10 +77,13 @@ public final class ParticleSimulation {
         if (params.getInt(0x784)!=32 || params.getInt(0x788)!=16) throw new JSONException("Invalid particle field dimensions");
         force=read(params,0,3);drag=read(params,16,3);
         System.arraycopy(bytes,128,field,0,field.length);
+        iconWind = new IconWind(field);
         fieldToWorld=read(params,0x700,16);worldToField=read(params,0x740,16);
         minimum=read(params,0x800,3);maximum=read(params,0x810,3);pivot=read(params,0x830,3);
         rotation=read(params,0x840,16);extra=read(params,0x890,3);
-        fieldGain=params.getFloat(0x8a0);brownian=params.getFloat(0x8a4);angularRate=params.getFloat(0x8ac);
+        fieldGain=params.getFloat(0x8a0);angularRate=params.getFloat(0x8ac);
+        // The worker snapshot already contains one nonzero accelerometer delta.
+        brownian = .22531099617481232f; // Host "brownian scale" before input.
         dt=read(params,0x8b0,3);
         for (int k=0;k<3;k++) {
             if (!(dt[k]>0) || minimum[k]>maximum[k]) throw new JSONException("Invalid particle bounds or timestep");
@@ -102,32 +109,40 @@ public final class ParticleSimulation {
             double a=f(y*matrix[4+k]);a=f(x*matrix[k]+a);a=f(z*matrix[8+k]+a);output[k]=f(w*matrix[12+k]+a);
         }
     }
-    private void sampleField(double px,double py,double pz) {
+    private void sampleField(byte[] source,double px,double py,double pz) {
         transform(px,py,pz,1,worldToField,temp);
         double u=f(temp[0]*32-0.5),w=f(temp[1]*16-0.5);
         int x=(int)Math.floor(u),y=(int)Math.floor(w);
         double fx=f(u-x),fy=f(w-y),scale=f(1.0/127);
         int x0=Math.max(0,Math.min(31,x)),x1=Math.max(0,Math.min(31,x+1));
         int y0=Math.max(0,Math.min(15,y)),y1=Math.max(0,Math.min(15,y+1));
+        int topLeft = (y0 * 32 + x0) * 3, topRight = (y0 * 32 + x1) * 3;
+        int bottomLeft = (y1 * 32 + x0) * 3, bottomRight = (y1 * 32 + x1) * 3;
+        if (!hasField && (source[topLeft+1] | source[topRight+1] | source[bottomLeft+1] | source[bottomRight+1]) == 0) {
+            fieldSample[0] = fieldSample[1] = fieldSample[2] = 0;
+            return;
+        }
         for (int k=0;k<3;k++) {
-            double a=f(field[(y0*32+x0)*3+k]*scale),b=f(field[(y0*32+x1)*3+k]*scale);
-            double c=f(field[(y1*32+x0)*3+k]*scale),d=f(field[(y1*32+x1)*3+k]*scale);
+            double a=f(source[topLeft+k]*scale),b=f(source[topRight+k]*scale);
+            double c=f(source[bottomLeft+k]*scale),d=f(source[bottomRight+k]*scale);
             double lo=f(f(b-a)*fx+a),hi=f(f(d-c)*fx+c);vector[k]=f(f(hi-lo)*fy+lo);
         }
         transform(vector[0],vector[1],vector[2],0,fieldToWorld,fieldSample);
     }
     private void update() {
         double step=f(angularRate*value(0x3c888888));
-        double currentBrownian = navigationEnabled ? f(brownian + f(f(.6000000238418579) * navigation.brownian)) : brownian;
-        if (phoneAgitation > 0) currentBrownian = f(currentBrownian + phoneAgitation);
-        boolean navigationRotation = navigationEnabled && navigation.rotating;
+        double currentBrownian = (navigationEnabled || hasPadSensors) ? f(brownian + f(f(.6000000238418579) * navigation.brownian)) : brownian;
+        currentBrownian = f(currentBrownian + rshake);
+        boolean navigationRotation = (navigationEnabled || hasPadSensors) && navigation.rotating;
         boolean currentRotate = navigationRotation || rotate;
         double[] currentRotation = navigationRotation ? navigation.rotation : rotation;
+        byte[] activeField = iconWind.active ? iconWind.field : hasField ? field : null;
+        if (activeField == null) fieldSample[0] = fieldSample[1] = fieldSample[2] = 0;
         rng[0]=0x98756161;rng[1]=0x21324889;rng[2]=0x82181158;
         for (int i=0;i<CAPACITY;i++) {
             int at=i*12;
             if (state[at+3]==DEAD) continue;
-            if (hasField) sampleField(state[at],state[at+1],state[at+2]);
+            if (activeField != null) sampleField(activeField,state[at],state[at+1],state[at+2]);
             if (currentRotate) transform(f(state[at]-pivot[0]),f(state[at+1]-pivot[1]),f(state[at+2]-pivot[2]),0,currentRotation,rotated);
             for (int k=0;k<3;k++) {
                 rng[k]*=16807;
@@ -167,6 +182,7 @@ public final class ParticleSimulation {
         return ((u>>>16)&0x8000)|(e>142?0x7c00:e>112?((e-112)<<10)|((u>>>13)&1023):0);
     }
     public int pack() {
+        if (packedRevision == revision) return instanceCount;
         int count=0;
         for (int i=0;i<CAPACITY;i++) {
             int at=i*12;if (state[at+3]==DEAD) continue;
@@ -176,35 +192,76 @@ public final class ParticleSimulation {
             instances[out+3]=(float)f(f(Math.min(age,f(0.02))*50)*f(Math.max(f(age-f(0.94)),0)*f(-16.666664123535156)+1));
             for (int k=0;k<4;k++) instances[out+4+k]=(float)fromHalf(halfTruncate(state[at+8+k]));
         }
+        packedRevision = revision;
         instanceCount=count;return count;
     }
     public void advance(float seconds) {
+        advance(seconds, null, 0, 0, 0);
+    }
+
+    void advance(float seconds, PadSamples samples, long frameEndNs, float realSeconds, float strength) {
+        advance(seconds, samples, frameEndNs, realSeconds, strength, true);
+    }
+
+    void advance(float seconds, PadSamples samples, long frameEndNs, float realSeconds, float strength,
+                 boolean prepareFrame) {
         if (!Float.isFinite(seconds)||seconds<0||seconds>1) throw new IllegalArgumentException("Particle interval outside 0..1 seconds");
         fraction+=seconds*60.0;int updates=0;
-        while (fraction>=1-1e-9) {
-            if (navigationEnabled) {
-                navigation.step(pendingNavigation);
+        // Two 120 Hz callbacks can land a float rounding error short of one worker tick.
+        while (fraction>=1-1e-7) {
+            if (samples != null) {
+                double remaining = Math.max(0, fraction - 1) / (60 * (double) seconds);
+                long tickTime = frameEndNs - Math.round(remaining * realSeconds * 1_000_000_000d);
+                if (samples.sample(tickTime)) setPadSensors(samples.x, samples.y, samples.z, samples.g, strength);
+                else clearPadSensors();
+            }
+            if (navigationEnabled && fieldGain != 0) iconWind.step(pendingNavigation);
+            if (navigationEnabled || hasPadSensors) {
+                if (hasPadSensors) padShake.step(padX, padG);
+                navigation.step(pendingNavigation, padShake.brownianImpulse * padStrength,
+                        padShake.rotationY * padStrength);
                 pendingNavigation = 4;
             }
             update();updates++;fraction=Math.max(0,fraction-1);
         }
-        emit(updates);pack();
+        emit(updates);
+        if (prepareFrame) pack();
     }
     public void setNavigationEnabled(boolean enabled) {
         if (navigationEnabled == enabled) return;
         navigationEnabled = enabled;
-        resetNavigation();
+        pendingNavigation = 4;
+        iconWind.reset();
+        if (hasPadSensors) navigation.resetDirection();
+        else navigation.reset();
     }
     /** Accept one navigation event, rather than one impulse per render frame. */
     public void navigate(int direction) {
-        if (navigationEnabled && (direction == 0 || direction == 1)) pendingNavigation = direction;
+        if (navigationEnabled && direction >= 0 && direction <= 3) pendingNavigation = direction;
     }
     public void resetNavigation() {
         pendingNavigation = 4;
+        iconWind.reset();
         navigation.reset();
     }
-    public void setPhoneAgitation(float amount) {
-        phoneAgitation = Float.isFinite(amount) ? Math.max(0, Math.min(.6f, amount)) : 0;
+    void setPadSensors(float x, float y, float z, float g, float strength) {
+        if (!hasPadSensors) padShake.reset(x, g);
+        rshake = hasPadSensors ? agitation(x - padX, y - padY, z - padZ) * strength : 0;
+        padX = x; padY = y; padZ = z; padG = g;
+        padStrength = strength;
+        hasPadSensors = true;
+    }
+
+    static float agitation(float dx, float dy, float dz) {
+        return (float) Math.sqrt(dx * dx + dy * dy + dz * dz) * 7.499199867248535f;
+    }
+
+    void clearPadSensors() {
+        if (!hasPadSensors) return;
+        hasPadSensors = false;
+        padStrength = rshake = 0;
+        padShake.reset(0, 0);
+        if (!navigationEnabled) navigation.reset();
     }
     // Waves keep moving while sparkles are off; old samples cannot measure a new tick's speed.
     void resetEmitterHistory() { previousCount = 0; }

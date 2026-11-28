@@ -1,35 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.lgxmb.wallpaper;
 
+import android.animation.ValueAnimator;
 import android.app.WallpaperManager;
+import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.net.Uri;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.PathInterpolator;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.widget.NestedScrollView;
+import androidx.transition.TransitionManager;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
@@ -42,14 +53,47 @@ import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.textview.MaterialTextView;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
+import com.google.android.material.transition.MaterialFadeThrough;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.IntConsumer;
 
-public final class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity {
+    private enum Page {
+        OVERVIEW, APPEARANCE, MUSIC, SCREEN_SAVER, MOTION, RENDERING, SETUP_WALLPAPER, SETUP_SCREEN_SAVER
+    }
+
+    private static final String SETUP_PROGRESS = "setupProgress";
+    private static final String AUDIO_REQUESTED = "audioRequested";
+    private static final String SETUP_DONE = "done";
+    private static final String WALLPAPER_RETURNED = "wallpaperReturned";
+    private static final PathInterpolator FADE_EASING = new PathInterpolator(0, 0, .2f, 1);
+
     private SharedPreferences preferences;
+    private SharedPreferences appPreferences;
     private Map<String, ?> displayedPreferences;
+    private Page entryPage, page;
+    private FrameLayout pageHost;
+    private boolean firstRunGuide, wallpaperReturned, resumed;
+    private int overviewPosition, musicPosition;
     private NestedScrollView scroll;
+    private LinearLayout canyonOptions;
+    private TextView visualizerDescription;
+    private CanyonBrowser canyonBrowser;
+    private boolean audioGrantedWhenBuilt;
+    private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() { goBack(); }
+    };
+    private final ActivityResultLauncher<Intent> setupPicker = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (page != Page.SETUP_WALLPAPER) return;
+                // The picker can return after either applying the wallpaper or cancelling.
+                wallpaperReturned = true;
+                if (firstRunGuide) appPreferences.edit().putString(SETUP_PROGRESS, WALLPAPER_RETURNED).apply();
+                showPage(page, scroll.getScrollY(), true);
+            });
+    private final ActivityResultLauncher<String> audioPermission = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), granted -> updateMusicOptions());
 
     @Override public void onCreate(Bundle state) {
         DynamicColors.applyToActivityIfAvailable(this);
@@ -59,29 +103,118 @@ public final class MainActivity extends AppCompatActivity {
                 != Configuration.UI_MODE_NIGHT_YES;
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView()).setAppearanceLightStatusBars(light);
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView()).setAppearanceLightNavigationBars(light);
+        pageHost = new FrameLayout(this);
+        pageHost.setBackgroundColor(colour(com.google.android.material.R.attr.colorSurface));
+        setContentView(pageHost);
         preferences = WallpaperSettings.preferences(this);
-        showSettings();
+        appPreferences = getSharedPreferences("app", MODE_PRIVATE);
+        String entry = entryName();
+        entryPage = "ScreenSaverOptions".equals(entry) ? Page.SCREEN_SAVER : Page.OVERVIEW;
+        getOnBackPressedDispatcher().addCallback(this, back);
+        if (state == null) {
+            String progress = appPreferences.getString(SETUP_PROGRESS, "");
+            boolean systemEntry = !"MainActivity".equals(entry);
+            firstRunGuide = !systemEntry && (progress.equals(WALLPAPER_RETURNED)
+                    || progress.equals(Page.SETUP_SCREEN_SAVER.name())
+                    || (progress.isEmpty() && preferences.getAll().isEmpty() && isNewInstall()));
+            wallpaperReturned = progress.equals(WALLPAPER_RETURNED)
+                    || progress.equals(Page.SETUP_SCREEN_SAVER.name());
+            Page firstPage = progress.equals(Page.SETUP_SCREEN_SAVER.name())
+                    ? Page.SETUP_SCREEN_SAVER : Page.SETUP_WALLPAPER;
+            showPage(firstRunGuide ? firstPage : entryPage, 0);
+        } else {
+            firstRunGuide = state.getBoolean("firstRunGuide");
+            wallpaperReturned = state.getBoolean("wallpaperReturned");
+            overviewPosition = state.getInt("overviewPosition");
+            showPage(Page.valueOf(state.getString("page", entryPage.name())), state.getInt("scrollPosition"));
+        }
+        if (state != null && state.getBoolean("canyonBrowser")) {
+            openCanyon(false);
+            musicPosition = state.getInt("scrollPosition");
+        }
+    }
+
+    private String entryName() {
+        ComponentName component = getIntent().getComponent();
+        String name = component == null ? getClass().getName() : component.getClassName();
+        return name.substring(name.lastIndexOf('.') + 1);
+    }
+
+    private boolean isNewInstall() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return info.firstInstallTime == info.lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException unavailable) {
+            return false;
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (canyonBrowser != null) {
+            canyonBrowser.setVisible(true);
+            return;
+        }
         // The system preview can open another settings screen above this one.
         if (!preferences.getAll().equals(displayedPreferences)) {
-            int position = scroll.getScrollY();
-            showSettings();
-            scroll.post(() -> scroll.scrollTo(0, position));
+            showPage(page, scroll.getScrollY());
+        } else if (page == Page.MUSIC && audioGrantedWhenBuilt != hasAudioPermission()) {
+            updateMusicOptions();
         }
     }
 
-    private void showSettings() {
+    @Override protected void onPause() {
+        resumed = false;
+        if (canyonBrowser != null) canyonBrowser.setVisible(false);
+        super.onPause();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("page", page.name());
+        state.putBoolean("firstRunGuide", firstRunGuide);
+        state.putBoolean("wallpaperReturned", wallpaperReturned);
+        state.putInt("overviewPosition", overviewPosition);
+        state.putInt("scrollPosition", canyonBrowser == null ? scroll.getScrollY() : musicPosition);
+        state.putBoolean("canyonBrowser", canyonBrowser != null);
+    }
+
+    @Override protected void onDestroy() {
+        if (canyonBrowser != null) canyonBrowser.close();
+        super.onDestroy();
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (canyonBrowser != null && canyonBrowser.stick(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private void showPage(Page destination, int position) {
+        showPage(destination, position, page != destination);
+    }
+
+    private void showPage(Page destination, int position, boolean animate) {
+        page = destination;
+        canyonOptions = null;
+        visualizerDescription = null;
         displayedPreferences = preferences.getAll();
-        WallpaperSettings settings = WallpaperSettings.read(preferences);
+
         LinearLayout root = column();
         root.setBackgroundColor(colour(com.google.android.material.R.attr.colorSurface));
         MaterialToolbar toolbar = new MaterialToolbar(this);
-        toolbar.setTitle(R.string.app_name);
-        toolbar.setTitleTextAppearance(this, com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall);
+        toolbar.setTitle(pageTitle(destination));
+        toolbar.setTitleTextAppearance(this, com.google.android.material.R.style.TextAppearance_Material3_TitleLarge);
+        if (destination != Page.OVERVIEW && !(firstRunGuide && destination == Page.SETUP_WALLPAPER)) {
+            TypedValue arrow = new TypedValue();
+            if (getTheme().resolveAttribute(androidx.appcompat.R.attr.homeAsUpIndicator, arrow, true))
+                toolbar.setNavigationIcon(arrow.resourceId);
+            toolbar.setNavigationContentDescription(R.string.navigate_back);
+            toolbar.setNavigationOnClickListener(view -> goBack());
+        }
+        back.setEnabled(destination != entryPage && !(firstRunGuide && destination == Page.SETUP_WALLPAPER));
         root.addView(toolbar, fullWidth());
+
         LinearLayout content = new LinearLayout(this) {
             @Override protected void onMeasure(int width, int height) {
                 super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(dp(640), MeasureSpec.getSize(width)),
@@ -89,82 +222,332 @@ public final class MainActivity extends AppCompatActivity {
             }
         };
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(8), dp(20), dp(24));
-        MaterialButton preview = new MaterialButton(this);
-        preview.setText(R.string.preview);
-        preview.setMinHeight(dp(56));
-        preview.setOnClickListener(view -> preview());
-        content.addView(preview, fullWidth());
+        content.setPadding(dp(20), dp(12), dp(20), dp(24));
+        WallpaperSettings settings = WallpaperSettings.read(preferences);
+        switch (destination) {
+            case OVERVIEW -> overview(content);
+            case APPEARANCE -> appearance(group(content), settings);
+            case MUSIC -> music(group(content), settings);
+            case SCREEN_SAVER -> screensaver(content, settings);
+            case MOTION -> motion(content, settings);
+            case RENDERING -> rendering(content, settings);
+            case SETUP_WALLPAPER, SETUP_SCREEN_SAVER -> setup(content);
+        }
 
-        LinearLayout appearance = section(content, R.string.appearance);
-        colourSettings(appearance, settings);
-        selector(appearance, R.string.time_of_day, R.string.time_help, WallpaperSettings.TIME_MODE,
-                settings.timeMode, R.array.time_modes, new int[]{0, 1, 2});
-        slider(appearance, R.string.brightness, 0, WallpaperSettings.BRIGHTNESS, settings.brightnessPercent, 25, 100);
-        slider(appearance, R.string.wave_position, R.string.wave_position_help,
-                WallpaperSettings.WAVE_POSITION, settings.wavePositionPercent, 20, 80);
-
-        LinearLayout screensaver = section(content, R.string.screensaver);
-        LinearLayout screensaverIntro = setting(screensaver);
-        helper(screensaverIntro, R.string.screensaver_help);
-        MaterialButton screensaverSettings = new MaterialButton(this);
-        screensaverSettings.setText(R.string.screensaver_settings);
-        screensaverSettings.setMinHeight(dp(48));
-        screensaverSettings.setOnClickListener(view -> {
-            try {
-                // Keep Settings out of this task so its Customise button can return here.
-                startActivity(new Intent(Settings.ACTION_DREAM_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (ActivityNotFoundException unavailable) {
-                Snackbar.make(scroll, R.string.screensaver_unavailable, Snackbar.LENGTH_LONG).show();
-            }
-        });
-        screensaverIntro.addView(screensaverSettings, fullWidth());
-        slider(screensaver, R.string.screensaver_background, 0,
-                WallpaperSettings.SCREENSAVER_BACKGROUND, settings.screensaverBackgroundPercent, 0, 100);
-        slider(screensaver, R.string.screensaver_waves, 0,
-                WallpaperSettings.SCREENSAVER_WAVE, settings.screensaverWavePercent, 0, 100);
-        slider(screensaver, R.string.screensaver_sparkles, R.string.screensaver_sparkles_help,
-                WallpaperSettings.SCREENSAVER_SPARKLE, settings.screensaverSparklePercent, 0, 100);
-
-        LinearLayout motion = section(content, R.string.motion);
-        toggle(motion, R.string.pan_enabled, R.string.pan_help, WallpaperSettings.PAN_ENABLED, settings.panEnabled);
-        slider(motion, R.string.pan_distance, R.string.pan_distance_help,
-                WallpaperSettings.PAN_DISTANCE, settings.panDistancePercent, 0, 100);
-        slider(motion, R.string.swipe_motion, R.string.swipe_help,
-                WallpaperSettings.SCROLL_STRENGTH, settings.scrollStrengthPercent, 0, 100);
-        toggle(motion, R.string.navigation_particles, R.string.navigation_particles_help,
-                WallpaperSettings.NAVIGATION_PARTICLES, settings.navigationParticles);
-        toggle(motion, R.string.phone_motion, R.string.phone_motion_help,
-                WallpaperSettings.PHONE_MOTION, settings.phoneMotion);
-        slider(motion, R.string.motion_strength, 0,
-                WallpaperSettings.MOTION_STRENGTH, settings.motionStrengthPercent, 0, 100);
-        slider(motion, R.string.wave_speed, 0, WallpaperSettings.WAVE_SPEED, settings.waveSpeedPercent, 25, 200);
-
-        LinearLayout rendering = section(content, R.string.rendering);
-        selector(rendering, R.string.frame_rate, R.string.frame_rate_help,
-                WallpaperSettings.FPS, settings.fps, R.array.frame_rates, new int[]{30, 60});
-        selector(rendering, R.string.render_resolution, R.string.resolution_help,
-                WallpaperSettings.RESOLUTION, settings.resolutionPercent, R.array.resolutions, new int[]{50, 75, 100});
-        selector(rendering, R.string.wave_mesh, R.string.mesh_help,
-                WallpaperSettings.MESH, settings.mesh, R.array.mesh_sizes, new int[]{64, 128});
-        selector(rendering, R.string.sparkles, R.string.sparkles_help,
-                WallpaperSettings.PARTICLES, settings.particleCount, R.array.particle_counts, new int[]{0, 500, 1000, 2000});
-        toggle(rendering, R.string.fxaa, R.string.fxaa_help, WallpaperSettings.FXAA, settings.fxaa);
         FrameLayout holder = new FrameLayout(this);
         holder.addView(content, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        scroll = new NestedScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.addView(holder);
-        scroll.setId(R.id.settings_scroll);
-        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        NestedScrollView viewport = new NestedScrollView(this);
+        viewport.setFillViewport(true);
+        viewport.addView(holder);
+        viewport.setId(R.id.settings_scroll);
+        scroll = viewport;
+        root.addView(viewport, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        installPage(root, animate);
+        if (position > 0) viewport.post(() -> viewport.scrollTo(0, position));
+    }
+
+    private int pageTitle(Page destination) {
+        return switch (destination) {
+            case OVERVIEW -> R.string.app_name;
+            case APPEARANCE -> R.string.appearance;
+            case MUSIC -> R.string.music_playback;
+            case SCREEN_SAVER -> R.string.screensaver;
+            case MOTION -> R.string.motion;
+            case RENDERING -> R.string.rendering;
+            case SETUP_WALLPAPER, SETUP_SCREEN_SAVER -> R.string.setup_title;
+        };
+    }
+
+    private void goBack() {
+        if (canyonBrowser != null) {
+            closeCanyon();
+        } else if (page == Page.SETUP_SCREEN_SAVER) {
+            if (firstRunGuide) appPreferences.edit().putString(SETUP_PROGRESS, WALLPAPER_RETURNED).apply();
+            showPage(Page.SETUP_WALLPAPER, 0);
+        } else if (page == entryPage) {
+            finish();
+        } else {
+            showPage(entryPage, overviewPosition);
+        }
+    }
+
+    private void setup(LinearLayout content) {
+        boolean wallpaper = page == Page.SETUP_WALLPAPER;
+        TextView heading = text(content, wallpaper ? R.string.setup_wallpaper : R.string.setup_screen_saver,
+                com.google.android.material.R.style.TextAppearance_Material3_HeadlineMedium, 10);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        text(content, wallpaper ? R.string.setup_wallpaper_help : R.string.setup_screen_saver_help,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 24);
+        if (wallpaper) {
+            if (wallpaperReturned) {
+                action(content, R.string.setup_continue, 0, this::continueSetup);
+                action(content, R.string.setup_preview_again,
+                        com.google.android.material.R.attr.materialButtonOutlinedStyle, this::preview);
+            } else {
+                action(content, R.string.preview, 0, this::preview);
+            }
+            action(content, R.string.setup_skip,
+                    androidx.appcompat.R.attr.borderlessButtonStyle, this::finishSetup);
+        } else {
+            screenSaverShortcut(content, 0);
+            action(content, R.string.setup_done,
+                    androidx.appcompat.R.attr.borderlessButtonStyle, this::finishSetup);
+        }
+    }
+
+    private void continueSetup() {
+        if (firstRunGuide) appPreferences.edit().putString(SETUP_PROGRESS, Page.SETUP_SCREEN_SAVER.name()).apply();
+        showPage(Page.SETUP_SCREEN_SAVER, 0);
+    }
+
+    private void finishSetup() {
+        appPreferences.edit().putString(SETUP_PROGRESS, SETUP_DONE).apply();
+        firstRunGuide = false;
+        showPage(Page.OVERVIEW, overviewPosition);
+    }
+
+    private void overview(LinearLayout content) {
+        TextView description = text(content, R.string.overview_help,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 14);
+        description.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        action(content, R.string.preview, 0, this::preview);
+        LinearLayout settings = section(content, R.string.settings_heading);
+        link(settings, R.string.appearance, R.string.overview_appearance, Page.APPEARANCE);
+        link(settings, R.string.music_playback, R.string.overview_music, Page.MUSIC);
+        link(settings, R.string.screensaver, R.string.overview_screen_saver, Page.SCREEN_SAVER);
+        link(settings, R.string.motion, R.string.overview_motion, Page.MOTION);
+        link(settings, R.string.rendering, R.string.overview_rendering, Page.RENDERING);
+        action(content, R.string.setup_guide, androidx.appcompat.R.attr.borderlessButtonStyle, () -> {
+            overviewPosition = scroll.getScrollY();
+            firstRunGuide = wallpaperReturned = false;
+            showPage(Page.SETUP_WALLPAPER, 0);
+        });
+    }
+
+    private void link(LinearLayout parent, int title, int description, Page destination) {
+        LinearLayout row = setting(parent);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout words = column();
+        text(words, title, com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 0);
+        helper(words, description);
+        row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        ImageView arrow = new ImageView(this);
+        arrow.setImageResource(R.drawable.ic_chevron_end);
+        arrow.setColorFilter(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        LinearLayout.LayoutParams icon = new LinearLayout.LayoutParams(dp(24), dp(24));
+        icon.setMarginStart(dp(12));
+        row.addView(arrow, icon);
+        describeSelector(row, title, 0, getString(description));
+        makeButton(row);
+        row.setOnClickListener(view -> {
+            overviewPosition = scroll.getScrollY();
+            showPage(destination, 0);
+        });
+    }
+
+    private void action(LinearLayout parent, int title, int style, Runnable click) {
+        MaterialButton button = style == 0 ? new MaterialButton(this) : new MaterialButton(this, null, style);
+        button.setText(title);
+        button.setMinHeight(dp(56));
+        button.setOnClickListener(view -> click.run());
+        parent.addView(button, fullWidth());
+    }
+
+    private void appearance(LinearLayout parent, WallpaperSettings settings) {
+        colourSettings(parent, settings);
+        selector(parent, R.string.time_of_day, R.string.time_help, WallpaperSettings.TIME_MODE,
+                settings.timeMode, R.array.time_modes, new int[]{0, 1, 2});
+        slider(parent, R.string.brightness, 0, WallpaperSettings.BRIGHTNESS, settings.brightnessPercent, 25, 100);
+        slider(parent, R.string.wave_position, R.string.wave_position_help,
+                WallpaperSettings.WAVE_POSITION, settings.wavePositionPercent, 20, 80);
+    }
+
+    private void music(LinearLayout parent, WallpaperSettings settings) {
+        selector(parent, R.string.music_visualizer, R.string.music_visualizer_help, settings.musicVisualizer,
+                R.array.music_visualizers, new int[]{WallpaperSettings.MUSIC_OFF, WallpaperSettings.MUSIC_WAVE,
+                        WallpaperSettings.MUSIC_CANYON, WallpaperSettings.MUSIC_GAIA}, mode -> {
+                    preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode).apply();
+                    updateMusicOptions();
+                });
+        LinearLayout description = setting(parent);
+        description.setPadding(dp(20), 0, dp(20), dp(8));
+        visualizerDescription = text(description, 0, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
+        visualizerDescription.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        canyonOptions = column();
+        parent.addView(canyonOptions, fullWidth());
+        updateMusicOptions();
+    }
+
+    private void screensaver(LinearLayout content, WallpaperSettings settings) {
+        text(content, R.string.setup_screen_saver_help,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 10);
+        screenSaverShortcut(content, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        LinearLayout dimming = section(content, R.string.screensaver_dimming);
+        slider(dimming, R.string.screensaver_background, 0,
+                WallpaperSettings.SCREENSAVER_BACKGROUND, settings.screensaverBackgroundPercent, 0, 100);
+        slider(dimming, R.string.screensaver_waves, 0,
+                WallpaperSettings.SCREENSAVER_WAVE, settings.screensaverWavePercent, 0, 100);
+        slider(dimming, R.string.screensaver_sparkles, R.string.screensaver_sparkles_help,
+                WallpaperSettings.SCREENSAVER_SPARKLE, settings.screensaverSparklePercent, 0, 100);
+    }
+
+    private void screenSaverShortcut(LinearLayout content, int style) {
+        TextView unavailable = new MaterialTextView(this);
+        unavailable.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
+        unavailable.setText(R.string.screensaver_unavailable);
+        unavailable.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        unavailable.setVisibility(View.GONE);
+        unavailable.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        action(content, R.string.screensaver_settings, style, () -> {
+            try {
+                // Keep Settings out of this task so its Customise button can return here.
+                startActivity(new Intent(Settings.ACTION_DREAM_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (ActivityNotFoundException | SecurityException missing) {
+                unavailable.setVisibility(View.VISIBLE);
+            }
+        });
+        content.addView(unavailable, fullWidth());
+    }
+
+    private void motion(LinearLayout content, WallpaperSettings settings) {
+        LinearLayout swiping = section(content, R.string.home_screen_swipes);
+        LinearLayout panOptions = column();
+        toggle(swiping, R.string.pan_enabled, R.string.pan_help, WallpaperSettings.PAN_ENABLED, settings.panEnabled, panOptions);
+        slider(panOptions, R.string.pan_distance, R.string.pan_distance_help,
+                WallpaperSettings.PAN_DISTANCE, settings.panDistancePercent, 0, 100);
+        swiping.addView(panOptions, fullWidth());
+        slider(swiping, R.string.swipe_motion, R.string.swipe_help,
+                WallpaperSettings.SCROLL_STRENGTH, settings.scrollStrengthPercent, 0, 100);
+        toggle(swiping, R.string.navigation_particles, R.string.navigation_particles_help,
+                WallpaperSettings.NAVIGATION_PARTICLES, settings.navigationParticles);
+
+        LinearLayout movement = section(content, R.string.moving_the_phone);
+        LinearLayout phoneOptions = column();
+        toggle(movement, R.string.phone_motion, R.string.phone_motion_help,
+                WallpaperSettings.PHONE_MOTION, settings.phoneMotion, phoneOptions);
+        toggle(phoneOptions, R.string.extra_wave_motion, R.string.extra_wave_motion_help,
+                WallpaperSettings.EXTRA_WAVE_MOTION, settings.extraWaveMotion);
+        slider(phoneOptions, R.string.motion_strength, 0,
+                WallpaperSettings.MOTION_STRENGTH, settings.motionStrengthPercent, 0, 100);
+        movement.addView(phoneOptions, fullWidth());
+        slider(section(content, R.string.wave_motion), R.string.wave_speed, 0,
+                WallpaperSettings.WAVE_SPEED, settings.waveSpeedPercent, 25, 200);
+    }
+
+    private void rendering(LinearLayout content, WallpaperSettings settings) {
+        LinearLayout display = section(content, R.string.display_quality);
+        selector(display, R.string.frame_rate, R.string.frame_rate_help,
+                WallpaperSettings.FPS, settings.fps, R.array.frame_rates, new int[]{30, 60, 120});
+        selector(display, R.string.render_resolution, R.string.resolution_help,
+                WallpaperSettings.RESOLUTION, settings.resolutionPercent, R.array.resolutions, new int[]{50, 75, 100});
+        if (WaveRenderHost.supportsHdr10(getWindowManager().getDefaultDisplay())) {
+            selector(display, R.string.hdr, R.string.hdr_help, WallpaperSettings.HDR, settings.hdrMode,
+                    R.array.hdr_modes, new int[]{WallpaperSettings.HDR_OFF, WallpaperSettings.HDR_VISUALIZERS,
+                            WallpaperSettings.HDR_ALWAYS});
+        }
+        LinearLayout waves = section(content, R.string.wave_quality);
+        selector(waves, R.string.wave_mesh, R.string.mesh_help,
+                WallpaperSettings.MESH, settings.mesh, R.array.mesh_sizes, new int[]{64, 128});
+        selector(waves, R.string.sparkles, R.string.sparkles_help,
+                WallpaperSettings.PARTICLES, settings.particleCount, R.array.particle_counts, new int[]{0, 500, 1000, 2000});
+        toggle(waves, R.string.fxaa, R.string.fxaa_help, WallpaperSettings.FXAA, settings.fxaa);
+    }
+
+    private void installPage(View root, boolean animate) {
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
-        setContentView(root);
+        TransitionManager.endTransitions(pageHost);
+        View previous = pageHost.getChildAt(0);
+        boolean motion = animate && previous != null && pageHost.isLaidOut() && ValueAnimator.areAnimatorsEnabled();
+        // The Canyon preview has its own surface. Animate its controls without snapshotting the scene.
+        boolean surfaceChange = previous instanceof CanyonBrowser || root instanceof CanyonBrowser;
+        if (motion && !surfaceChange) {
+            MaterialFadeThrough transition = new MaterialFadeThrough();
+            transition.setSecondaryAnimatorProvider(null);
+            transition.setDuration(240);
+            TransitionManager.beginDelayedTransition(pageHost, transition);
+        }
+        pageHost.removeAllViews();
+        pageHost.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         ViewCompat.requestApplyInsets(root);
+        if (motion && surfaceChange) {
+            if (root instanceof CanyonBrowser browser) browser.fadeInControls();
+            else fadeIn(root);
+        }
+    }
+
+    static void fadeIn(View view) {
+        view.setAlpha(0);
+        view.animate().alpha(1).setDuration(180)
+                .setInterpolator(FADE_EASING).start();
+    }
+
+    private boolean hasAudioPermission() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void openAppSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException | SecurityException missing) {
+            Snackbar.make(scroll, R.string.canyon_app_settings_unavailable, Snackbar.LENGTH_LONG).show();
+        }
+    }
+
+    private void updateMusicOptions() {
+        if (canyonOptions == null || canyonBrowser != null) return;
+        canyonOptions.removeAllViews();
+        WallpaperSettings settings = WallpaperSettings.read(preferences);
+        audioGrantedWhenBuilt = hasAudioPermission();
+        visualizerDescription.setText(switch (settings.musicVisualizer) {
+            case WallpaperSettings.MUSIC_WAVE -> R.string.music_wave_help;
+            case WallpaperSettings.MUSIC_CANYON -> R.string.music_canyon_help;
+            case WallpaperSettings.MUSIC_GAIA -> R.string.music_gaia_help;
+            default -> R.string.music_off_help;
+        });
+        if (settings.musicVisualizer != WallpaperSettings.MUSIC_CANYON) return;
+        LinearLayout row = setting(canyonOptions);
+        action(row, R.string.canyon_browser, com.google.android.material.R.attr.materialButtonOutlinedStyle, () -> openCanyon(true));
+        helper(row, audioGrantedWhenBuilt ? R.string.canyon_audio_granted : R.string.canyon_audio_denied);
+        helper(row, R.string.canyon_audio_help);
+        boolean useSettings = audioGrantedWhenBuilt || (appPreferences.getBoolean(AUDIO_REQUESTED, false)
+                && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO));
+        action(row, useSettings ? R.string.canyon_audio_manage : R.string.canyon_audio_allow,
+                androidx.appcompat.R.attr.borderlessButtonStyle, () -> {
+                    if (useSettings) openAppSettings();
+                    else {
+                        appPreferences.edit().putBoolean(AUDIO_REQUESTED, true).apply();
+                        audioPermission.launch(Manifest.permission.RECORD_AUDIO);
+                    }
+                });
+        toggle(canyonOptions, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
+                WallpaperSettings.CANYON_SMOOTH_TERRAIN, settings.canyonSmoothTerrain);
+        selector(canyonOptions, R.string.canyon_focus, R.string.canyon_focus_help,
+                WallpaperSettings.CANYON_FOCUS_SAMPLES, settings.canyonFocusSamples,
+                R.array.canyon_focus_samples, new int[]{1, 4, 12});
+    }
+
+    private void openCanyon(boolean animate) {
+        if (canyonBrowser != null) return;
+        musicPosition = scroll.getScrollY();
+        canyonBrowser = new CanyonBrowser(this, this::closeCanyon);
+        back.setEnabled(true);
+        installPage(canyonBrowser, animate);
+        if (resumed) canyonBrowser.setVisible(true);
+    }
+
+    private void closeCanyon() {
+        if (canyonBrowser == null) return;
+        canyonBrowser.close();
+        canyonBrowser = null;
+        showPage(Page.MUSIC, musicPosition, true);
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -195,14 +578,18 @@ public final class MainActivity extends AppCompatActivity {
 
     private LinearLayout section(LinearLayout parent, int title) {
         TextView heading = text(parent, title, com.google.android.material.R.style.TextAppearance_Material3_TitleSmall, 12);
-        heading.setPadding(dp(4), dp(28), dp(4), dp(12));
+        heading.setPadding(dp(4), dp(parent.getChildCount() == 1 ? 4 : 24), dp(4), dp(10));
         heading.setTextColor(colour(androidx.appcompat.R.attr.colorPrimary));
         ViewCompat.setAccessibilityHeading(heading, true);
+        return group(parent);
+    }
+
+    private LinearLayout group(LinearLayout parent) {
         MaterialCardView card = new MaterialCardView(this);
         card.setCardBackgroundColor(colour(com.google.android.material.R.attr.colorSurfaceContainerLow));
         card.setCardElevation(0);
         card.setStrokeWidth(0);
-        card.setRadius(dp(24));
+        card.setRadius(dp(16));
         LinearLayout group = column();
         group.setPadding(0, dp(4), 0, dp(4));
         card.addView(group);
@@ -360,9 +747,34 @@ public final class MainActivity extends AppCompatActivity {
         View sample = new View(this);
         sample.setBackground(preview);
         sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams sampleSize = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
+        LinearLayout.LayoutParams sampleSize = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
         sampleSize.bottomMargin = dp(16);
         content.addView(sample, sampleSize);
+        helper(content, R.string.colour_wheel_help);
+        ColourWheel wheel = new ColourWheel(this);
+        content.addView(wheel, fullWidth());
+        float[] hsv = new float[3];
+        Color.colorToHSV(selected, hsv);
+        wheel.setSelection(hsv[0], hsv[1]);
+        TextView brightnessLabel = text(content, R.string.brightness,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
+        Slider brightness = new Slider(this);
+        brightness.setId(View.generateViewId());
+        brightness.setValueFrom(0); brightness.setValueTo(100); brightness.setStepSize(1);
+        brightness.setValue(Math.round(hsv[2] * 100));
+        brightness.setTickVisible(false);
+        brightness.setMinimumHeight(dp(48));
+        brightness.setContentDescription(getString(R.string.brightness));
+        brightness.setLabelFormatter(value -> getString(R.string.percent_value, Math.round(value)));
+        brightnessLabel.setLabelFor(brightness.getId());
+        content.addView(brightness, fullWidth());
+        MaterialButton precise = new MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        precise.setText(R.string.rgb_hex);
+        precise.setMinimumHeight(dp(48));
+        content.addView(precise, fullWidth());
+        LinearLayout details = column();
+        details.setVisibility(View.GONE);
+        content.addView(details, fullWidth());
         TextInputLayout hexField = new TextInputLayout(this);
         hexField.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
         hexField.setHint(R.string.hex_colour);
@@ -372,14 +784,36 @@ public final class MainActivity extends AppCompatActivity {
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         hex.setText(hexColour(selected));
         hexField.addView(hex, fullWidth());
-        content.addView(hexField, fullWidth());
+        details.addView(hexField, fullWidth());
         int[] current = {selected};
-        boolean[] updating = {false};
+        boolean[] updating = {false}, enteringHex = {false};
         Slider[] channels = new Slider[3];
+        IntConsumer choose = value -> {
+            current[0] = value;
+            preview.setColor(value);
+            updating[0] = true;
+            wheel.setSelection(hsv[0], hsv[1]);
+            brightness.setValue(Math.round(hsv[2] * 100));
+            brightnessLabel.setText(getString(R.string.percent_label, getString(R.string.brightness), Math.round(hsv[2] * 100)));
+            if (!enteringHex[0]) hex.setText(hexColour(value));
+            hexField.setError(null);
+            for (int i = 0; i < channels.length; i++)
+                if (channels[i] != null) channels[i].setValue((value >> ((2 - i) * 8)) & 255);
+            updating[0] = false;
+        };
+        wheel.setListener((hue, saturation) -> {
+            hsv[0] = hue; hsv[1] = saturation;
+            choose.accept(Color.HSVToColor(hsv));
+        });
+        brightness.addOnChangeListener((view, value, fromUser) -> {
+            if (updating[0] || !fromUser) return;
+            hsv[2] = value / 100;
+            choose.accept(Color.HSVToColor(hsv));
+        });
         int[] names = {R.string.red, R.string.green, R.string.blue};
         for (int i = 0; i < channels.length; i++) {
             final int channel = i, shift = (2 - i) * 8;
-            TextView label = text(content, 0, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
+            TextView label = text(details, 0, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
             label.setPadding(0, dp(16), 0, 0);
             Slider slider = new Slider(this);
             channels[i] = slider;
@@ -396,14 +830,11 @@ public final class MainActivity extends AppCompatActivity {
             slider.addOnChangeListener((view, value, fromUser) -> {
                 label.setText(getString(R.string.channel_value, getString(names[channel]), Math.round(value)));
                 if (updating[0] || !fromUser) return;
-                current[0] = (current[0] & ~(255 << shift)) | (Math.round(value) << shift);
-                preview.setColor(current[0]);
-                updating[0] = true;
-                hex.setText(hexColour(current[0]));
-                hexField.setError(null);
-                updating[0] = false;
+                int colour = (current[0] & ~(255 << shift)) | (Math.round(value) << shift);
+                Color.colorToHSV(colour, hsv);
+                choose.accept(colour);
             });
-            content.addView(slider, fullWidth());
+            details.addView(slider, fullWidth());
         }
         hex.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
@@ -412,13 +843,25 @@ public final class MainActivity extends AppCompatActivity {
                 hexField.setError(null);
                 String entered = value.toString().trim();
                 if (!entered.matches("#?[0-9a-fA-F]{6}")) return;
-                current[0] = Color.parseColor(entered.startsWith("#") ? entered : "#" + entered);
-                preview.setColor(current[0]);
-                updating[0] = true;
-                for (int i = 0; i < channels.length; i++) channels[i].setValue((current[0] >> ((2 - i) * 8)) & 255);
-                updating[0] = false;
+                int colour = Color.parseColor(entered.startsWith("#") ? entered : "#" + entered);
+                Color.colorToHSV(colour, hsv);
+                enteringHex[0] = true;
+                choose.accept(colour);
+                enteringHex[0] = false;
             }
             @Override public void afterTextChanged(Editable value) {}
+        });
+        choose.accept(selected);
+        precise.setOnClickListener(view -> {
+            boolean expanded = details.getVisibility() != View.VISIBLE;
+            details.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            precise.setText(expanded ? R.string.hide_rgb_hex : R.string.rgb_hex);
+            if (!expanded) {
+                choose.accept(current[0]);
+                hex.clearFocus();
+                androidx.core.view.WindowInsetsControllerCompat keyboard = ViewCompat.getWindowInsetsController(view);
+                if (keyboard != null) keyboard.hide(WindowInsetsCompat.Type.ime());
+            }
         });
         NestedScrollView viewport = new NestedScrollView(this) {
             private final Rect available = new Rect();
@@ -487,6 +930,10 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void toggle(LinearLayout parent, int title, int help, String key, boolean selected) {
+        toggle(parent, title, help, key, selected, null);
+    }
+
+    private void toggle(LinearLayout parent, int title, int help, String key, boolean selected, View dependent) {
         LinearLayout row = setting(parent);
         MaterialSwitch toggle = new MaterialSwitch(this);
         toggle.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyLarge);
@@ -495,7 +942,11 @@ public final class MainActivity extends AppCompatActivity {
         toggle.setSwitchPadding(dp(16));
         toggle.setGravity(Gravity.CENTER_VERTICAL);
         toggle.setChecked(selected);
-        toggle.setOnCheckedChangeListener((button, checked) -> preferences.edit().putBoolean(key, checked).apply());
+        if (dependent != null) dependent.setVisibility(selected ? View.VISIBLE : View.GONE);
+        toggle.setOnCheckedChangeListener((button, checked) -> {
+            preferences.edit().putBoolean(key, checked).apply();
+            if (dependent != null) dependent.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
         row.addView(toggle, fullWidth());
         helper(row, help);
     }
@@ -505,13 +956,23 @@ public final class MainActivity extends AppCompatActivity {
                 .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
                         new ComponentName(this, WaveWallpaperService.class));
         try {
-            startActivity(intent);
-        } catch (ActivityNotFoundException unavailable) {
-            try {
-                startActivity(new Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER));
-            } catch (ActivityNotFoundException noPicker) {
-                Snackbar.make(scroll, R.string.picker_unavailable, Snackbar.LENGTH_LONG).show();
-            }
+            openWallpaper(intent);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            new MaterialAlertDialogBuilder(this)
+                    .setMessage(R.string.preview_chooser_help)
+                    .setPositiveButton(R.string.preview_open_chooser, (dialog, button) -> {
+                        try {
+                            openWallpaper(new Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER));
+                        } catch (ActivityNotFoundException | SecurityException missing) {
+                            Snackbar.make(scroll, R.string.picker_unavailable, Snackbar.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton(android.R.string.cancel, null).show();
         }
+    }
+
+    private void openWallpaper(Intent intent) {
+        if (page == Page.SETUP_WALLPAPER) setupPicker.launch(intent);
+        else startActivity(intent);
     }
 }

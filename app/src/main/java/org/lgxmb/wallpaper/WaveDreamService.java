@@ -2,18 +2,17 @@
 package org.lgxmb.wallpaper;
 
 import android.content.res.Configuration;
-import android.graphics.PixelFormat;
+import android.graphics.SurfaceTexture;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.service.dreams.DreamService;
-import android.view.SurfaceView;
+import android.view.TextureView;
+import android.view.Surface;
 import android.view.View;
 import android.view.Choreographer;
-import android.view.WindowManager;
 import android.view.MotionEvent;
-import android.view.Window;
 
 /** Android owns the idle/charging policy; the shared renderer owns the scene. */
 public final class WaveDreamService extends DreamService {
@@ -21,7 +20,8 @@ public final class WaveDreamService extends DreamService {
     private final Runnable finishWake = () -> finishExit(true);
     private final Choreographer.FrameCallback finishAfterFrame = frameTime -> finishExit(false);
     private WaveRenderHost host;
-    private SurfaceView surface;
+    private TextureView surface;
+    private Surface renderSurface;
     private boolean dreaming, waking, windowVisible, finishing;
     private int wakeGeneration;
     private long wakeStarted;
@@ -32,16 +32,31 @@ public final class WaveDreamService extends DreamService {
         setFullscreen(true);
         // Dim the rendered layers independently instead of dimming every sparkle with the screen.
         setScreenBright(true);
-        surface = new SurfaceView(this) {
+        surface = new TextureView(this) {
             @Override protected void onWindowVisibilityChanged(int visibility) {
                 super.onWindowVisibilityChanged(visibility);
                 windowVisible = visibility == View.VISIBLE;
                 if (host != null) host.setVisible(dreaming && windowVisible);
             }
         };
-        surface.getHolder().setFormat(PixelFormat.OPAQUE);
         host = new WaveRenderHost(this, getWindow().getWindowManager().getDefaultDisplay(), true, false);
-        surface.getHolder().addCallback(host);
+        surface.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+                renderSurface = new Surface(texture);
+                host.surfaceCreated(renderSurface);
+                host.surfaceChanged(width, height);
+            }
+            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+                host.surfaceChanged(width, height);
+            }
+            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+                host.surfaceDestroyed();
+                renderSurface.release();
+                renderSurface = null;
+                return true;
+            }
+            @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+        });
         setContentView(surface);
     }
 
@@ -50,7 +65,6 @@ public final class WaveDreamService extends DreamService {
         handler.removeCallbacks(finishWake);
         Choreographer.getInstance().removeFrameCallback(finishAfterFrame);
         wakeGeneration++;
-        showWallpaper(false);
         dreaming = true;
         waking = false;
         finishing = false;
@@ -61,8 +75,7 @@ public final class WaveDreamService extends DreamService {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        // The default tap handler reveals keyguard before onWakeUp can refresh the wallpaper.
-        if (event.getActionMasked() == MotionEvent.ACTION_UP) onWakeUp();
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) wakeUp();
         return true;
     }
 
@@ -75,8 +88,6 @@ public final class WaveDreamService extends DreamService {
             finish();
             return;
         }
-        // Let Android unfreeze and redraw the wallpaper while the dream still covers it.
-        showWallpaper(true);
         final int generation = ++wakeGeneration;
         host.wakeScreensaver(() -> handler.post(() -> {
             if (generation != wakeGeneration || !dreaming || !waking || finishing) return;
@@ -89,14 +100,6 @@ public final class WaveDreamService extends DreamService {
         handler.postDelayed(finishWake, 500);
     }
 
-    private void showWallpaper(boolean visible) {
-        Window window = getWindow();
-        if (visible) window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER);
-        // DreamService does not forward attribute changes to WindowManager like Activity does.
-        window.getWindowManager().updateViewLayout(window.getDecorView(), window.getAttributes());
-    }
-
     private void finishExit(boolean timedOut) {
         if (finishing) return;
         finishing = true;
@@ -106,7 +109,6 @@ public final class WaveDreamService extends DreamService {
         if (host != null) host.endScreensaverHandoff();
         Log.d("XMBWallpaper", "Dream finish after " + (SystemClock.uptimeMillis() - wakeStarted)
                 + " ms, timedOut=" + timedOut);
-        wakeUp();
         finish();
     }
 
@@ -142,7 +144,11 @@ public final class WaveDreamService extends DreamService {
         wakeGeneration++;
         if (host != null) {
             host.close();
-            surface.getHolder().removeCallback(host);
+            surface.setSurfaceTextureListener(null);
+            if (renderSurface != null) {
+                renderSurface.release();
+                renderSurface = null;
+            }
             host = null;
             surface = null;
         }

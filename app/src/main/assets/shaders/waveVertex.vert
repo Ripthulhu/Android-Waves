@@ -5,22 +5,16 @@ uniform highp sampler2D uControls;
 uniform vec4 uBasis[8];
 uniform vec4 uDerivative[8];
 uniform int uGrid;
-uniform float uAspectCorrection;
+uniform vec2 uSceneScale;
 // Android wallpaper camera: move only the projection, preserving optical normals.
 uniform float uPan;
 uniform float uLift;
-uniform float uGuardClip;
-out vec4 tfPosition;
-out vec4 tfNormal;
+uniform vec3 uMaterial; // Fresnel, brightness and mipmap bias
+out highp vec4 vLightParams;
 out mediump float vEdge;
+out highp float vSourceClipX;
 void main() {
-  // Vertices past the grid are guards: copies of the end columns that get
-  // pushed beyond the viewport, so the sheet's finite end never shows as a
-  // hole. The sampled geometry itself is unchanged.
-  bool guard=gl_VertexID>=uGrid*uGrid;
-  int guardID=gl_VertexID-uGrid*uGrid;
-  int gx=(guardID&1)==0?0:uGrid-1;
-  ivec2 sampleIndex=guard?ivec2(gx,guardID/2):ivec2(gl_VertexID%uGrid,gl_VertexID/uGrid);
+  ivec2 sampleIndex=ivec2(gl_VertexID%uGrid,gl_VertexID/uGrid);
   // Lower detail selects a subset of the verified 128x128 grid; endpoints stay put.
   sampleIndex=ivec2(round(vec2(sampleIndex)*127.0/float(uGrid-1)));
   ivec2 patchIndex=sampleIndex/8;
@@ -36,15 +30,18 @@ void main() {
     }
     p+=row*by[y];du+=tangent*by[y];dv+=row*dy[y];
   }
-  tfPosition=p;tfNormal=vec4(cross(dv.xyz,du.xyz),0.0);
-  gl_Position=vec4(p.x*uAspectCorrection,p.yzw);
+  // lines1.vpo 0x0030..0x0110: compute TEX1.xyz before interpolation.
+  vec3 normal=cross(dv.xyz,du.xyz);
+  float inverseDistance=inversesqrt(max(dot(p.xyz,p.xyz),1e-20));
+  vec3 eye=p.xyz*inverseDistance;
+  float facing=abs(dot(eye,normal));
+  float cosine=facing*inversesqrt(max(dot(normal,normal),1e-20));
+  float density=facing*inverseDistance*uMaterial.z;
+  vLightParams=vec4(uMaterial.xy,cosine,1.0)*density;
+  gl_Position=vec4(p.xy*uSceneScale,p.zw);
+  vSourceClipX=p.x;
   gl_Position.x+=uPan*p.w;
   gl_Position.y+=uLift*p.w;
-  if(guard&&p.w>0.00001){
-    float plane=uGuardClip*p.w;
-    // In the captured transform column zero is the RIGHT end of the sheet.
-    gl_Position.x=gx==0?max(gl_Position.x,plane):min(gl_Position.x,-plane);
-  }
   // Recovered attribute 8.y: linear 10% ramps at all four sheet edges.
   // Calculate before rasterization, as in the original coordinate stream.
   vec2 uv=vec2(sampleIndex)/127.0;

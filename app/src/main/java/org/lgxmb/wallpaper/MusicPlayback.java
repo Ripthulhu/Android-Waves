@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.lgxmb.wallpaper;
+
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.Log;
+import java.util.List;
+
+/** Observe local playback while a wallpaper or dream is visible. Call on the supplied handler. */
+final class MusicPlayback {
+    private static final String TAG = "XMBWallpaper";
+    private final AudioManager audio;
+    private final Handler handler;
+    private AudioManager.AudioPlaybackCallback callback;
+    private boolean listening, playing;
+    private long quietSince;
+
+    MusicPlayback(Context context, Handler handler) {
+        audio = context.getSystemService(AudioManager.class);
+        this.handler = handler;
+    }
+
+    void setListening(boolean enabled) {
+        if (enabled == listening) return;
+        listening = enabled;
+        if (audio == null) return;
+        if (!enabled) {
+            AudioManager.AudioPlaybackCallback previous = callback;
+            callback = null;
+            if (previous != null) unregister(previous);
+            playing = false;
+            return;
+        }
+        quietSince = SystemClock.elapsedRealtime();
+        callback = new AudioManager.AudioPlaybackCallback() {
+            @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                if (callback == this) update(configs);
+            }
+        };
+        try {
+            audio.registerAudioPlaybackCallback(callback, handler);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Audio playback updates unavailable", unavailable);
+            AudioManager.AudioPlaybackCallback failed = callback;
+            callback = null;
+            unregister(failed);
+            return;
+        }
+        // Register before querying so a player starting or stopping here is observed.
+        update(null);
+    }
+
+    private void unregister(AudioManager.AudioPlaybackCallback previous) {
+        try {
+            audio.unregisterAudioPlaybackCallback(previous);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Could not unregister audio playback updates", unavailable);
+        }
+    }
+
+    private void update(List<AudioPlaybackConfiguration> reported) {
+        // A callback already in the queue may predate our initial snapshot.
+        // Use its list only when the audio service cannot provide a fresh one.
+        try {
+            reported = audio.getActivePlaybackConfigurations();
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Could not query active audio players", unavailable);
+        }
+        if (reported != null) for (AudioPlaybackConfiguration player : reported) {
+            AudioAttributes attributes = player.getAudioAttributes();
+            if (isMusic(attributes.getUsage(), attributes.getContentType())) {
+                playing = true;
+                return;
+            }
+        }
+        if (reported != null) {
+            if (playing) quietSince = SystemClock.elapsedRealtime();
+            playing = false;
+        }
+    }
+
+    static boolean isMusic(int usage, int content) {
+        if (usage == AudioAttributes.USAGE_MEDIA) {
+            // Players often leave the content type unset when using the media stream.
+            return content == AudioAttributes.CONTENT_TYPE_MUSIC || content == AudioAttributes.CONTENT_TYPE_UNKNOWN;
+        }
+        return usage == AudioAttributes.USAGE_UNKNOWN && content == AudioAttributes.CONTENT_TYPE_MUSIC;
+    }
+
+    int mode(int selected, int previous) {
+        return playbackMode(selected, previous, playing, SystemClock.elapsedRealtime() - quietSince);
+    }
+
+    static int playbackMode(int selected, int previous, boolean playing, long quietMs) {
+        if (selected == WallpaperSettings.MUSIC_OFF || playing) return selected;
+        // Keep a playing scene through a brief player gap or a new surface's first snapshot.
+        return quietMs < 250 ? previous : WallpaperSettings.MUSIC_OFF;
+    }
+}

@@ -28,6 +28,16 @@ import static android.opengl.GLES30.*;
 
 /** All methods run on the engine's GL thread with its GLES3 context current. */
 public final class WaveRenderer {
+    private final AssetManager assets;
+    private final WaveScene scene;
+    private boolean hdr;
+    private CanyonRenderer canyon;
+    private GaiaRenderer gaia;
+    private int canyonGroup, canyonPreset, selectedMusic;
+    private boolean canyonSmoothTerrain;
+    private int canyonFocusSamples = 4;
+    private Program sceneBlend, displayOutput;
+    private Target transitionTarget, displayScene;
     private final ArrayList<Integer> textures = new ArrayList<>();
     private final ArrayList<Integer> buffers = new ArrayList<>();
     private final ArrayList<Integer> vaos = new ArrayList<>();
@@ -44,25 +54,34 @@ public final class WaveRenderer {
     private ParticleSimulation particles;
     private FloatBuffer controlData, particleData, birthData;
     private Program waveProgram, monthlyProgram, systemProgram, backdropProgram, compositeProgram;
+    private Program musicProgram;
     private Program particleProgram, glareProgram;
     private int waveVao, fullscreenVao, particleVao, instanceBuffer, birthBuffer, indexBuffer;
-    private int controlTexture, fresnelTexture, iridescentTexture, monthlyTexture;
+    private int controlTexture, waveMaterialTexture, iridescentTexture, monthlyTexture;
     private int indexCount, width, height;
     private Target waveTarget, monthlyTarget, backdropTarget;
+    private Target musicTarget;
+    private long musicSecond = Long.MIN_VALUE;
+    private float uploadedMusic = Float.NaN;
+    private float[] focus, particleSize, glare;
+    private int uploadedOptics = -1;
+    private int uploadedParticleRevision = -1, uploadedParticleCount;
     private long clockSecond = Long.MIN_VALUE;
     private int grid = 128, resolutionPercent = 100, particleLimit = 2000;
     private int colourMonth, timeMode;
     private float panDistance = .3f, brightness = 1;
-    private float aspectCorrection = 1, uploadedPan = Float.NaN;
+    private float scaleX = 1, scaleY = 1, uploadedPan = Float.NaN;
     private float lift = SceneProjection.lift(40), uploadedLift = Float.NaN;
     private float uploadedDimBackground = 1, uploadedDimWave = 1, uploadedSparkleGain = 1;
     private boolean panEnabled = true, fxaa = true;
     private boolean released;
 
-    WaveRenderer(Context context, WaveScene scene) {
+    WaveRenderer(Context context, WaveScene scene, boolean hdr) {
+        this.scene = scene;
+        this.hdr = hdr;
+        assets = context.getAssets();
         scroll = scene.scroll;
         try {
-            AssetManager assets = context.getAssets();
             JSONObject reference = new JSONObject(new String(read(assets, "reference.json"), StandardCharsets.UTF_8));
             if (reference.getInt("format") != 1) throw new IllegalStateException("Unsupported reference format");
             scene.initialize(reference);
@@ -74,8 +93,13 @@ public final class WaveRenderer {
             waveProgram = program(assets, "waveVertex.vert", "waveFragment.frag");
             monthlyProgram = program(assets, "fullscreenVertex.vert", "monthlyBackground.frag");
             systemProgram = program(assets, "fullscreenVertex.vert", "systemBackground.frag");
+            musicProgram = program(assets, "fullscreenVertex.vert", "musicBackground.frag");
             backdropProgram = program(assets, "fullscreenVertex.vert", "backdropFragment.frag");
             compositeProgram = program(assets, "fullscreenVertex.vert", "compositeFragment.frag");
+            displayOutput = program(assets, "fullscreenVertex.vert", "displayOutput.frag");
+            displayOutput.use();
+            displayOutput.i("uSdr", hdr ? 0 : 1);
+            glDisable(GL_DITHER); // The output shader rounds once, in the display's color space.
             particleProgram = program(assets, "particleVertex.vert", "particleFragment.frag");
             glareProgram = program(assets, "glareVertex.vert", "glareFragment.frag");
             fullscreenVao = vao();
@@ -85,7 +109,11 @@ public final class WaveRenderer {
             controlTexture = texture(GL_TEXTURE_2D);
             glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, 19, 19);
             filtering(GL_TEXTURE_2D, GL_NEAREST);
-            fresnelTexture = image(reference.getJSONObject("fresnel"));
+            byte[] waveMaterial = read(assets, "wave-material.rg8");
+            if (waveMaterial.length != 512 * 4 * 2) throw new IllegalStateException("Invalid wave material data");
+            waveMaterialTexture = texture(GL_TEXTURE_2D);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, 512, 4, 0, GL_RG, GL_UNSIGNED_BYTE, bytes(waveMaterial));
+            filtering(GL_TEXTURE_2D, GL_LINEAR);
             iridescentTexture = image(reference.getJSONObject("iridescence"));
             byte[] months = read(assets, "monthly.rgba");
             if (months.length != 64 * 32 * 24 * 4) throw new IllegalStateException("Invalid month texture data");
@@ -93,7 +121,10 @@ public final class WaveRenderer {
             glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 64, 32, 24);
             glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 64, 32, 24, GL_RGBA, GL_UNSIGNED_BYTE, bytes(months));
             filtering(GL_TEXTURE_2D_ARRAY, GL_LINEAR);
-            monthlyTarget = targetWithFallback(64, 32, GL_RGBA16F);
+            monthlyTarget = hdr ? new Target(64, 32, GL_RGBA16F) : targetWithFallback(64, 32, GL_RGBA16F);
+            // Eight samples per source texel preserve the cubic gradient through launcher panning.
+            int backdropFormat = monthlyTarget.format == GL_RGBA16F ? GL_RGBA16F : GL_RGB10_A2;
+            backdropTarget = new Target(512, 256, backdropFormat);
             prepareWaveMaterial(reference);
             prepareParticleMaterial(reference);
             check("Renderer initialization");
@@ -108,13 +139,15 @@ public final class WaveRenderer {
         if (width == newWidth && height == newHeight && waveTarget != null) return;
         width = newWidth;
         height = newHeight;
-        dispose(backdropTarget);
-        backdropTarget = null;
+        dispose(transitionTarget);
+        transitionTarget = null;
+        dispose(displayScene);
+        displayScene = new Target(width, height, opaqueFormat());
         resizeWaveTarget();
-        backdropTarget = targetWithFallback(width, height, GL_RGB10_A2);
-        aspectCorrection = (16f / 9f) / ((float) width / height);
+        scaleX = SceneProjection.scaleX(width, height);
+        scaleY = SceneProjection.scaleY(width, height);
         waveProgram.use();
-        waveProgram.f("uAspectCorrection", aspectCorrection);
+        waveProgram.f2("uSceneScale", scaleX, scaleY);
         uploadedPan = Float.NaN;
         updatePan();
         float spread = SceneProjection.particleSpread(width, height);
@@ -122,12 +155,19 @@ public final class WaveRenderer {
         particleProgram.f("uPortraitSpread", spread);
         glareProgram.use();
         glareProgram.f("uPortraitSpread", spread);
+        prepareMusic(selectedMusic);
         clockSecond = Long.MIN_VALUE;
         check("Surface resize");
     }
 
     public void applySettings(WallpaperSettings settings) {
         if (released) return;
+        canyonGroup = settings.canyonGroup;
+        canyonPreset = settings.canyonPreset;
+        canyonSmoothTerrain = settings.canyonSmoothTerrain;
+        canyonFocusSamples = settings.canyonFocusSamples;
+        if (canyon != null) canyon.setQuality(canyonSmoothTerrain, canyonFocusSamples);
+        selectedMusic = settings.musicVisualizer;
         if (grid != settings.mesh) {
             grid = settings.mesh;
             createMesh();
@@ -138,10 +178,12 @@ public final class WaveRenderer {
             resolutionPercent = settings.resolutionPercent;
             if (width > 0 && height > 0) resizeWaveTarget();
         }
+        if (waveTarget != null) prepareMusic(selectedMusic);
         if (colourMonth != settings.colourMonth || timeMode != settings.timeMode) {
             colourMonth = settings.colourMonth;
             timeMode = settings.timeMode;
             clockSecond = Long.MIN_VALUE;
+            musicSecond = Long.MIN_VALUE;
         }
         if (customPalette.set(settings.customPrimary, settings.customSecondary, settings.customTertiary)
                 && colourMonth == WallpaperSettings.COLOUR_CUSTOM) clockSecond = Long.MIN_VALUE;
@@ -167,26 +209,39 @@ public final class WaveRenderer {
 
     public boolean isScreensaverFading() { return screensaver.isFading(); }
 
+    void setHdr(boolean enabled) {
+        if (enabled && sceneFormat() != GL_RGBA16F)
+            throw new IllegalStateException("HDR needs half-float scene targets");
+        hdr = enabled;
+        displayOutput.use();
+        displayOutput.i("uSdr", hdr ? 0 : 1);
+        compositeProgram.use();
+        compositeProgram.i("uHdr", hdr ? 1 : 0);
+        if (canyon != null) canyon.setHdr(hdr);
+    }
+
     private void resizeWaveTarget() {
         int[] limit = new int[1];
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
         float scale = Math.min(resolutionPercent / 100f, limit[0] / (float) Math.max(width, height));
-        Target next = new Target(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), GL_RGBA8);
+        Target next = new Target(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), sceneFormat());
         dispose(waveTarget);
         waveTarget = next;
-        waveProgram.use();
-        waveProgram.f("uGuardClip", 1f + 8f / waveTarget.width);
     }
 
     private void updatePan() {
-        float pan = scroll.pan(aspectCorrection, panEnabled, panDistance);
+        float pan = scroll.pan(scaleX, panEnabled, panDistance);
         if (pan == uploadedPan && lift == uploadedLift) return;
         uploadedPan = pan;
         uploadedLift = lift;
+        float cropX = 1 / scaleX;
+        float cropY = 1 / scaleY;
+        compositeProgram.use();
+        compositeProgram.f3("uBackdropCrop", cropX - 1, cropY - 1, -.5f * pan * cropX);
         waveProgram.use();
         waveProgram.f("uPan", pan);
         waveProgram.f("uLift", lift);
-        SceneProjection.particleRows(originalProjection, particleProjection, aspectCorrection, pan, lift);
+        SceneProjection.particleRows(originalProjection, particleProjection, scaleX, scaleY, pan, lift);
         particleProgram.use();
         glUniform4fv(particleProgram.location("uModelviewProjection"), 4, particleProjection, 0);
         glareProgram.use();
@@ -194,12 +249,89 @@ public final class WaveRenderer {
     }
 
     /** Delta excludes hidden time. The service caps it after a delayed frame. */
-    public void drawFrame(float deltaSeconds) {
+    public void drawFrame(float deltaSeconds, float sceneSeconds, float[] spectrum) {
         if (released || waveTarget == null) return;
         if (deltaSeconds > 0 && Float.isFinite(deltaSeconds)) {
             float elapsed = Math.min(deltaSeconds, .1f);
             screensaver.advance(elapsed);
         }
+        float waves = scene.waveWeight();
+        float canyonWeight = scene.musicWeights[WallpaperSettings.MUSIC_CANYON];
+        float gaiaWeight = scene.musicWeights[WallpaperSettings.MUSIC_GAIA];
+        int displayTexture = displayScene.texture;
+        if (waves > 0) drawWaves(displayScene.framebuffer);
+        if (canyonWeight > 0) {
+            displayTexture = drawMusic(WallpaperSettings.MUSIC_CANYON, canyonWeight / (canyonWeight + waves),
+                    gaiaWeight > 0, sceneSeconds, spectrum);
+        }
+        if (gaiaWeight > 0) {
+            displayTexture = drawMusic(WallpaperSettings.MUSIC_GAIA, waves + canyonWeight == 0 ? 1 : gaiaWeight,
+                    false, sceneSeconds, spectrum);
+        }
+        if (displayTexture == 0) return;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, width, height);
+        glDisable(GL_BLEND);
+        glBindVertexArray(fullscreenVao);
+        displayOutput.use();
+        bindTexture(0, GL_TEXTURE_2D, displayTexture);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    // Wave coverage and Canyon focus both need continuous alpha.
+    private int sceneFormat() { return monthlyTarget.format; }
+
+    private int opaqueFormat() { return sceneFormat() == GL_RGBA8 ? GL_RGB10_A2 : GL_RGBA16F; }
+
+    // Prepare the selected scene while the surface opens. Playback then needs no asset reads or shader links.
+    private void prepareMusic(int mode) {
+        if (mode == WallpaperSettings.MUSIC_WAVE && musicTarget == null) updateMusicBackground();
+        if (mode != WallpaperSettings.MUSIC_GAIA && mode != WallpaperSettings.MUSIC_CANYON) return;
+        try {
+            if (sceneBlend == null) sceneBlend = program(assets, "fullscreenVertex.vert", "sceneBlend.frag");
+            if (transitionTarget == null) transitionTarget = new Target(width, height, opaqueFormat());
+            if (mode == WallpaperSettings.MUSIC_GAIA && gaia == null) gaia = new GaiaRenderer(this, assets);
+            if (mode == WallpaperSettings.MUSIC_CANYON && canyon == null) {
+                if (scene.canyonTerrain == null) scene.canyonTerrain = new CanyonTerrain();
+                canyon = new CanyonRenderer(this, assets, scene.canyonTerrain, sceneFormat(), hdr);
+                canyon.setQuality(canyonSmoothTerrain, canyonFocusSamples);
+            }
+            if (mode == WallpaperSettings.MUSIC_CANYON) canyon.resize(waveTarget.width, waveTarget.height);
+        } catch (Exception error) {
+            throw new IllegalStateException("Could not prepare music visualizer", error);
+        }
+    }
+
+    private int drawMusic(int mode, float opacity, boolean anotherLayer, float seconds, float[] spectrum) {
+        prepareMusic(mode);
+        boolean lastOpaqueLayer = opacity >= 1 && !anotherLayer;
+        int source = transitionTarget.texture;
+        if (mode == WallpaperSettings.MUSIC_GAIA) {
+            transitionTarget.bind();
+            gaia.draw((float) scene.gaiaTime, width, height, brightness, screensaver.background, screensaver.wave);
+        } else {
+            canyon.setPreset(canyonGroup, canyonPreset);
+            source = canyon.draw(seconds, width, height, brightness * screensaver.background,
+                    brightness * screensaver.wave, spectrum, scene.canyonTiltX, scene.canyonTiltY,
+                    lastOpaqueLayer ? null : transitionTarget);
+        }
+        if (lastOpaqueLayer) return source;
+        displayScene.bind();
+        glBindVertexArray(fullscreenVao);
+        sceneBlend.use();
+        bindTexture(0, GL_TEXTURE_2D, source);
+        if (opacity < 1) {
+            glEnable(GL_BLEND);
+            glBlendColor(0, 0, 0, opacity);
+            glBlendEquation(GL_FUNC_ADD);
+            glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
+        }
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_BLEND);
+        return displayScene.texture;
+    }
+
+    private void drawWaves(int destination) {
         updatePan();
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
@@ -207,6 +339,23 @@ public final class WaveRenderer {
         glDisable(GL_STENCIL_TEST);
         glColorMask(true, true, true, true);
         updateBackground();
+        if (wave.musicBlend > 0) updateMusicBackground();
+        if (wave.musicBlend != uploadedMusic || uploadedOptics != clock.opticsRevision) {
+            uploadedMusic = wave.musicBlend;
+            uploadedOptics = clock.opticsRevision;
+            compositeProgram.use();
+            compositeProgram.f("uMusicMix", uploadedMusic);
+            float[] home = clock.particleOptics;
+            particleSize[0] = home[0] + (.0464771f - home[0]) * uploadedMusic;
+            glare[0] = home[1] + (.201367f - home[1]) * uploadedMusic;
+            focus[2] = home[2] + (12.0064f - home[2]) * uploadedMusic;
+            focus[3] = focus[2] + home[3] + (3.54129f - home[3]) * uploadedMusic;
+            setParticleOptics(particleProgram);
+            setParticleOptics(glareProgram);
+            glUniform4fv(glareProgram.location("uGlare"), 1, glare, 0);
+            waveProgram.use();
+            waveProgram.f("uMusicTint", uploadedMusic);
+        }
 
         waveTarget.bind();
         glClearColor(0, 0, 0, 0);
@@ -218,11 +367,11 @@ public final class WaveRenderer {
         controlData.clear();
         controlData.put(wave.controls).flip();
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 19, 19, GL_RGBA, GL_FLOAT, controlData);
-        bindTexture(1, GL_TEXTURE_2D, fresnelTexture);
-        glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_SHORT, 0);
+        bindTexture(1, GL_TEXTURE_2D, waveMaterialTexture);
+        glDrawElements(GL_TRIANGLE_STRIP, indexCount, GL_UNSIGNED_SHORT, 0);
 
         glDisable(GL_BLEND);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, destination);
         glViewport(0, 0, width, height);
         glBindVertexArray(fullscreenVao);
         compositeProgram.use();
@@ -233,26 +382,30 @@ public final class WaveRenderer {
         }
         bindTexture(0, GL_TEXTURE_2D, waveTarget.texture);
         bindTexture(1, GL_TEXTURE_2D, backdropTarget.texture);
-        bindTexture(2, GL_TEXTURE_2D, fresnelTexture);
-        compositeProgram.f2("uTexel", 1f / width, 1f / height);
-        SceneProjection.waveBand(wave.controls, lift, height, waveBand);
+        bindTexture(2, GL_TEXTURE_2D, waveMaterialTexture); // Valid sampler for the disabled ambient pass.
+        bindTexture(3, GL_TEXTURE_2D, musicTarget != null ? musicTarget.texture : backdropTarget.texture);
+        compositeProgram.f2("uTexel", 1f / waveTarget.width, 1f / waveTarget.height);
+        SceneProjection.waveBand(wave.controls, scaleY, lift, height, waveBand);
         compositeProgram.f2("uBand", waveBand[0], waveBand[1]);
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
         int count = Math.min(particleLimit, particles.instanceCount);
         if (count > 0) {
-            particleData.clear();
-            particleData.put(particles.instances, 0, count * 8).flip();
-            glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
-            glBufferSubData(GL_ARRAY_BUFFER, 0, count * 32, particleData);
-            birthData.clear();
-            birthData.put(particles.birthHeights, 0, count).flip();
-            glBindBuffer(GL_ARRAY_BUFFER, birthBuffer);
-            glBufferSubData(GL_ARRAY_BUFFER, 0, count * 4, birthData);
+            if (particles.revision != uploadedParticleRevision || count != uploadedParticleCount) {
+                particleData.clear();
+                particleData.put(particles.instances, 0, count * 8).flip();
+                glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
+                glBufferSubData(GL_ARRAY_BUFFER, 0, count * 32, particleData);
+                birthData.clear();
+                birthData.put(particles.birthHeights, 0, count).flip();
+                glBindBuffer(GL_ARRAY_BUFFER, birthBuffer);
+                glBufferSubData(GL_ARRAY_BUFFER, 0, count * 4, birthData);
+                uploadedParticleRevision = particles.revision;
+                uploadedParticleCount = count;
+            }
             additiveBlend();
             glBindVertexArray(particleVao);
             bindTexture(1, GL_TEXTURE_2D, iridescentTexture);
-            bindTexture(2, GL_TEXTURE_2D, fresnelTexture);
             float sparkleGain = brightness * screensaver.sparkles;
             particleProgram.use();
             if (uploadedSparkleGain != sparkleGain) particleProgram.f("uGamma", sparkleGain);
@@ -264,6 +417,21 @@ public final class WaveRenderer {
         }
         glDisable(GL_BLEND);
         glBindVertexArray(0);
+    }
+
+    private void updateMusicBackground() {
+        long second = System.currentTimeMillis() / 1000;
+        if (second == musicSecond) return;
+        musicSecond = second;
+        if (musicTarget == null) musicTarget = targetWithFallback(64, 32, GL_RGBA16F);
+        clock.update(second * 1000, TimeZone.getDefault(), colourMonth, timeMode);
+        musicTarget.bind();
+        glDisable(GL_BLEND);
+        glBindVertexArray(fullscreenVao);
+        musicProgram.use();
+        musicProgram.f("_Alpha", 1);
+        musicProgram.f("_DayTime", clock.dayTime);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
     private void updateBackground() {
@@ -299,7 +467,7 @@ public final class WaveRenderer {
         backdropProgram.i("uMonthly", 0);
         backdropProgram.i("uMonthlyEnabled", 1);
         backdropProgram.i("uColorEnabled", 0);
-        backdropProgram.f("uCacheLevels", backdropTarget.format == GL_RGB10_A2 ? 1023 : 255);
+        backdropProgram.f("uCacheLevels", backdropTarget.format == GL_RGBA16F ? 0 : 1023);
         backdropProgram.f("uBackdropScale", 1);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
@@ -315,7 +483,7 @@ public final class WaveRenderer {
         glUniform4fv(waveProgram.location("uBasis"), 8, basis, 0);
         glUniform4fv(waveProgram.location("uDerivative"), 8, derivative, 0);
         waveProgram.i("uControls", 0);
-        waveProgram.i("uFresnel", 1);
+        waveProgram.i("uWaveMaterial", 1);
         waveProgram.i("uGrid", grid);
         waveProgram.f3("uWave", .92f, .96f, 1);
         waveProgram.f("uBrightness", 1);
@@ -323,10 +491,12 @@ public final class WaveRenderer {
         waveProgram.f3("uMaterial", number(settings, "FRESNEL"), number(settings, "BRIGHTNESS"), number(settings, "MIPMAP BIAS"));
         compositeProgram.use();
         compositeProgram.i("uScene", 0);
+        compositeProgram.i("uMusicBackdrop", 3);
         compositeProgram.i("uBackdrop", 1);
         compositeProgram.i("uAmbient", 2);
         compositeProgram.i("uAmbientEnabled", 0);
         compositeProgram.f("uBackdropScale", 1);
+        compositeProgram.i("uHdr", hdr ? 1 : 0);
         compositeProgram.f("uBrightness", 1);
         compositeProgram.f2("uIdleBrightness", 1, 1);
         compositeProgram.f("uSoftness", 1.5f);
@@ -368,6 +538,9 @@ public final class WaveRenderer {
             }
         }
         System.arraycopy(values.get("uModelviewProjection"), 0, originalProjection, 0, 16);
+        focus = values.get("uFocus");
+        particleSize = values.get("uParticleSize");
+        glare = values.get("uGlare");
         for (Program program : new Program[]{particleProgram, glareProgram}) {
             program.use();
             for (Map.Entry<String, float[]> uniform : values.entrySet()) {
@@ -383,22 +556,35 @@ public final class WaveRenderer {
         }
     }
 
-    private void createMesh() {
-        short[] indices = new short[(grid - 1) * (grid - 1) * 6 + (grid - 1) * 12];
-        int at = 0, guard = grid * grid;
-        for (int y = 0; y < grid - 1; y++) {
-            for (int x = 0; x < grid - 1; x++) {
-                int a = y * grid + x, b = a + grid;
-                indices[at++] = (short) a; indices[at++] = (short) b; indices[at++] = (short) (a + 1);
-                indices[at++] = (short) (a + 1); indices[at++] = (short) b; indices[at++] = (short) (b + 1);
+    private void setParticleOptics(Program program) {
+        program.use();
+        glUniform4fv(program.location("uFocus"), 1, focus, 0);
+        glUniform4fv(program.location("uParticleSize"), 1, particleSize, 0);
+    }
+
+    // The RSX draws strips 16 cells wide, reusing vertices from the previous row.
+    static short[] meshIndices(int grid) {
+        int cells = grid - 1, strips = (cells + 15) / 16;
+        short[] indices = new short[cells * (2 * cells + 3 * strips)];
+        int at = 0;
+        for (int left = 0; left < cells; left += 16) {
+            int end = Math.min(left + 16, cells);
+            for (int row = 0; row < cells; row++) {
+                for (int x = left; x <= end; x++) {
+                    int vertex = row * grid + x;
+                    indices[at++] = (short) vertex;
+                    indices[at++] = (short) (vertex + grid);
+                }
+                indices[at++] = (short) 0xffff;
             }
-            int g = guard + y * 2, a = y * grid, b = (y + 1) * grid;
-            indices[at++] = (short) g; indices[at++] = (short) (g + 2); indices[at++] = (short) a;
-            indices[at++] = (short) a; indices[at++] = (short) (g + 2); indices[at++] = (short) b;
-            indices[at++] = (short) (a + grid - 1); indices[at++] = (short) (b + grid - 1); indices[at++] = (short) (g + 1);
-            indices[at++] = (short) (g + 1); indices[at++] = (short) (b + grid - 1); indices[at++] = (short) (g + 3);
         }
-        indexCount = at;
+        return indices;
+    }
+
+    private void createMesh() {
+        short[] indices = meshIndices(grid);
+        indexCount = indices.length;
+        glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         if (waveVao == 0) { waveVao = vao(); indexBuffer = buffer(); }
         glBindVertexArray(waveVao);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
@@ -490,17 +676,24 @@ public final class WaveRenderer {
         }
     }
 
-    private static final class Target {
+    static final class Target {
         final int width, height, format;
         int texture, framebuffer;
         Target(int width, int height, int format) {
+            this(width, height, format, 1);
+        }
+        Target(int width, int height, int format, int levels) {
             this.width = width; this.height = height; this.format = format;
             int[] name = new int[1];
             try {
                 glGenTextures(1, name, 0); texture = name[0];
                 glBindTexture(GL_TEXTURE_2D, texture);
-                glTexStorage2D(GL_TEXTURE_2D, 1, format, width, height);
+                glTexStorage2D(GL_TEXTURE_2D, levels, format, width, height);
                 filtering(GL_TEXTURE_2D, GL_LINEAR);
+                if (levels > 1) {
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+                }
                 glGenFramebuffers(1, name, 0); framebuffer = name[0];
                 glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
@@ -513,7 +706,7 @@ public final class WaveRenderer {
         void bind() { glBindFramebuffer(GL_FRAMEBUFFER, framebuffer); glViewport(0, 0, width, height); }
     }
 
-    private static void dispose(Target target) {
+    static void dispose(Target target) {
         if (target == null) return;
         int[] name = {target.framebuffer};
         glDeleteFramebuffers(1, name, 0);
@@ -525,6 +718,11 @@ public final class WaveRenderer {
     public void release() {
         if (released) return;
         released = true;
+        if (canyon != null) canyon.release();
+        if (gaia != null) gaia.release();
+        dispose(displayScene);
+        dispose(transitionTarget);
+        dispose(musicTarget);
         dispose(waveTarget); dispose(monthlyTarget); dispose(backdropTarget);
         int[] name = new int[1];
         for (int id : textures) { name[0] = id; glDeleteTextures(1, name, 0); }
@@ -534,11 +732,15 @@ public final class WaveRenderer {
         textures.clear(); buffers.clear(); vaos.clear(); programs.clear();
     }
 
-    private Program program(AssetManager assets, String vertex, String fragment) throws Exception {
+    Program program(AssetManager assets, String vertex, String fragment) throws Exception {
         int vs = 0, fs = 0, id = 0;
         try {
             vs = shader(GL_VERTEX_SHADER, new String(read(assets, "shaders/" + vertex), StandardCharsets.UTF_8));
-            fs = shader(GL_FRAGMENT_SHADER, new String(read(assets, "shaders/" + fragment), StandardCharsets.UTF_8));
+            String source = new String(read(assets, "shaders/" + fragment), StandardCharsets.UTF_8);
+            String include = "#include \"displayColour.glsl\"";
+            if (source.contains(include))
+                source = source.replace(include, new String(read(assets, "shaders/displayColour.glsl"), StandardCharsets.UTF_8));
+            fs = shader(GL_FRAGMENT_SHADER, source);
             id = glCreateProgram();
             glAttachShader(id, vs); glAttachShader(id, fs); glLinkProgram(id);
             int[] status = new int[1];
@@ -564,7 +766,7 @@ public final class WaveRenderer {
         return id;
     }
 
-    private static final class Program {
+    static final class Program {
         final int id;
         final HashMap<String, Integer> uniforms = new HashMap<>();
         Program(int id) { this.id = id; }
@@ -595,7 +797,7 @@ public final class WaveRenderer {
         for (int i = 0; i < result.length; i++) result[i] = (byte) values.getInt(i);
         return result;
     }
-    private static byte[] read(AssetManager assets, String name) throws Exception {
+    static byte[] read(AssetManager assets, String name) throws Exception {
         try (InputStream input = assets.open(name); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[16384];
             for (int count; (count = input.read(buffer)) >= 0;) output.write(buffer, 0, count);

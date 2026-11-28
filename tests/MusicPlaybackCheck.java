@@ -1,0 +1,26 @@
+package org.lgxmb.wallpaper;
+
+import static android.media.AudioAttributes.*;
+
+public final class MusicPlaybackCheck {
+    public static void main(String[] args) {
+        assert MusicPlayback.isMusic(USAGE_MEDIA, CONTENT_TYPE_MUSIC);
+        assert MusicPlayback.isMusic(USAGE_MEDIA, CONTENT_TYPE_UNKNOWN);
+        assert MusicPlayback.isMusic(USAGE_UNKNOWN, CONTENT_TYPE_MUSIC);
+        assert !MusicPlayback.isMusic(USAGE_UNKNOWN, CONTENT_TYPE_UNKNOWN);
+        for (int content : new int[]{CONTENT_TYPE_MOVIE, CONTENT_TYPE_SPEECH, CONTENT_TYPE_SONIFICATION})
+            assert !MusicPlayback.isMusic(USAGE_MEDIA, content);
+        for (int usage : new int[]{USAGE_ALARM, USAGE_NOTIFICATION, USAGE_NOTIFICATION_RINGTONE,
+                USAGE_VOICE_COMMUNICATION, USAGE_ASSISTANCE_SONIFICATION, USAGE_GAME})
+            assert !MusicPlayback.isMusic(usage, CONTENT_TYPE_MUSIC);
+        int off = WallpaperSettings.MUSIC_OFF, canyon = WallpaperSettings.MUSIC_CANYON;
+        assert MusicPlayback.playbackMode(canyon, off, false, 0) == off;
+        assert MusicPlayback.playbackMode(canyon, canyon, false, 0) == canyon;
+        assert MusicPlayback.playbackMode(canyon, canyon, false, 249) == canyon;
+        assert MusicPlayback.playbackMode(canyon, canyon, false, 250) == off;
+        assert MusicPlayback.playbackMode(canyon, off, true, 1000) == canyon;
+        assert MusicPlayback.playbackMode(canyon, WallpaperSettings.MUSIC_WAVE, true, 0) == canyon;
+        assert MusicPlayback.playbackMode(off, canyon, true, 0) == off;
+        System.out.println("Music playback classification and surface handoff passed");
+    }
+}

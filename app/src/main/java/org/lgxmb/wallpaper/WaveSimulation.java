@@ -14,10 +14,22 @@ public final class WaveSimulation {
     public int revision;
     private final double[] p, velocity, previous, matrix;
     private final double[] output = new double[1444], lattice = new double[2156];
-    private final double[] transitionLattice = new double[2156], core = new double[512];
+    private final double[] transitionLattice = new double[2156], latticeRows = new double[4 * 44];
     private final double[] weights = new double[12], delta = new double[4];
     private final double[] origin, scale, extent, inverse = new double[4];
-    private final double step, rest, tension, perturbation, damping, endY, endZ, start;
+    private final double homeStep, homeExtentX, homeScaleY, homeScaleZ;
+    private final double[] homeMatrix;
+    private double step;
+    private final double rest, tension, perturbation, damping, endY, endZ, start;
+    // Effective job matrix captured while the 3.01 music player was drawing Lines.
+    private static final float[] MUSIC_MATRIX = {
+        1.1162897f, .04228941f, .14341103f, .14338236f,
+        -.051906113f, 1.9733597f, .17284058f, .17280604f,
+        .15504585f, .3561672f, -.97465855f, -.97446376f,
+        -8.461503f, 0, 7.001419f, 7.2f
+    };
+    float musicBlend;
+    private boolean presetChanged;
     private final int program;
     private double clock, smoothedClock, fraction;
     private int counter, ticks, transitionTicks;
@@ -66,12 +78,13 @@ public final class WaveSimulation {
         velocity = array(seed.getJSONArray("velocity"), 1444);
         previous = seed.has("previous") ? array(seed.getJSONArray("previous"), 1444) : p.clone();
         matrix = array(seed.getJSONArray("matrix"), 16);
+        homeMatrix = matrix.clone();
         clock = f(seed.optDouble("clock", 0));
         smoothedClock = f(seed.optDouble("smoothedClock", 0));
         fraction = f(seed.optDouble("fraction", 0));
         counter = (int) seed.optLong("counter", 0);
         program = seed.optInt("program", settings.getInt("FFD SHADER"));
-        step = f(settings.getDouble("TIMESTEP"));
+        homeStep = step = f(settings.getDouble("TIMESTEP"));
         if (program < 0 || program > 3 || !(step > 0)) throw new JSONException("Invalid wave program or step");
         rest = f(settings.getDouble("LENGTH")); tension = f(settings.getDouble("TENSION"));
         perturbation = f(settings.getDouble("PERTURBATION")); damping = f(settings.getDouble("DAMPING"));
@@ -79,12 +92,31 @@ public final class WaveSimulation {
         start = f(settings.getDouble("FFD PARAM 1"));
         origin = vector(settings, "FFD OFFSET"); scale = vector(settings, "FFD SCALE2");
         extent = vector(settings, "FFD SCALE1");
+        homeExtentX = extent[0];
+        homeScaleY = scale[1];
+        homeScaleZ = scale[2];
         for (int k = 0; k < 4; k++) inverse[k] = reciprocal(extent[k]);
         interpolate();
         if (seed.has("lattice")) System.arraycopy(array(seed.getJSONArray("lattice"), 2156), 0, lattice, 0, 2156);
         else generateLattice();
         deform();
     }
+    void setMusicBlend(float blend) {
+        if (blend == musicBlend) return;
+        musicBlend = blend;
+        step = mix(homeStep, 3.72102f, blend);
+        extent[0] = mix(homeExtentX, 5.13725f, blend);
+        inverse[0] = reciprocal(extent[0]);
+        scale[1] = mix(homeScaleY, .99579f, blend);
+        scale[2] = mix(homeScaleZ, 3.41782f, blend);
+        for (int i = 0; i < matrix.length; i++) matrix[i] = mix(homeMatrix[i], MUSIC_MATRIX[i], blend);
+        presetChanged = true;
+    }
+
+    private static double mix(double home, float music, float amount) {
+        return f(home + (music - home) * amount);
+    }
+
     private void spring(int a, int b, double length, double strength) {
         double sum = 0;
         for (int k = 0; k < 4; k++) { delta[k] = f(p[b+k] - p[a+k]); sum = f(sum + f(delta[k]*delta[k])); }
@@ -140,20 +172,28 @@ public final class WaveSimulation {
     }
     private void generateLattice() {
         double time = Math.max(0, f(f(clock-f(step*f(0.0001)))*10));
-        for (int z = 0; z < 4; z++) for (int y = 0; y < 4; y++) for (int x = 0; x < 8; x++) {
-            int i = ((z*4+y)*8+x)*4;
-            switch (program) {
-                case 0: ffd0(x/8.0,y/4.0,z/4.0,time,core,i); break;
-                case 1: ffd1(x/8.0,y/4.0,z/4.0,time,core,i); break;
-                case 2: ffd2(x/8.0,y/4.0,z/4.0,time,core,i); break;
-                default: ffd3(x/8.0,y/4.0,z/4.0,time,core,i);
+        // Program 1 varies across X/Z, programs 0 and 3 across X/Y, and program 2 only across X.
+        int rowCount = program == 2 ? 1 : 4;
+        for (int row = 0; row < rowCount; row++) {
+            int start = row * 44;
+            for (int x = 0; x < 8; x++) {
+                int i = start + (x + 1) * 4;
+                switch (program) {
+                    case 0: ffd0(x/8.0, row/4.0, time, latticeRows, i); break;
+                    case 1: ffd1(x/8.0, row/4.0, time, latticeRows, i); break;
+                    case 2: ffd2(x/8.0, time, latticeRows, i); break;
+                    default: ffd3(x/8.0, row/4.0, time, latticeRows, i);
+                }
+                for (int k = 0; k < 4; k++) latticeRows[i+k] = f(latticeRows[i+k]*extent[k]+origin[k]);
             }
-            for (int k = 0; k < 4; k++) core[i+k] = f(core[i+k]*extent[k]+origin[k]);
+            // The cubic kernel needs one repeated control on the left and two on the right.
+            System.arraycopy(latticeRows, start+4, latticeRows, start, 4);
+            System.arraycopy(latticeRows, start+32, latticeRows, start+36, 4);
+            System.arraycopy(latticeRows, start+32, latticeRows, start+40, 4);
         }
-        for (int z = 0; z < 7; z++) for (int y = 0; y < 7; y++) for (int x = 0; x < 11; x++) {
-            int i = ((z*7+y)*11+x)*4;
-            int j = ((Math.min(3,Math.max(0,z-1))*4+Math.min(3,Math.max(0,y-1)))*8+Math.min(7,Math.max(0,x-1)))*4;
-            System.arraycopy(core,j,lattice,i,4);
+        for (int z = 0; z < 7; z++) for (int y = 0; y < 7; y++) {
+            int row = Math.min(rowCount - 1, Math.max(0, (program == 1 ? z : y) - 1));
+            System.arraycopy(latticeRows, row * 44, lattice, (z * 7 + y) * 44, 44);
         }
         if (transitionTicks > 0) {
             double blend = 1-transitionTicks/60.0; blend = blend*blend*(3-2*blend);
@@ -196,7 +236,11 @@ public final class WaveSimulation {
         if (!Float.isFinite(seconds) || seconds<0 || seconds>1) throw new IllegalArgumentException("Wave interval outside 0..1 seconds");
         fraction=f(fraction+f(f(seconds)*60)); int before=ticks;
         while (fraction>1) { tick(); fraction=f(fraction-1); }
-        interpolate(); if (ticks!=before) generateLattice(); deform(); return ticks-before;
+        interpolate();
+        if (ticks != before || presetChanged) generateLattice();
+        presetChanged = false;
+        deform();
+        return ticks-before;
     }
     public void meshPoint(int x,int y,double[] basis,float[] out) {
         x=((x%128)+128)%128; y=((y%128)+128)%128;
@@ -210,7 +254,7 @@ public final class WaveSimulation {
     }
 
     private static double exp2(double x) { return Math.pow(2,x); }
-    private static void ffd0(double x,double y,double z,double time,double[] out,int at) {
+    private static void ffd0(double x,double y,double time,double[] out,int at) {
     double s0 = f(x);
     double s1 = f(y);
     double s2 = f(-s1 + 0.5);
@@ -257,7 +301,7 @@ public final class WaveSimulation {
     out[at + 2] = s38;
     out[at + 3] = s39;
     }
-    private static void ffd1(double x,double y,double z,double time,double[] out,int at) {
+    private static void ffd1(double x,double z,double time,double[] out,int at) {
     double s0 = f(x);
     double s1 = f(z);
     double s2 = f(s0 + -0.5);
@@ -310,7 +354,7 @@ public final class WaveSimulation {
     out[at + 2] = s45;
     out[at + 3] = s46;
     }
-    private static void ffd2(double x,double y,double z,double time,double[] out,int at) {
+    private static void ffd2(double x,double time,double[] out,int at) {
     double s0 = f(0.20000000298023224);
     double s1 = f(x);
     double s2 = f(time);
@@ -346,7 +390,7 @@ public final class WaveSimulation {
     out[at + 2] = s28;
     out[at + 3] = s29;
     }
-    private static void ffd3(double x,double y,double z,double time,double[] out,int at) {
+    private static void ffd3(double x,double y,double time,double[] out,int at) {
     double s0 = f(x);
     double s1 = f(y);
     double s2 = f(-s0 * 0.800000011920929 + 1.0);

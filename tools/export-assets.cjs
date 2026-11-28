@@ -32,17 +32,9 @@ fs.writeFileSync(path.join(target, 'monthly.rgba'), Buffer.from(monthly.rgba));
 for (const name of fs.readdirSync(path.join(source, 'shaders'))) {
   if (!/\.(vert|frag)$/.test(name)) continue;
   inputs.push('shaders/' + name);
+  // Android owns wave lighting, wallpaper composition and its high-precision backdrop.
+  if (['waveVertex.vert', 'waveFragment.frag', 'compositeFragment.frag', 'backdropFragment.frag'].includes(name)) continue;
   let shader = fs.readFileSync(path.join(source, 'shaders', name), 'utf8');
-  if (name === 'waveVertex.vert') {
-    // Move the Android camera without changing the recovered lighting normals.
-    for (const [before, after] of [
-      ['uniform float uAspectCorrection;', 'uniform float uAspectCorrection;\n// Android wallpaper camera: move only the projection, preserving optical normals.\nuniform float uPan;\nuniform float uLift;'],
-      ['  gl_Position=vec4(p.x*uAspectCorrection,p.yzw);', '  gl_Position=vec4(p.x*uAspectCorrection,p.yzw);\n  gl_Position.x+=uPan*p.w;\n  gl_Position.y+=uLift*p.w;']
-    ]) {
-      if (shader.split(before).length !== 2) throw new Error('Wave camera adaptation needs updating: ' + before);
-      shader = shader.replace(before, after);
-    }
-  }
   if (name === 'particleVertex.vert' || name === 'glareVertex.vert') {
     for (const [before, after] of [
       ['layout(location=2) in vec2 aCorner;', 'layout(location=2) in vec2 aCorner;\n// Android portrait framing: widen travel after birth, preserving wave attachment.\nlayout(location=3) in float aBirthY;\nuniform float uPortraitSpread;'],

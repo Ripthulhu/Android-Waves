@@ -2,12 +2,14 @@
 // FXAA edge search adapted from three.js FXAAShader.js caddbf4cd84b62d7edf6b9fc937ca709afdfe915.
 // Copyright 2010-2025 three.js authors. MIT: licenses/THREE-FXAA-MIT.txt.
 // Native ES 3.00 and integration: lg-xmb contributors.
-// The C5 measured 11 ms for the full-precision version. Keep colour, tone
-// mapping, output and FXAA mediump. Only addressing and the dither hash need highp.
+// Keep the FXAA and colour math in mediump. Use highp for texture coordinates.
 precision mediump float;
 precision mediump sampler2D;
 uniform sampler2D uScene;
 uniform sampler2D uBackdrop;
+uniform sampler2D uMusicBackdrop;
+uniform highp vec3 uBackdropCrop;
+uniform float uMusicMix;
 uniform sampler2D uAmbient;
 uniform bool uAmbientEnabled;
 uniform float uBackdropScale;
@@ -16,12 +18,13 @@ uniform vec2 uIdleBrightness; // background, wave
 uniform highp vec2 uTexel;
 uniform float uSoftness;
 uniform bool uFilter;
+uniform bool uHdr;
 uniform vec3 uTuning;
 uniform highp vec2 uBand;
 in highp vec2 vUV;
 layout(location=0) out mediump vec4 outColor;
 float signalAt(highp vec2 uv) {
-  return texture(uScene,uv).a;
+  return min(texture(uScene,uv).a,1.0);
 }
 float stepSize(int i) {
   if(i==0) return 1.5;
@@ -78,32 +81,24 @@ highp vec2 fxaaUV() {
   float blend=max(edgeBlend,sub*sub*uTuning.z);
   return vUV+normalStep*blend;
 }
-// Single screen-fixed hash. Do not let highp propagate into colour arithmetic.
-float displayNoise() {
-  highp float n=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
-  return (n-0.5)*(2.0/255.0);
-}
-vec3 displayColour(vec3 rgb, float noise) {
-  // Background brightness leaves launcher text and icons untouched. Apply it
-  // before display dithering, including fragments outside the wave band.
-  rgb=clamp(rgb,0.0,1.0)*uBrightness;
-  vec3 amount=min(vec3(1.0),255.0*min(rgb,vec3(1.0)-rgb));
-  return clamp(rgb+noise*amount,0.0,1.0);
+vec3 displayColour(vec3 rgb) {
+  return (uHdr?max(rgb,vec3(0.0)):clamp(rgb,0.0,1.0))*uBrightness;
 }
 void main() {
-  vec3 background=texture(uBackdrop,vUV).rgb;
-  float noise=displayNoise();
+  highp vec2 backdropUV=vUV+(vUV-.5)*uBackdropCrop.xy+vec2(uBackdropCrop.z,0);
+  vec3 background=texture(uBackdrop,backdropUV).rgb;
+  if(uMusicMix>0.0) background=mix(background,texture(uMusicBackdrop,backdropUV).rgb,uMusicMix);
   bool extended=uBackdropScale>1.0;
   vec2 ambient=vec2(1.0,0.0);
   // Only over-range RGB controls need the undecorated cache representation.
   // Ordinary palettes keep the one-read, already-decorated background path.
   if(extended) {
     background*=uBackdropScale;
-    ambient=texture(uAmbient,vUV).rg;
+    ambient=texture(uAmbient,backdropUV).rg;
   }
   vec3 displayBackground=extended?clamp(background,0.0,1.0)*ambient.x+vec3(ambient.y):background;
   if(vUV.y<uBand.x||vUV.y>uBand.y) {
-    outColor=vec4(displayColour(displayBackground*uIdleBrightness.x,noise),1.0);
+    outColor=vec4(displayColour(displayBackground*uIdleBrightness.x),1.0);
     return;
   }
   highp vec2 uv=uFilter?fxaaUV():vUV;
@@ -117,26 +112,27 @@ void main() {
     scene=mix(scene,neighbors*0.25,clamp(uSoftness/3.0,0.0,0.65));
   }
   if(!extended&&all(equal(scene,vec3(0.0)))) {
-    outColor=vec4(displayColour(background*uIdleBrightness.x,noise),1.0);
+    outColor=vec4(displayColour(background*uIdleBrightness.x),1.0);
     return;
   }
   // Only wave-covered fragments need the cached transmission/halo. Recovering
   // the undecorated base preserves the old tone-mapping order; darkening the
   // background alone would make the wave and particles noticeably brighter.
-  if(!extended&&uAmbientEnabled) ambient=texture(uAmbient,vUV).rg;
+  if(!extended&&uAmbientEnabled) ambient=texture(uAmbient,backdropUV).rg;
   vec3 base=extended?background:(background-vec3(ambient.y))/ambient.x;
   vec3 c=base+scene;
   // 0.9999 rounds to 1 in fp16; this representable knee keeps room nonzero.
   float knee=min(0.9990234375,max(0.75,max(base.r,max(base.g,base.b))));
   float peak=max(c.r,max(c.g,c.b));
-  if(peak>knee) {
+  if(!uHdr&&peak>knee) {
     float room=1.0-knee;
     c*=(knee+room*(1.0-exp(-(peak-knee)/room)))/max(peak,0.000001);
   }
-  c=clamp(c,0.0,1.0)*ambient.x+vec3(ambient.y);
+  if(!uHdr) c=clamp(c,0.0,1.0);
+  c=c*ambient.x+vec3(ambient.y);
   // Separate the completed wave contribution from the decorated backdrop.
   // Filtering and tone mapping stay unchanged; equal gains dim the original
   // image exactly, and a zero wave gain leaves only the unoccluded backdrop.
   c=c*uIdleBrightness.y+displayBackground*(uIdleBrightness.x-uIdleBrightness.y);
-  outColor=vec4(displayColour(c,noise),1.0);
+  outColor=vec4(displayColour(c),1.0);
 }

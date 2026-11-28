@@ -47,6 +47,10 @@ jobs:
           persist-credentials: false
       - name: Run renderer checks
         run: bash tools/check.sh .build/lg-xmb
+      - name: Check shader output
+        run: |
+          npm ci --prefix .build/lg-xmb --ignore-scripts --no-audit --no-fund
+          PLAYWRIGHT_EXECUTABLE_PATH="$(command -v google-chrome)" node tests/visual-players.cjs .build/lg-xmb
       - name: Build APKs and run Android lint
         run: ./gradlew --no-daemon assembleDebug assembleRelease lint
       - name: Upload test APK
