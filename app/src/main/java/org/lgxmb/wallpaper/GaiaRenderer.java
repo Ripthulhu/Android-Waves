@@ -10,24 +10,15 @@ import static android.opengl.GLES30.*;
 
 /** Earth visual player. Time is shared by the wallpaper and screensaver. */
 final class GaiaRenderer {
-    private final int[] maps = new int[3];
+    private final int[] maps = new int[4];
+    private final float[] pose = new float[11];
     private WaveRenderer.Program program;
-
-    // Circular fits to four stock camera tracks. Distances are measured in Earth radii.
-    // Each row is seconds, degrees/second, distance, vertical FOV, and initial
-    // eye direction, orbit axis, up direction and look bias in world coordinates.
-    private static final float[][] ORBITS = {
-            {113,1.22f,7.12f,30.76f, .681f,-.040f,.731f, -.447f,-.756f,.478f, .075f,.997f,-.024f, -.009f,-.006f,.008f},
-            {79,.81f,2.60f,15.2f, -.971f,.130f,.202f, -.217f,-.829f,-.515f, -.423f,.553f,-.717f, -.090f,.194f,-.268f},
-            {89,1.45f,4.16f,15.2f, .214f,-.556f,.803f, -.917f,-.398f,-.026f, .043f,.779f,.625f, .053f,.067f,.038f},
-            {119,1.45f,6.90f,32.7f, -.814f,-.084f,-.575f, .21f,-.98f,.02f, -.137f,.979f,-.154f, .128f,.092f,-.291f}
-    };
 
     GaiaRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
         try {
             program = renderer.program(assets, "gaiaVertex.vert", "gaiaFragment.frag");
             glGenTextures(maps.length, maps, 0);
-            String[] names = {"surface", "clouds", "cities"};
+            String[] names = {"surface", "clouds", "cities", "water"};
             for (int i = 0; i < maps.length; i++) {
                 glBindTexture(GL_TEXTURE_2D, maps[i]);
                 uploadMap(WaveRenderer.read(assets, "gaia/" + names[i] + ".ktx"));
@@ -36,6 +27,7 @@ final class GaiaRenderer {
             program.i("uSurface", 0);
             program.i("uClouds", 1);
             program.i("uCities", 2);
+            program.i("uWater", 3);
         } catch (Exception failure) {
             release();
             throw failure;
@@ -65,32 +57,28 @@ final class GaiaRenderer {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 
-    void draw(float timeSeconds, int width, int height, float brightness, float skyGain, float earthGain) {
-        float t = timeSeconds % 400;
-        float[] orbit = ORBITS[0];
-        for (float[] next : ORBITS) {
-            orbit = next;
-            if (t < orbit[0]) break;
-            t -= orbit[0];
-        }
-        glViewport(0, 0, width, height);
+    void draw(GaiaFlight flight, float timeSeconds, float skyGain, float earthGain, WaveRenderer.Target destination) {
+        GaiaFlight.Shot shot = flight.shot();
+        flight.pose(pose);
+        destination.bind();
         glDisable(GL_BLEND);
         glDisable(GL_CULL_FACE);
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(0);
         program.use();
-        float aspect = (float) width / Math.max(1, height);
-        // Fit the wide establishing shot on a phone, keep the close passes cropped.
-        float field = (float) Math.tan(Math.toRadians(orbit[3]) * .5) * Math.max(1, .70f / aspect);
-        program.f2("uProjection", field * aspect, field);
-        program.f("uAngle", (float) Math.toRadians(t * orbit[1]));
-        program.f("uDistance", orbit[2]);
-        program.f3("uInitial", orbit[4], orbit[5], orbit[6]);
-        program.f3("uAxis", orbit[7], orbit[8], orbit[9]);
-        program.f3("uUp", orbit[10], orbit[11], orbit[12]);
-        program.f3("uBias", orbit[13], orbit[14], orbit[15]);
+        float aspect = (float) destination.width / destination.height;
+        float referenceField = (float) Math.tan(Math.toRadians(pose[10]) * .5);
+        float field = referenceField * Math.max(1, .70f / aspect);
+        float horizontal = field * aspect;
+        program.f3("uProjection", horizontal, field, aspect < 1 ? referenceField * 16 / 9 : horizontal);
+        program.f("uDistance", pose[9]);
+        program.f3("uEyeDirection", pose[0], pose[1], pose[2]);
+        program.f3("uForward", pose[3], pose[4], pose[5]);
+        program.f3("uCameraUp", pose[6], pose[7], pose[8]);
+        program.f2("uSunAngles", (float) Math.toRadians(shot.sunYaw()), (float) Math.toRadians(shot.sunPitch()));
+        program.i("uFollowSun", shot.followSun() ? 1 : 0);
         program.f("uCloudShift", (timeSeconds % 9600f) / 9600f);
-        program.f2("uGain", brightness * skyGain, brightness * earthGain);
+        program.f2("uGain", skyGain, earthGain);
         for (int i = 0; i < maps.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, maps[i]);

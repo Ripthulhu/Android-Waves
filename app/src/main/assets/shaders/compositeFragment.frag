@@ -8,6 +8,8 @@ precision mediump sampler2D;
 uniform sampler2D uScene;
 uniform sampler2D uBackdrop;
 uniform sampler2D uMusicBackdrop;
+uniform highp sampler2D uHomeGlow;
+uniform bool uHomeGlowEnabled;
 uniform highp vec3 uBackdropCrop;
 uniform float uMusicMix;
 uniform sampler2D uAmbient;
@@ -97,22 +99,23 @@ void main() {
     ambient=texture(uAmbient,backdropUV).rg;
   }
   vec3 displayBackground=extended?clamp(background,0.0,1.0)*ambient.x+vec3(ambient.y):background;
-  if(vUV.y<uBand.x||vUV.y>uBand.y) {
+  vec3 scene=uHomeGlowEnabled?texture(uHomeGlow,vUV).rgb:vec3(0.0);
+  bool inBand=vUV.y>=uBand.x&&vUV.y<=uBand.y;
+  if(inBand) {
+    highp vec2 uv=uFilter?fxaaUV():vUV;
+    vec4 center=texture(uScene,uv);
+    vec3 ribbon=center.rgb;
+    if(uSoftness>0.0&&center.a>0.0) {
+      highp vec2 stepUV=uTexel*uSoftness;
+      vec3 neighbors=texture(uScene,uv+vec2(stepUV.x,0)).rgb+
+        texture(uScene,uv-vec2(stepUV.x,0)).rgb+texture(uScene,uv+vec2(0,stepUV.y)).rgb+
+        texture(uScene,uv-vec2(0,stepUV.y)).rgb;
+      ribbon=mix(ribbon,neighbors*0.25,clamp(uSoftness/3.0,0.0,0.65));
+    }
+    scene+=ribbon;
+  }
+  if((!extended||!inBand)&&all(equal(scene,vec3(0.0)))) {
     outColor=vec4(displayColour(displayBackground*uIdleBrightness.x),1.0);
-    return;
-  }
-  highp vec2 uv=uFilter?fxaaUV():vUV;
-  vec4 center=texture(uScene,uv);
-  vec3 scene=center.rgb;
-  if(uSoftness>0.0&&center.a>0.0) {
-    highp vec2 stepUV=uTexel*uSoftness;
-    vec3 neighbors=texture(uScene,uv+vec2(stepUV.x,0)).rgb+
-      texture(uScene,uv-vec2(stepUV.x,0)).rgb+texture(uScene,uv+vec2(0,stepUV.y)).rgb+
-      texture(uScene,uv-vec2(0,stepUV.y)).rgb;
-    scene=mix(scene,neighbors*0.25,clamp(uSoftness/3.0,0.0,0.65));
-  }
-  if(!extended&&all(equal(scene,vec3(0.0)))) {
-    outColor=vec4(displayColour(background*uIdleBrightness.x),1.0);
     return;
   }
   // Only wave-covered fragments need the cached transmission/halo. Recovering

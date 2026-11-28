@@ -11,7 +11,8 @@ final class CanyonSpectrum {
     private final float[] real = new float[N], imaginary = new float[N];
     private final float[] cos = new float[N / 2], sin = new float[N / 2];
     private final float[] magnitude = new float[N / 2], smooth = new float[N / 2];
-    private final float[] lookup = new float[128];
+    private final float[] boundaries = new float[65], levels = new float[65];
+    private final boolean[] needed = new boolean[N / 2];
     private final int[] reverse = new int[N];
     private static final float LEVEL = (float) (3 / Math.log(513));
 
@@ -29,11 +30,12 @@ final class CanyonSpectrum {
         for (int i = 0; i < kernel.length; i++) total += kernel[i] = gaussian(i, 8);
         for (int i = 0; i < kernel.length; i++) kernel[i] /= total;
         double scale = 255 / (Math.pow(2, 3.984619140625) - 1);
-        for (int i = 0; i < 64; i++) {
-            int left = i * 255 / 64;
-            int right = (i + 1) * 255 / 64;
-            lookup[i] = (float) (scale * (Math.pow(2, (left + 1 / 64.0) / 64) - 1));
-            lookup[64 + i] = (float) (scale * (Math.pow(2, (right + 1 / 64.0) / 64) - 1));
+        for (int i = 0; i < boundaries.length; i++) {
+            int bin = i * 255 / 64;
+            float at = (float) (scale * (Math.pow(2, (bin + 1 / 64.0) / 64) - 1));
+            boundaries[i] = Math.min(255, at);
+            int index = (int) boundaries[i];
+            needed[index] = needed[Math.min(255, index + 1)] = true;
         }
     }
 
@@ -87,16 +89,20 @@ final class CanyonSpectrum {
         for (int i = 0; i < magnitude.length; i++)
             magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) / N;
         for (int i = 0; i < smooth.length; i++) {
+            if (!needed[i]) continue;
             float sum = 0;
             for (int j = Math.max(0, i - 8); j <= Math.min(255, i + 8); j++)
                 sum += magnitude[j] * kernel[j - i + 8];
             smooth[i] = sum;
         }
-        for (int i = 0; i < lookup.length; i++) {
-            float at = Math.min(255, lookup[i]);
+        for (int i = 0; i < boundaries.length; i++) {
+            float at = boundaries[i];
             int index = (int) at;
             float value = smooth[index] + (at - index) * (smooth[Math.min(255, index + 1)] - smooth[index]);
-            output[i] = LEVEL * (float) Math.log1p(512 * value);
+            levels[i] = LEVEL * (float) Math.log1p(512 * value);
         }
+        // Adjacent bands share a boundary. The renderer expects all lower edges, then all upper edges.
+        System.arraycopy(levels, 0, output, 0, 64);
+        System.arraycopy(levels, 1, output, 64, 64);
     }
 }

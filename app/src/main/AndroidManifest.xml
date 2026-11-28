@@ -20,6 +20,27 @@
         </activity>
         <activity-alias android:name=".WallpaperOptions" android:targetActivity=".MainActivity" android:exported="true" />
         <activity
+            android:name=".VisualizerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:label="@string/music_visualizer"
+            android:theme="@style/Theme.XmbVisualizer"
+            android:taskAffinity="org.lgxmb.wallpaper.visualizer"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true" />
+        <service
+            android:name=".VisualizerTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_wave_monochrome"
+            android:label="@string/music_visualizer"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TILE_CATEGORY"
+                android:value="android.service.quicksettings.CATEGORY_DISPLAY" />
+        </service>
+        <activity
             android:name=".ScreenSaverOptions"
             android:exported="true"
             android:excludeFromRecents="true"

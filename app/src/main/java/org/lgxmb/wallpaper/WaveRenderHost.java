@@ -28,7 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.HashMap;
 
-/** Shared wallpaper/dream surface owner. Lifecycle calls arrive on the main thread. */
+/** Surface owner for the shared renderer. Lifecycle calls arrive on the main thread. */
 final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private static final String TAG = "XMBWallpaper";
     private static final int EGL_GL_COLORSPACE_KHR = 0x309D;
@@ -38,8 +38,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private static final HashMap<Integer, WaveScene> scenes = new HashMap<>();
     private final Context ownerContext;
     private final WaveScene scene;
-    private final boolean dream;
-    private final boolean wallpaper;
+    private final WaveScene.Host role;
 
     private static synchronized WaveScene sceneFor(Display screen) {
         WaveScene scene = scenes.get(screen.getDisplayId());
@@ -119,6 +118,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private boolean canyonPreview;
     private final PhoneMotion phoneMotion = new PhoneMotion();
     private final PadSamples padSamples = new PadSamples();
+    private boolean samplingPad;
     private enum MotionInput { OFF, WAVE, CANYON }
     private MotionInput motionInput = MotionInput.OFF;
     private int poseSensorType;
@@ -144,10 +144,10 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             } else if (type == poseSensorType && values.length >= 4) {
                 phoneMotion.rotationVector(values[0], values[1], values[2], values[3], event.timestamp);
             } else if (type == Sensor.TYPE_ACCELEROMETER) {
-                padSamples.acceleration(values[0], values[1], values[2], event.timestamp);
+                if (samplingPad) padSamples.acceleration(values[0], values[1], values[2], event.timestamp);
                 if (settings.extraWaveMotion)
                     phoneMotion.accelerometer(values[0], values[1], values[2], event.timestamp, poseSensorType == 0, true);
-            } else if (type == Sensor.TYPE_GYROSCOPE) {
+            } else if (type == Sensor.TYPE_GYROSCOPE && samplingPad) {
                 padSamples.gyro(values[2], event.timestamp);
             }
         }
@@ -159,6 +159,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private int[] systemColours;
     private boolean systemColoursChanged;
     private volatile boolean visible, surfaceAvailable, destroyed;
+    private volatile int surfaceGeneration;
     private final Object scrollLock = new Object();
     private float scrollX = .5f, scrollY = .5f, scrollXStep, scrollYStep;
     private Surface surface;
@@ -174,12 +175,11 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private boolean screensaver, screensaverChanged = true;
     private Runnable screensaverRendered;
 
-    WaveRenderHost(Context ownerContext, Display screen, boolean dream, boolean preview) {
+    WaveRenderHost(Context ownerContext, Display screen, WaveScene.Host role) {
         this.ownerContext = ownerContext;
         this.screen = screen;
-        this.dream = dream;
-        wallpaper = !dream && !preview;
-        scene = preview ? new WaveScene() : sceneFor(screen);
+        this.role = role;
+        scene = role == WaveScene.Host.PREVIEW ? new WaveScene() : sceneFor(screen);
         preferences = WallpaperSettings.preferences(ownerContext);
         requestedSettings = WallpaperSettings.read(preferences);
         settings = requestedSettings;
@@ -206,9 +206,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             updateDisplayHdr();
             updateSettings();
         });
-        if (wallpaper) synchronized (scene) {
+        if (role == WaveScene.Host.WALLPAPER) synchronized (scene) {
             scene.wallpaperAttached(this, () -> handler.post(() -> {
-                if (canDrawSurface()) drawFrame(System.nanoTime());
+                if (canDrawSurface()) drawFrame(0, false);
             }));
         }
     }
@@ -275,8 +275,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     void setVisible(boolean nowVisible) {
-        if (destroyed) return;
-        Log.d(TAG, (dream ? "Dream" : "Wallpaper") + " visible=" + nowVisible);
+        if (destroyed || visible == nowVisible) return;
+        Log.d(TAG, role + " visible=" + nowVisible);
         visible = nowVisible;
         int[] colours = nowVisible ? resolveSystemColours() : null;
         handler.post(() -> {
@@ -293,6 +293,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
 
     void surfaceCreated(Surface created) {
         if (destroyed) return;
+        surfaceGeneration++;
         surfaceAvailable = true;
         handler.post(() -> {
             stopFrames();
@@ -318,8 +319,29 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     @Override public void surfaceRedrawNeeded(SurfaceHolder holder) {
-        if (destroyed) return;
-        handler.post(this::scheduleFrame);
+        // WallpaperService finishes the window redraw as soon as its synchronous callback returns.
+        CountDownLatch finished = new CountDownLatch(1);
+        Runnable request = postRedraw(holder, finished::countDown);
+        if (!awaitSurface(finished, "redraw")) handler.removeCallbacks(request);
+    }
+
+    @Override public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable finished) {
+        postRedraw(holder, finished);
+    }
+
+    private Runnable postRedraw(SurfaceHolder holder, Runnable finished) {
+        Surface requested = holder.getSurface();
+        int generation = surfaceGeneration;
+        Runnable request = () -> {
+            try {
+                if (generation == surfaceGeneration && surface == requested && canDrawSurface()) drawFrame(0, false);
+            } finally {
+                finished.run();
+            }
+        };
+        if (Thread.currentThread() == thread) request.run();
+        else if (!surfaceAvailable || destroyed || !handler.post(request)) finished.run();
+        return request;
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
@@ -336,7 +358,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         destroyed = true;
         visible = false;
         surfaceAvailable = false;
-        if (wallpaper) synchronized (scene) { scene.wallpaperDetached(this); }
+        if (role == WaveScene.Host.WALLPAPER) synchronized (scene) { scene.wallpaperDetached(this); }
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         displayManager.unregisterDisplayListener(displayListener);
         handler.removeCallbacks(applySettings);
@@ -357,11 +379,17 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 released.countDown();
             }
         });
+        if (posted) awaitSurface(released, "release");
+    }
+
+    private static boolean awaitSurface(CountDownLatch finished, String operation) {
         try {
-            if (posted && !released.await(2, TimeUnit.SECONDS)) Log.w(TAG, "Surface release timed out");
+            if (finished.await(2, TimeUnit.SECONDS)) return true;
+            Log.w(TAG, "Surface " + operation + " timed out");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
+        return false;
     }
 
     private boolean canRender() {
@@ -375,8 +403,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
 
     private void scheduleFrame() {
         if (!framePosted && canRender()) {
-            synchronized (scene) { scene.activate(this, dream); }
-            playback.setListening(settings.musicVisualizer != WallpaperSettings.MUSIC_OFF || canyonPreview);
+            synchronized (scene) { scene.activate(this, role); }
+            playback.setListening(canyonPreview || MusicPlayback.needsPlayback(settings.musicVisualizer,
+                    role == WaveScene.Host.FULLSCREEN));
             updateMotionSensors();
             framePosted = true;
             choreographer.postFrameCallback(frame);
@@ -419,7 +448,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private void updateDisplayHdr() {
-        boolean capable = supportsHdr10(screen);
+        // The dream is composited through a TextureView, which accepts HDR from Android 13.
+        boolean capable = (role != WaveScene.Host.DREAM || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                && supportsHdr10(screen);
         if (capable == displayHdr) return;
         displayHdr = capable;
         hdrFailed = false;
@@ -464,21 +495,27 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         }
         // Reserve the next vsync before a slow swap can carry us past its deadline.
         scheduleFrame();
-        if (timing.shouldRender(frameTimeNs)) drawFrame(frameTimeNs);
+        if (timing.shouldRender(frameTimeNs)) drawFrame(frameTimeNs, true);
     }
 
-    private void drawFrame(long frameTimeNs) {
+    private void drawFrame(long frameTimeNs, boolean animate) {
         boolean retryInSdr = false;
         try {
             long submittedFrame;
             // Keep CPU state stable while each surface uploads it; swaps never hold this lock.
             synchronized (scene) {
-                boolean owner = canRender() && scene.isOwner(this);
+                boolean owner = animate && canRender() && scene.isOwner(this);
                 if (owner) {
                     int selected = canyonPreview ? WallpaperSettings.MUSIC_CANYON : settings.musicVisualizer;
-                    int mode = playback.mode(selected, canyonPreview ? WallpaperSettings.MUSIC_OFF : scene.visualizer);
-                    canyonAudio.setListening(mode == WallpaperSettings.MUSIC_CANYON);
-                    if (canyonPreview) mode = WallpaperSettings.MUSIC_CANYON;
+                    boolean explicit = canyonPreview || role == WaveScene.Host.FULLSCREEN;
+                    int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer);
+                    canyonAudio.setListening(WallpaperSettings.usesSpectrum(playing));
+                    int mode = explicit ? selected : playing;
+                    if (WallpaperSettings.usesSpectrum(mode)
+                            || scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0
+                            || scene.hasBandEffect()) {
+                        canyonAudio.snapshot(spectrum);
+                    }
                     int prior = scene.visualizer;
                     scene.setVisualizer(this, mode);
                     if (prior != scene.visualizer) Log.d(TAG, "Music visualizer changed to " + scene.visualizer);
@@ -515,7 +552,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                     renderer.surfaceChanged(width, height);
                     sizeChanged = false;
                 }
-                if (!dream) {
+                if (owner && (role == WaveScene.Host.WALLPAPER || role == WaveScene.Host.PREVIEW)) {
                     synchronized (scrollLock) {
                         scene.setOffsets(this, scrollX, scrollY, scrollXStep, scrollYStep);
                     }
@@ -535,12 +572,11 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                             scene.setPhoneMotion(this, phoneMotion.tiltX(), phoneMotion.tiltY(), phoneMotion.shake());
                         }
                     }
-                    scene.advance(this, frameTimeNs, waveInput ? padSamples : null, sensorTimeNs);
-                } else {
+                    scene.advance(this, frameTimeNs, samplingPad ? padSamples : null, sensorTimeNs, spectrum);
+                } else if (animate) {
                     canyonAudio.stop();
                 }
-                if (owner && scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0) canyonAudio.snapshot(spectrum);
-                renderer.drawFrame(timing.deltaSeconds(frameTimeNs),
+                renderer.drawFrame(animate ? timing.deltaSeconds(frameTimeNs) : 0,
                         owner && previousFrame != scene.frameStamp() ? scene.visualizerDelta : 0, spectrum);
                 submittedFrame = scene.frameStamp();
             }
@@ -551,9 +587,11 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 if (error != EGL14.EGL_CONTEXT_LOST || retriedContext)
                     throw new IllegalStateException("EGL swap failed: 0x" + Integer.toHexString(error));
                 retriedContext = true;
+                // A hidden surface has no next vsync on which to retry its requested redraw.
+                if (!animate && canDrawSurface()) drawFrame(frameTimeNs, false);
             } else {
                 retriedContext = false;
-                if (wallpaper) {
+                if (role == WaveScene.Host.WALLPAPER) {
                     Runnable ready;
                     synchronized (scene) { ready = scene.wallpaperPresented(this, submittedFrame); }
                     if (ready != null) ready.run();
@@ -570,7 +608,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 Log.w(TAG, "HDR output unavailable; retrying in SDR", error);
                 hdrFailed = true;
                 timing.pause();
-                drawFrame(frameTimeNs);
+                drawFrame(frameTimeNs, animate);
                 return;
             }
             Log.e(TAG, "Wallpaper rendering stopped", error);
@@ -585,12 +623,15 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             synchronized (scene) {
                 if (scene.isOwner(this)) {
                     if (scene.visualizer == WallpaperSettings.MUSIC_CANYON) wanted = MotionInput.CANYON;
-                    else if (scene.visualizer != WallpaperSettings.MUSIC_GAIA
+                    else if (scene.visualizer <= WallpaperSettings.MUSIC_WAVE
                             && (settings.particleCount > 0 || settings.extraWaveMotion)) wanted = MotionInput.WAVE;
                 }
             }
         }
-        if (wanted == motionInput) return;
+        if (wanted == motionInput) {
+            if (wanted == MotionInput.WAVE) updateParticleSensors();
+            return;
+        }
         stopMotionSensors();
         motionInput = wanted;
         if (wanted == MotionInput.OFF) return;
@@ -605,7 +646,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             startMotionSamples();
             if (settings.extraWaveMotion) poseSensorType = registerRotationSensor();
             registerMotionSensor(Sensor.TYPE_ACCELEROMETER, 10_000);
-            registerMotionSensor(Sensor.TYPE_GYROSCOPE, 10_000);
+            updateParticleSensors();
         }
     }
 
@@ -621,9 +662,25 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private void startMotionSamples() {
-        long time = SystemClock.elapsedRealtimeNanos();
-        padSamples.start(motionRotation, time);
-        phoneMotion.start(motionRotation, time);
+        if (settings.extraWaveMotion) phoneMotion.start(motionRotation, SystemClock.elapsedRealtimeNanos());
+        if (samplingPad) startPadSamples();
+    }
+
+    private void updateParticleSensors() {
+        boolean needed = settings.particleCount > 0;
+        if (needed == samplingPad) return;
+        samplingPad = needed;
+        if (needed) {
+            startPadSamples();
+            registerMotionSensor(Sensor.TYPE_GYROSCOPE, 10_000);
+        } else {
+            Sensor gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+            if (gyro != null) sensorManager.unregisterListener(motionListener, gyro);
+        }
+    }
+
+    private void startPadSamples() {
+        padSamples.start(motionRotation, SystemClock.elapsedRealtimeNanos());
         synchronized (scene) {
             if (scene.isOwner(this) && scene.particles != null) scene.particles.clearPadSensors();
         }
@@ -640,6 +697,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private void stopMotionSensors() {
+        samplingPad = false;
         if (motionInput != MotionInput.OFF) {
             motionInput = MotionInput.OFF;
             poseSensorType = 0;

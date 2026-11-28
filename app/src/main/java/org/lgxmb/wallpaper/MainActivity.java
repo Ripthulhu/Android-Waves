@@ -3,6 +3,7 @@ package org.lgxmb.wallpaper;
 
 import android.animation.ValueAnimator;
 import android.app.WallpaperManager;
+import android.app.StatusBarManager;
 import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
@@ -14,6 +15,8 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
+import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
 import android.provider.Settings;
@@ -60,7 +63,7 @@ import java.util.function.IntConsumer;
 
 public class MainActivity extends AppCompatActivity {
     private enum Page {
-        OVERVIEW, APPEARANCE, MUSIC, SCREEN_SAVER, MOTION, RENDERING, SETUP_WALLPAPER, SETUP_SCREEN_SAVER
+        OVERVIEW, APPEARANCE, MUSIC, SCREEN_SAVER, MOTION, RENDERING, SETUP_WALLPAPER, SETUP_SCREEN_SAVER, WHATS_NEW
     }
 
     private static final String SETUP_PROGRESS = "setupProgress";
@@ -77,7 +80,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean firstRunGuide, wallpaperReturned, resumed;
     private int overviewPosition, musicPosition;
     private NestedScrollView scroll;
-    private LinearLayout canyonOptions;
+    private LinearLayout musicOptions;
     private TextView visualizerDescription;
     private CanyonBrowser canyonBrowser;
     private boolean audioGrantedWhenBuilt;
@@ -114,14 +117,19 @@ public class MainActivity extends AppCompatActivity {
         if (state == null) {
             String progress = appPreferences.getString(SETUP_PROGRESS, "");
             boolean systemEntry = !"MainActivity".equals(entry);
+            boolean freshInstall = isNewInstall();
             firstRunGuide = !systemEntry && (progress.equals(WALLPAPER_RETURNED)
                     || progress.equals(Page.SETUP_SCREEN_SAVER.name())
-                    || (progress.isEmpty() && preferences.getAll().isEmpty() && isNewInstall()));
+                    || (progress.isEmpty() && preferences.getAll().isEmpty() && freshInstall));
             wallpaperReturned = progress.equals(WALLPAPER_RETURNED)
                     || progress.equals(Page.SETUP_SCREEN_SAVER.name());
-            Page firstPage = progress.equals(Page.SETUP_SCREEN_SAVER.name())
-                    ? Page.SETUP_SCREEN_SAVER : Page.SETUP_WALLPAPER;
-            showPage(firstRunGuide ? firstPage : entryPage, 0);
+            Page firstPage = entryPage;
+            if (UpgradeNotice.onLaunch(appPreferences, freshInstall, !systemEntry, firstRunGuide)) {
+                firstPage = Page.WHATS_NEW;
+            } else if (firstRunGuide) {
+                firstPage = progress.equals(Page.SETUP_SCREEN_SAVER.name()) ? Page.SETUP_SCREEN_SAVER : Page.SETUP_WALLPAPER;
+            }
+            showPage(firstPage, 0);
         } else {
             firstRunGuide = state.getBoolean("firstRunGuide");
             wallpaperReturned = state.getBoolean("wallpaperReturned");
@@ -196,7 +204,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void showPage(Page destination, int position, boolean animate) {
         page = destination;
-        canyonOptions = null;
+        musicOptions = null;
         visualizerDescription = null;
         displayedPreferences = preferences.getAll();
 
@@ -227,11 +235,15 @@ public class MainActivity extends AppCompatActivity {
         switch (destination) {
             case OVERVIEW -> overview(content);
             case APPEARANCE -> appearance(group(content), settings);
-            case MUSIC -> music(group(content), settings);
+            case MUSIC -> {
+                music(group(content), settings);
+                visualizerTileShortcut(content);
+            }
             case SCREEN_SAVER -> screensaver(content, settings);
             case MOTION -> motion(content, settings);
             case RENDERING -> rendering(content, settings);
             case SETUP_WALLPAPER, SETUP_SCREEN_SAVER -> setup(content);
+            case WHATS_NEW -> whatsNew(content);
         }
 
         FrameLayout holder = new FrameLayout(this);
@@ -256,6 +268,7 @@ public class MainActivity extends AppCompatActivity {
             case MOTION -> R.string.motion;
             case RENDERING -> R.string.rendering;
             case SETUP_WALLPAPER, SETUP_SCREEN_SAVER -> R.string.setup_title;
+            case WHATS_NEW -> R.string.whats_new;
         };
     }
 
@@ -287,13 +300,37 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 action(content, R.string.preview, 0, this::preview);
             }
-            action(content, R.string.setup_skip,
+            action(content, wallpaperReturned ? R.string.setup_done : R.string.setup_skip,
                     androidx.appcompat.R.attr.borderlessButtonStyle, this::finishSetup);
+            TextView canyon = text(content, R.string.setup_canyon,
+                    com.google.android.material.R.style.TextAppearance_Material3_TitleMedium, 8);
+            canyon.setPadding(0, dp(20), 0, dp(8));
+            ViewCompat.setAccessibilityHeading(canyon, true);
+            text(content, R.string.setup_canyon_help,
+                    com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 10);
+            text(content, R.string.setup_canyon_gestures,
+                    com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
+            helper(content, R.string.setup_canyon_audio_help);
+            visualizerTileShortcut(content);
         } else {
             screenSaverShortcut(content, 0);
             action(content, R.string.setup_done,
                     androidx.appcompat.R.attr.borderlessButtonStyle, this::finishSetup);
         }
+    }
+
+    private void whatsNew(LinearLayout content) {
+        text(content, R.string.update_music_help,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 10);
+        LinearLayout canyon = setting(section(content, R.string.update_canyon));
+        text(canyon, R.string.update_canyon_home,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
+        text(canyon, R.string.setup_canyon_gestures,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
+        action(canyon, R.string.open_music_settings, androidx.appcompat.R.attr.borderlessButtonStyle,
+                () -> showPage(Page.MUSIC, 0));
+        visualizerTileShortcut(content);
+        action(content, R.string.setup_done, 0, () -> showPage(entryPage, 0));
     }
 
     private void continueSetup() {
@@ -367,8 +404,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void music(LinearLayout parent, WallpaperSettings settings) {
         selector(parent, R.string.music_visualizer, R.string.music_visualizer_help, settings.musicVisualizer,
-                R.array.music_visualizers, new int[]{WallpaperSettings.MUSIC_OFF, WallpaperSettings.MUSIC_WAVE,
-                        WallpaperSettings.MUSIC_CANYON, WallpaperSettings.MUSIC_GAIA}, mode -> {
+                R.array.music_visualizers, WallpaperSettings.MUSIC_MODES, mode -> {
                     preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode).apply();
                     updateMusicOptions();
                 });
@@ -376,9 +412,28 @@ public class MainActivity extends AppCompatActivity {
         description.setPadding(dp(20), 0, dp(20), dp(8));
         visualizerDescription = text(description, 0, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
         visualizerDescription.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
-        canyonOptions = column();
-        parent.addView(canyonOptions, fullWidth());
+        musicOptions = column();
+        parent.addView(musicOptions, fullWidth());
         updateMusicOptions();
+    }
+
+    private void visualizerTileShortcut(LinearLayout content) {
+        LinearLayout fullscreen = setting(section(content, R.string.fullscreen_visualizer));
+        if (Build.VERSION.SDK_INT >= 33 && getSystemService(StatusBarManager.class) != null) {
+            text(fullscreen, R.string.visualizer_tile_help, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
+            action(fullscreen, R.string.add_visualizer_tile, com.google.android.material.R.attr.materialButtonOutlinedStyle,
+                    () -> getSystemService(StatusBarManager.class).requestAddTileService(
+                            new ComponentName(this, VisualizerTileService.class), getString(R.string.music_visualizer),
+                            Icon.createWithResource(this, R.drawable.ic_wave_monochrome), getMainExecutor(), result -> {
+                                if (isFinishing() || isDestroyed() || result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED) return;
+                                boolean added = result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
+                                        || result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED;
+                                Snackbar.make(pageHost, added ? R.string.visualizer_tile_added : R.string.visualizer_tile_manual,
+                                        Snackbar.LENGTH_LONG).show();
+                            }));
+        } else {
+            helper(fullscreen, R.string.visualizer_tile_manual);
+        }
     }
 
     private void screensaver(LinearLayout content, WallpaperSettings settings) {
@@ -502,24 +557,32 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateMusicOptions() {
-        if (canyonOptions == null || canyonBrowser != null) return;
-        canyonOptions.removeAllViews();
+        if (musicOptions == null || canyonBrowser != null) return;
+        musicOptions.removeAllViews();
         WallpaperSettings settings = WallpaperSettings.read(preferences);
         audioGrantedWhenBuilt = hasAudioPermission();
         visualizerDescription.setText(switch (settings.musicVisualizer) {
             case WallpaperSettings.MUSIC_WAVE -> R.string.music_wave_help;
             case WallpaperSettings.MUSIC_CANYON -> R.string.music_canyon_help;
             case WallpaperSettings.MUSIC_GAIA -> R.string.music_gaia_help;
+            case WallpaperSettings.MUSIC_FILAMENTS -> R.string.music_filaments_help;
+            case WallpaperSettings.MUSIC_ALIEN_CONTACT -> R.string.music_alien_help;
+            case WallpaperSettings.MUSIC_ALLSEEING -> R.string.music_allseeing_help;
+            case WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT -> R.string.music_conscious_help;
+            case WallpaperSettings.MUSIC_MODULAR -> R.string.music_modular_help;
+            case WallpaperSettings.MUSIC_ODYSSEY -> R.string.music_odyssey_help;
             default -> R.string.music_off_help;
         });
-        if (settings.musicVisualizer != WallpaperSettings.MUSIC_CANYON) return;
-        LinearLayout row = setting(canyonOptions);
-        action(row, R.string.canyon_browser, com.google.android.material.R.attr.materialButtonOutlinedStyle, () -> openCanyon(true));
-        helper(row, audioGrantedWhenBuilt ? R.string.canyon_audio_granted : R.string.canyon_audio_denied);
-        helper(row, R.string.canyon_audio_help);
+        if (!WallpaperSettings.usesSpectrum(settings.musicVisualizer)) return;
+        boolean canyon = settings.musicVisualizer == WallpaperSettings.MUSIC_CANYON;
+        LinearLayout row = setting(musicOptions);
+        if (canyon) action(row, R.string.canyon_browser,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle, () -> openCanyon(true));
+        helper(row, audioGrantedWhenBuilt ? R.string.music_audio_granted : R.string.music_audio_denied);
+        helper(row, R.string.music_audio_help);
         boolean useSettings = audioGrantedWhenBuilt || (appPreferences.getBoolean(AUDIO_REQUESTED, false)
                 && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO));
-        action(row, useSettings ? R.string.canyon_audio_manage : R.string.canyon_audio_allow,
+        action(row, useSettings ? R.string.music_audio_manage : R.string.music_audio_allow,
                 androidx.appcompat.R.attr.borderlessButtonStyle, () -> {
                     if (useSettings) openAppSettings();
                     else {
@@ -527,9 +590,10 @@ public class MainActivity extends AppCompatActivity {
                         audioPermission.launch(Manifest.permission.RECORD_AUDIO);
                     }
                 });
-        toggle(canyonOptions, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
+        if (!canyon) return;
+        toggle(musicOptions, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
                 WallpaperSettings.CANYON_SMOOTH_TERRAIN, settings.canyonSmoothTerrain);
-        selector(canyonOptions, R.string.canyon_focus, R.string.canyon_focus_help,
+        selector(musicOptions, R.string.canyon_focus, R.string.canyon_focus_help,
                 WallpaperSettings.CANYON_FOCUS_SAMPLES, settings.canyonFocusSamples,
                 R.array.canyon_focus_samples, new int[]{1, 4, 12});
     }

@@ -15,6 +15,7 @@ async function main() {
         const page = await browser.newPage();
         await page.addScriptTag({ path: path.join(__dirname, 'home-colours.js') });
         await page.addScriptTag({ path: path.join(__dirname, 'canyon-mesh.js') });
+        await page.addScriptTag({ path: path.join(__dirname, 'visualizer-glare.js') });
         const result = await page.evaluate(async ({ shaders, maps, home, months }) => {
             const canvas = document.createElement('canvas');
             const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
@@ -50,7 +51,7 @@ async function main() {
             const location = program(shaders[2], shaders[3]);
             const etc = gl.getExtension('WEBGL_compressed_texture_etc');
             if (!etc) throw Error('Renderer needs ETC2 RGB support for the Gaia check');
-            for (const [i, name] of ['uSurface','uClouds','uCities'].entries()) {
+            for (const [i, name] of ['uSurface','uClouds','uCities','uWater'].entries()) {
                 const data = Uint8Array.from(atob(maps[i]), c => c.charCodeAt(0));
                 const header = new DataView(data.buffer);
                 let width = header.getUint32(36,true), height = header.getUint32(40,true), next = 64;
@@ -71,15 +72,17 @@ async function main() {
             canvas.height = 360;
             gl.viewport(0,0,640,360);
             const tangent = Math.tan(30.76*Math.PI/360);
-            gl.uniform2f(location('uProjection'),16/9*tangent,tangent);
+            gl.uniform3f(location('uProjection'),16/9*tangent,tangent,16/9*tangent);
             gl.uniform1f(location('uDistance'),7.12);
-            gl.uniform3f(location('uInitial'),.681,-.040,.731);
-            gl.uniform3f(location('uAxis'),-.447,-.756,.478);
-            gl.uniform3f(location('uUp'),.075,.997,-.024);
-            gl.uniform3f(location('uBias'),-.009,-.006,.008);
+            gl.uniform2f(location('uSunAngles'),.009,.131);
+            gl.uniform3f(location('uCameraUp'),0,1,0);
             gl.uniform2f(location('uGain'),1,1);
+            function camera(x, y, z) {
+                gl.uniform3f(location('uEyeDirection'), x, y, z);
+                gl.uniform3f(location('uForward'), -x, -y, -z);
+            }
             function frame(angle) {
-                gl.uniform1f(location('uAngle'), angle);
+                camera(Math.cos(.821+angle), -.04, Math.sin(.821+angle));
                 gl.drawArrays(gl.TRIANGLES,0,3);
                 const out = new Uint8Array(640*360*4);
                 gl.readPixels(0,0,640,360,gl.RGBA,gl.UNSIGNED_BYTE,out);
@@ -92,32 +95,92 @@ async function main() {
                 return {bright, sky, darkSky};
             }
             const day = frame(0), image = canvas.toDataURL(), night = frame(2.0);
-            // A longitude wrap inside a pixel quad must not select the coarsest Earth mip.
-            // The green surface has red lower mips, so a seam is visible in a single channel.
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-            for (let level=0; level<7; level++) {
-                const w=64>>level, h=Math.max(1, 32>>level), data=new Uint8Array(w*h*4);
-                for (let i=0; i<data.length; i+=4) data[i+(level ? 0 : 1)] = 255;
-                gl.texImage2D(gl.TEXTURE_2D,level,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+            // A wide off-centre shot still needs to show Earth on a phone.
+            canvas.width = 240;
+            canvas.height = 532;
+            gl.viewport(0,0,240,532);
+            camera(0,0,1);
+            gl.uniform1f(location('uDistance'),9.8);
+            gl.uniform3f(location('uForward'),.37,0,-1);
+            gl.uniform2f(location('uSunAngles'),Math.PI/2,0);
+            function litArea(limit) {
+                gl.uniform3f(location('uProjection'),.225,.5,limit);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const pixels = new Uint8Array(240*532*4);
+                gl.readPixels(0,0,240,532,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                let count = 0;
+                for (let i=0; i<pixels.length; i+=4) if (pixels[i+2]>25) count++;
+                return count;
             }
-            for (const unit of [gl.TEXTURE1, gl.TEXTURE2]) {
+            if (litArea(.57) < litArea(.225) + 1500) throw Error('Portrait crop lost the Gaia limb');
+            canvas.width = 640;
+            canvas.height = 360;
+            gl.viewport(0,0,640,360);
+            gl.uniform3f(location('uProjection'),16/9*tangent,tangent,16/9*tangent);
+            gl.uniform2f(location('uSunAngles'),.009,.131);
+            // A longitude wrap inside a pixel quad must not select the coarsest Earth mip.
+            // Compare a green reference to a texture with red lower mips through the same lighting.
+            gl.activeTexture(gl.TEXTURE0);
+            const surfaces = [gl.createTexture(), gl.createTexture()];
+            for (const [index, texture] of surfaces.entries()) {
+                gl.bindTexture(gl.TEXTURE_2D, texture);
+                for (let level=0; level<7; level++) {
+                    const w=64>>level, h=Math.max(1, 32>>level), data=new Uint8Array(w*h*4);
+                    for (let i=0; i<data.length; i+=4) data[i+(index && level ? 0 : 1)] = 255;
+                    gl.texImage2D(gl.TEXTURE_2D,level,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+                }
+            }
+            for (const unit of [gl.TEXTURE1, gl.TEXTURE2, gl.TEXTURE3]) {
                 gl.activeTexture(unit);
                 gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
                 gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
             }
-            gl.uniform1f(location('uAngle'),0);
-            gl.uniform3f(location('uBias'),0,0,0);
-            gl.uniform3f(location('uUp'),0,1,0);
             gl.uniform1f(location('uDistance'),4);
-            const seam = new Uint8Array(32*4);
             for (const longitude of [-.006, 0, .006]) {
-                gl.uniform3f(location('uInitial'),longitude,.7,-1);
-                gl.drawArrays(gl.TRIANGLES,0,3);
-                gl.readPixels(304,180,32,1,gl.RGBA,gl.UNSIGNED_BYTE,seam);
-                for (let i=0; i<seam.length; i+=4)
-                    if (seam[i+1] < 2 || seam[i] > 2) throw Error('Gaia longitude seam '+seam.slice(i,i+3));
+                camera(longitude, .7, -1);
+                gl.activeTexture(gl.TEXTURE0);
+                const [reference, seam] = surfaces.map(texture => {
+                    gl.bindTexture(gl.TEXTURE_2D, texture);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    const row = new Uint8Array(32*4);
+                    gl.readPixels(304,180,32,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
+                    return row;
+                });
+                if (seam.some((value, i) => Math.abs(value - reference[i]) > 2))
+                    throw Error('Gaia longitude seam selected a lower mip');
             }
+            // Crop shot 6a at the Pixel's native density, then pan its polar sky by one pixel.
+            const crop = 240, screenWidth = 2992, screenHeight = 1344;
+            gl.viewport((crop-screenWidth)/2, (crop-screenHeight)/2, screenWidth, screenHeight);
+            const field = Math.tan(43.687*Math.PI/360);
+            gl.uniform3f(location('uProjection'), field*screenWidth/screenHeight, field, field*screenWidth/screenHeight);
+            gl.uniform3f(location('uEyeDirection'), .006,.868,.496);
+            gl.uniform1f(location('uDistance'), 2.304);
+            gl.uniform3f(location('uCameraUp'), .98,.092,-.177);
+            gl.uniform2f(location('uGain'), 1,0);
+            const starFrames = [];
+            for (let step = 0; step <= 8; step++) {
+                const shift = step/8 * 2*field/screenHeight;
+                gl.uniform3f(location('uForward'), .108+.168*shift, -.99+.102*shift, .085+.981*shift);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const samples = new Uint8Array(crop*crop*4);
+                gl.readPixels(0,0,crop,crop,gl.RGBA,gl.UNSIGNED_BYTE,samples);
+                starFrames.push(samples);
+            }
+            let checkedStars = 0;
+            for (let y=4; y<crop-4; y++) for (let x=4; x<crop-4; x++) {
+                const i = (y*crop+x)*4;
+                if (starFrames[0][i] < 10) continue;
+                const energies = starFrames.map(frame => {
+                    let light = 0;
+                    for (let v=-3; v<=3; v++) for (let u=-3; u<=3; u++)
+                        light += frame[i+4*(v*crop+u)];
+                    return light;
+                });
+                if (Math.min(...energies) < .65*Math.max(...energies)) throw Error('Gaia star blinked during pan');
+                checkedStars++;
+            }
+            if (checkedStars < 10) throw Error('Gaia star test lost the polar sky');
             // Use one offscreen texture repeatedly, as WaveRenderer does for interrupted crossfades.
             const blend = program(shaders[0], shaders[4]);
             gl.activeTexture(gl.TEXTURE0);
@@ -168,13 +231,22 @@ async function main() {
             // reflection. Moving farther away changes only the fog and focus at the same angle.
             program(shaders[5], shaders[6]);
             const surface = program(`#version 300 es
-                uniform float testHeight;
+                uniform float testHeight, testDepth, testDetailSpan;
+                uniform vec3 testNormal, eye;
+                uniform vec2 fogDepth, focus;
                 out vec3 world, normal;
+                out vec4 viewAndVisibility;
+                out float blur;
                 void main() {
                     vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
                     gl_Position = vec4(p * 2. - 1., 0., 1.);
-                    world = vec3(-.5, testHeight, 32.);
-                    normal = vec3(0., 1., 0.);
+                    world = vec3(-.5, testHeight, testDepth);
+                    normal = vec3(testNormal.x, testNormal.y + p.x * testNormal.z, 0.);
+                    vec3 delta = eye - world;
+                    float d = length(delta);
+                    viewAndVisibility = vec4(delta/max(.001,d), 1.-clamp((d-fogDepth.x)/(fogDepth.y-fogDepth.x),0.,1.));
+                    blur = clamp(abs(d-focus.x)/max(1.,abs(focus.y)),0.,1.);
+                    world.z += p.x * testDetailSpan;
                 }`, shaders[6]);
             gl.bindFramebuffer(gl.FRAMEBUFFER,screen.framebuffer);
             const testPalette = gl.createTexture();
@@ -190,6 +262,8 @@ async function main() {
             gl.uniform3f(surface('fogColour'),0,1,0);
             gl.uniform2f(surface('focus'),20,40);
             gl.uniform1f(surface('fadeColour'),1);
+            gl.uniform1f(surface('testDepth'),32);
+            gl.uniform3f(surface('testNormal'),0,1,0);
             for (const [dx, dy, expected] of [
                 [0,20,[0,0,255,0]], [20,0,[255,0,0,0]],
                 [0,30,[0,128,128,64]], [0,60,[0,255,0,255]]
@@ -202,31 +276,101 @@ async function main() {
                     throw Error('Canyon material returned '+rgba+' instead of '+expected);
                 }
             }
-            // A raised tile on the scan line can produce signed and over-white channels.
-            // Check the actual floating-point source seen by the focus filter.
+            // Bound the colour after fog, even when a bright tile feeds an HDR target.
             if (!gl.getExtension('EXT_color_buffer_float')) throw Error('Canyon float readback unavailable');
             target(1,1,gl.RGBA16F);
             gl.bindTexture(gl.TEXTURE_2D,testPalette);
             gl.uniform1f(surface('testHeight'),10);
-            gl.uniform3f(surface('eye'),-.5,30,32);
             gl.uniform3f(surface('lineShape'),32,0,0);
-            gl.uniform2f(surface('detailScale'),1,1);
-            for (const [sdr, red, expected] of [[1,1,1], [0,.7,1.4], [0,2,1.8247963]]) {
-                gl.uniform1i(surface('sdrTerrain'),sdr);
-                gl.uniform3f(surface('lineColour'),red,.25,0);
+            gl.uniform2f(surface('detailScale'),1,2);
+            gl.uniform3f(surface('lineColour'),.7,.25,0);
+            gl.uniform3f(surface('fogColour'),.77,.77,.77);
+            for (const [distance, expected] of [
+                [20,[1,.5,0,0]], [30,[1,.635,0,.25]], [39,[.8015,.7565,.6815,.475]], [60,[.77,.77,.77,1]]
+            ]) {
+                gl.uniform3f(surface('eye'),-.5,10+distance,32);
                 gl.drawArrays(gl.TRIANGLES,0,3);
                 const rgba = new Float32Array(4);
                 gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
-                if (Math.abs(rgba[0]-expected) > .002 || rgba[1] !== .5 || rgba[2] !== 0 || rgba[3] !== 0)
-                    throw Error('Canyon scan-line colour before focus: '+rgba+' (expected red '+expected+')');
+                if (rgba.some((value,i)=>Math.abs(value-expected[i])>.002))
+                    throw Error('Canyon HDR terrain colour at distance '+distance+': '+rgba+' (expected '+expected+')');
             }
-            const post = program(shaders[0], shaders[7]), previous = target();
+            for (const [depth, expected] of [[126.89,1], [126.91,0]]) {
+                gl.clearColor(0,0,0,0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.uniform1f(surface('testDepth'),depth);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const rgba = new Float32Array(4);
+                gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+                if (rgba[3] !== expected) throw Error('Canyon terrain cutoff at '+depth+': '+rgba);
+            }
+            // Sweep a grazing reflection half a pixel and compare it with a steady bright ridge.
+            target(4,2);
+            gl.viewport(0,0,4,2);
+            gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+            const grazingPalette = new Uint8Array(64*4);
+            for (let i=0; i<64; i++) grazingPalette[4*i] = Math.max(0,Math.round(255*(1-(i+.5)/8)));
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,64,1,0,gl.RGBA,gl.UNSIGNED_BYTE,grazingPalette);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.uniform1f(surface('testDepth'),32);
+            gl.uniform1f(surface('testHeight'),0);
+            gl.uniform3f(surface('eye'),-.5,20,32);
+            const grazing = new Uint8Array(4);
+            const [steady, centred, shifted] = [[0,0],[-.09375,.25],[-.0625,.25]].map(([bias,slope]) => {
+                gl.uniform3f(surface('testNormal'),1,bias,slope);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(1,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,grazing);
+                return grazing[0];
+            });
+            if (Math.abs(steady-239)>2 || Math.abs(centred-223)>3 || Math.abs(shifted-191)>3)
+                throw Error('Canyon grazing ridge brightness: '+[steady,centred,shifted]);
+            // Pan a fine material ripple across a grazing highlight at two pixel footprints.
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+            const ripple = new Uint8Array(128*128*2);
+            for (let i=0; i<128*128; i++) {
+                ripple[2*i] = Math.round(127.5+9*Math.sin(2*Math.PI*25*Math.floor(i/128)/128));
+                ripple[2*i+1] = 128;
+            }
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,128,128,0,gl.RG,gl.UNSIGNED_BYTE,ripple);
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.uniform1i(surface('surfaceDetail'),1);
+            gl.uniform1f(surface('bump'),1);
+            gl.uniform2f(surface('detailScale'),1,0);
+            gl.uniform3f(surface('testNormal'),1,.06,0);
+            function pan(footprint, filter) {
+                gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,filter);
+                gl.uniform1f(surface('testDetailSpan'),4*footprint);
+                return Array.from({length:16}, (_, frame) => {
+                    gl.uniform1f(surface('detailTravel'),frame/(16*25));
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    gl.readPixels(1,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,grazing);
+                    return grazing[0];
+                });
+            }
+            const stockNear = pan(1.5,gl.LINEAR);
+            const near = pan(1.5,gl.LINEAR_MIPMAP_LINEAR), far = pan(8,gl.LINEAR_MIPMAP_LINEAR);
+            const amplitude = values => Math.max(...values)-Math.min(...values);
+            if (amplitude(near)<40 || near.some((v,i)=>Math.abs(v-stockNear[i])>2) || amplitude(far)>amplitude(near)*.3)
+                throw Error('Canyon material lost nearby detail or flickered at distance: '+[amplitude(stockNear),amplitude(near),amplitude(far)]);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.viewport(0,0,1,1);
+            const post = program(shaders[0], shaders[7]), previous = target(), clearFocus = target();
             const postProgram = gl.getParameter(gl.CURRENT_PROGRAM);
-            function focusSize(size, native) {
-                gl.uniform3f(post('focusScale'),1/720,1/720,size/720);
-                gl.uniform1i(post('nativeResolution'),native);
+            paint(clearFocus,[0,255,0,255]);
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D,clearFocus.texture);
+            gl.uniform1i(post('focusMask'),2);
+            function bindCones(textures) {
+                textures.forEach((texture, i) => {
+                    gl.activeTexture(gl.TEXTURE3+i);
+                    gl.bindTexture(gl.TEXTURE_2D,texture);
+                    gl.uniform1i(post('cone'+i),3+i);
+                });
+                gl.activeTexture(gl.TEXTURE0);
             }
-            focusSize(1,false);
+            bindCones(Array(4).fill(clearFocus.texture));
             paint(offscreen,[0,255,0,255]);
             paint(previous,[255,0,0,255]);
             gl.activeTexture(gl.TEXTURE1);
@@ -236,8 +380,8 @@ async function main() {
             gl.bindFramebuffer(gl.FRAMEBUFFER,screen.framebuffer);
             gl.uniform1i(post('previousFrame'),1);
             gl.uniform1f(post('presetMinScale'),1);
-            gl.uniform2f(post('feedbackTurn'),1,0);
-            gl.uniform2f(post('feedbackScale'),1,1);
+            const feedbackScale = (x, y) => gl.uniformMatrix2fv(post('feedbackTransform'),false,[x,0,0,y]);
+            feedbackScale(1,1);
             for (const samples of [1,4,12]) for (const retention of [0,.4,.8]) {
                 gl.uniform1i(post('focusSamples'),samples);
                 gl.uniform1f(post('retention'),retention);
@@ -260,36 +404,69 @@ async function main() {
             }
             // Voyage 04 magnifies a narrow piece of the horizon. A reflection that moves off a
             // pixel can leave a short trail there, but it must not flash across the empty sky.
-            const flareHistory = target(64,32), flareScreen = target(64,32);
-            paint(flareHistory,[0,0,0,255]);
+            const flareHistory = target(64,32), flareScreen = target(64,32), flareTerrain = target(64,32);
+            const skyRed = 16;
+            paint(flareHistory,[skyRed,0,0,255]);
+            paint(flareTerrain,[skyRed,0,0,255]);
             gl.enable(gl.SCISSOR_TEST);
             gl.scissor(29,14,6,4);
             paint(flareHistory,[255,255,255,255]);
+            gl.scissor(39,21,3,3);
+            paint(flareHistory,[255,255,255,255]);
+            gl.scissor(5,21,5,5);
+            paint(flareHistory,[255,255,255,255]);
+            gl.scissor(21,7,7,5);
+            paint(flareTerrain,[skyRed,80,0,255]);
+            gl.scissor(31,15,4,4);
+            paint(flareTerrain,[skyRed,80,0,255]);
             gl.disable(gl.SCISSOR_TEST);
-            paint(offscreen,[0,0,0,255]);
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D,flareHistory.texture);
             gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D,offscreen.texture);
+            gl.bindTexture(gl.TEXTURE_2D,flareTerrain.texture);
             gl.bindFramebuffer(gl.FRAMEBUFFER,flareScreen.framebuffer);
             gl.viewport(0,0,64,32);
             gl.uniform1i(post('focusSamples'),1);
+            gl.uniform1i(post('nativeResolution'),true);
             gl.uniform1f(post('presetMinScale'),.01);
-            const sky = new Uint8Array(4), reflection = new Uint8Array(4);
+            gl.uniform3f(post('skyColour'),(skyRed+.3)/255,0,0);
+            const sky = new Uint8Array(4), reflection = new Uint8Array(4), terrainTrail = new Uint8Array(4);
             for (const frames of [.5,1,2]) {
                 const weight = .09 ** frames;
                 gl.uniform1f(post('retention'),weight);
-                gl.uniform2f(post('feedbackScale'),.06 ** frames,.01 ** frames);
+                feedbackScale(.06 ** frames,.01 ** frames);
                 gl.drawArrays(gl.TRIANGLES,0,3);
-                gl.readPixels(5,23,1,1,gl.RGBA,gl.UNSIGNED_BYTE,sky);
+                gl.readPixels(42,23,1,1,gl.RGBA,gl.UNSIGNED_BYTE,sky);
                 gl.readPixels(32,16,1,1,gl.RGBA,gl.UNSIGNED_BYTE,reflection);
-                if (sky[0] !== 0 || Math.abs(reflection[0]-255*weight)>1)
+                gl.readPixels(24,9,1,1,gl.RGBA,gl.UNSIGNED_BYTE,terrainTrail);
+                if (sky[0] !== skyRed || Math.abs(reflection[0]-skyRed-(255-skyRed)*weight)>1)
                     throw Error('Magnified Canyon feedback leaked into the sky or lost its local trail');
+                if (terrainTrail[0]-skyRed>2 || (frames<=1 && terrainTrail[0]===skyRed))
+                    throw Error('Canyon terrain received an incorrect stretched trail: '+terrainTrail[0]);
+            }
+            // A mild warp and an uncovered previous-frame ridge must both leave clear sky alone.
+            gl.uniform1f(post('retention'),.4);
+            for (const [width,height] of [[64,32],[32,16]]) {
+                const factor = width / 64;
+                gl.uniform1i(post('nativeResolution'),factor===1);
+                gl.viewport(0,0,width,height);
+                for (const [scale,x] of [[.8,42],[1,7]]) {
+                    gl.uniform1f(post('presetMinScale'),scale);
+                    feedbackScale(scale,scale);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    gl.readPixels(Math.floor(x*factor),Math.floor(23*factor),1,1,gl.RGBA,gl.UNSIGNED_BYTE,sky);
+                    gl.readPixels(32*factor,16*factor,1,1,gl.RGBA,gl.UNSIGNED_BYTE,reflection);
+                    if (sky[0]!==skyRed || sky[1]!==0 || sky[2]!==0 || sky[3]!==255)
+                        throw Error('Canyon history showed through clear sky at scale '+scale+' and width '+width+': '+sky);
+                    if (Math.abs(reflection[0]-skyRed-(255-skyRed)*.4)>1)
+                        throw Error('Canyon discarded a local terrain trail: '+reflection);
+                }
             }
             gl.uniform1f(post('presetMinScale'),1);
-            gl.uniform2f(post('feedbackScale'),1,1);
+            gl.uniform1i(post('nativeResolution'),false);
+            feedbackScale(1,1);
             gl.uniform1f(post('softness'),0);
-            // Both Canyon finish paths must preserve over-white highlights at reduced render resolution.
+            // The same colour bounds hold through focus and feedback at reduced render resolution.
             if (!gl.getExtension('EXT_color_buffer_float')) throw Error('Canyon HDR check requires float colour targets');
             function floatTarget(size, color) {
                 const texture=gl.createTexture(), framebuffer=gl.createFramebuffer();
@@ -302,8 +479,7 @@ async function main() {
                 gl.clearBufferfv(gl.COLOR,0,color);
                 return {texture,framebuffer};
             }
-            const ridge=floatTarget(2,[3,.25,.5,1]), trail=floatTarget(2,[.5,.75,2,1]);
-            focusSize(2,false);
+            const ridge=floatTarget(2,[1,.25,.5,1]), trail=floatTarget(2,[.5,.75,1,1]);
             const small=floatTarget(2,[0,0,0,0]), scaled=floatTarget(4,[0,0,0,0]);
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D,trail.texture);
@@ -323,7 +499,7 @@ async function main() {
                     gl.drawArrays(gl.TRIANGLES,0,3);
                     gl.useProgram(postProgram);
                 }
-                const color=trails ? [1.75,.5,1.25,1] : [3,.25,.5,1];
+                const color=trails ? [.75,.5,.75,1] : [1,.25,.5,1];
                 const pixels=new Float32Array(4*4*4);
                 gl.readPixels(0,0,4,4,gl.RGBA,gl.FLOAT,pixels);
                 if (pixels.some((v,i)=>Math.abs(v-color[i%4])>.002)) throw Error('Canyon HDR finish: '+pixels);
@@ -350,11 +526,52 @@ async function main() {
             }
             gl.useProgram(postProgram);
             gl.uniform1f(post('retention'),0);
-            gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-            gl.viewport(0,0,640,1);
+            const coneTargets = new Map();
+            function conesAt(size) {
+                if (!coneTargets.has(size)) {
+                    coneTargets.set(size,Array.from({length: 4}, () => floatTarget(size,[0,0,0,1])));
+                }
+                return coneTargets.get(size);
+            }
+            const coneFilter = program(shaders[0],shaders[13]);
+            const coneProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+            function filterCones(texture,size,samples,limit=samples===12 ? 512 : 384) {
+                const coneSize = Math.min(size,limit), cones = conesAt(coneSize);
+                gl.useProgram(coneProgram);
+                gl.viewport(0,0,coneSize,coneSize);
+                const stockTexel = .70/Math.min(size,256);
+                gl.uniform2f(coneFilter('stockTexel'),stockTexel,stockTexel);
+                cones.forEach(({framebuffer},i) => {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+                    gl.bindTexture(gl.TEXTURE_2D,i ? cones[i-1].texture : texture);
+                    gl.uniform1f(coneFilter('sourceLevel'),i ? 0 : Math.floor(Math.log2(size/coneSize)));
+                    gl.uniform1f(coneFilter('stepSize'),.5 * 2**i);
+                    gl.uniform1i(coneFilter('fineSeed'),i===0 && samples===12);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                });
+                gl.useProgram(postProgram);
+                bindCones(cones.map(cone=>cone.texture));
+                gl.bindTexture(gl.TEXTURE_2D,texture);
+            }
+            // With solid test layers the final shader must interpolate adjacent cones and blend sharp detail.
+            const cones = conesAt(256);
+            cones.forEach((cone,i)=>paint(cone,[51*(i+1),0,0,255]));
+            paint(offscreen,[0,0,0,255]);
+            gl.useProgram(postProgram);
+            bindCones(cones.map(cone=>cone.texture));
+            gl.bindTexture(gl.TEXTURE_2D,offscreen.texture);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,screen.framebuffer);
+            gl.viewport(0,0,1,1);
+            gl.uniform1i(post('focusSamples'),4);
+            for (const [softness, expected] of [[.1,15.3],[.35,51],[.6,127.5],[.75,173.4],[1,204]]) {
+                gl.uniform1f(post('softness'),softness);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const rgba = new Uint8Array(4);
+                gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+                if (Math.abs(rgba[0]-expected)>1) throw Error('Canyon focus layer at '+softness+': '+rgba[0]);
+            }
             const edgeWidths = {4: [], 12: []};
             for (const size of [256,768]) {
-                focusSize(size,false);
                 const edge = gl.createTexture(), bytes = new Uint8Array(size*size*4);
                 for (let i=0; i<size*size; i++) if (i%size < size/2) bytes[i*4]=255;
                 gl.bindTexture(gl.TEXTURE_2D,edge);
@@ -362,17 +579,21 @@ async function main() {
                 gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
                 gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
                 filterLevels(edge,size,4);
-                gl.viewport(0,0,640,1);
-                for (const samples of [1,4,12]) for (const softness of [0,1]) {
-                    gl.uniform1i(post('focusSamples'),samples);
-                    gl.uniform1f(post('softness'),softness);
-                    gl.drawArrays(gl.TRIANGLES,0,3);
-                    const row = new Uint8Array(640*4);
-                    gl.readPixels(0,0,640,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
-                    let width = 0;
-                    for (let x=280; x<360; x++) if (row[x*4]>25 && row[x*4]<230) width++;
-                    if (softness && samples !== 1) edgeWidths[samples].push(width);
-                    else if (width>3) throw Error('Canyon blurred a sharp edge with '+samples+' samples and softness '+softness);
+                for (const samples of [1,4,12]) {
+                    if (samples !== 1) filterCones(edge,size,samples);
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+                    gl.viewport(0,0,640,1);
+                    for (const softness of [0,1]) {
+                        gl.uniform1i(post('focusSamples'),samples);
+                        gl.uniform1f(post('softness'),softness);
+                        gl.drawArrays(gl.TRIANGLES,0,3);
+                        const row = new Uint8Array(640*4);
+                        gl.readPixels(0,0,640,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
+                        let width = 0;
+                        for (let x=280; x<360; x++) if (row[x*4]>25 && row[x*4]<230) width++;
+                        if (softness && samples !== 1) edgeWidths[samples].push(width);
+                        else if (width>3) throw Error('Canyon blurred a sharp edge with '+samples+' samples and softness '+softness);
+                    }
                 }
                 gl.deleteTexture(edge);
             }
@@ -385,46 +606,270 @@ async function main() {
                 throw Error('Canyon blur radius changed between focus settings: '+JSON.stringify(edgeWidths));
             }
             // The same small highlight at different positions in the mip grid should retain its shape.
-            const size=512, lights=new Uint8Array(size*size*4);
-            focusSize(size,true);
+            const size=1024, centre=size/2, lights=new Uint8Array(size*size*4);
+            gl.uniform1i(post('nativeResolution'),true);
             const offsets=[[0,0],[3,3],[7,5]];
             offsets.forEach(([dx,dy],channel)=>{
                 for (let y=0;y<4;y++) for (let x=0;x<4;x++) {
-                    lights[((256+dy+y)*size+256+dx+x)*4+channel]=255;
+                    lights[((centre+dy+y)*size+centre+dx+x)*4+channel]=255;
                 }
             });
-            const lightTexture=gl.createTexture();
+            const lightTexture=gl.createTexture(), lightResult=floatTarget(size,[0,0,0,1]);
             gl.bindTexture(gl.TEXTURE_2D,lightTexture);
             gl.texStorage2D(gl.TEXTURE_2D,5,gl.RGBA16F,size,size);
             gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.FLOAT,
                     Float32Array.from(lights, value=>value/255));
             gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
             gl.generateMipmap(gl.TEXTURE_2D);
-            gl.viewport(0,0,size,size);
             function phaseError(samples) {
+                filterCones(lightTexture,size,samples);
+                gl.bindFramebuffer(gl.FRAMEBUFFER,lightResult.framebuffer);
+                gl.viewport(0,0,size,size);
                 gl.uniform1i(post('focusSamples'),samples);
                 gl.drawArrays(gl.TRIANGLES,0,3);
-                const patch=new Uint8Array(48*48*4);
-                gl.readPixels(236,236,48,48,gl.RGBA,gl.UNSIGNED_BYTE,patch);
-                let error=0, energy=0;
-                for (let y=4;y<36;y++) for (let x=4;x<36;x++) {
-                    const red=patch[(y*48+x)*4];
+                const patchSize = 116, area = 100;
+                const patch=new Float32Array(patchSize*patchSize*4);
+                gl.readPixels(centre-50,centre-50,patchSize,patchSize,gl.RGBA,gl.FLOAT,patch);
+                let error=0, energy=0, peak=0;
+                for (let y=4;y<4+area;y++) for (let x=4;x<4+area;x++) {
+                    const red=patch[(y*patchSize+x)*4];
                     energy+=red;
                     for (const channel of [1,2]) {
                         const [dx,dy]=offsets[channel];
-                        const shifted=patch[((y+dy)*48+x+dx)*4+channel];
-                        error+=(shifted-red)**2;
+                        const shifted=patch[((y+dy)*patchSize+x+dx)*4+channel];
+                        const change = Math.abs(shifted-red);
+                        error+=change**2;
+                        peak=Math.max(peak,change);
                     }
                 }
-                if (Math.abs(energy-16*255)>16*255*.08) throw Error('Canyon lost a bright reflection: '+energy);
-                return Math.sqrt(error/(2*32*32));
+                if (Math.abs(energy-16)>16*.08) throw Error('Canyon lost a bright reflection: '+energy);
+                return {rms:255*Math.sqrt(error/(2*area*area)), peak:255*peak};
             }
             const boxErrors=[4,12].map(phaseError);
             filterLevels(lightTexture,size,4);
             gl.viewport(0,0,size,size);
             const filteredErrors=[4,12].map(phaseError);
-            if (filteredErrors.some((error,i)=>error>=boxErrors[i]*.8))
-                throw Error('Canyon moving highlight variation: '+boxErrors+' -> '+filteredErrors);
+            if (filteredErrors.some(({rms,peak},i)=>rms>boxErrors[i].rms || peak>2))
+                throw Error('Canyon moving highlight variation: '+JSON.stringify({boxErrors,filteredErrors}));
+            const focusFilter = program(shaders[0],shaders[10]);
+            const filterProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+            const maskSize = 512, maskRow = target(maskSize,maskSize,gl.RG8),
+                    mask = target(maskSize,maskSize,gl.RG8), focusResult = target(size,size);
+            for (const texture of [maskRow.texture, mask.texture]) {
+                gl.bindTexture(gl.TEXTURE_2D,texture);
+                for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+                    gl.texParameteri(gl.TEXTURE_2D,param,gl.CLAMP_TO_EDGE);
+                for (const param of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+                    gl.texParameteri(gl.TEXTURE_2D,param,gl.LINEAR);
+            }
+            const probe = new Uint8Array(size*size*4), blue = new Uint8Array(48);
+            for (let y=0; y<size; y++) probe[(y*size+size/2)*4+2] = 255;
+            function focusProbe(softness) {
+                gl.useProgram(postProgram);
+                gl.bindFramebuffer(gl.FRAMEBUFFER,focusResult.framebuffer);
+                gl.viewport(0,0,size,size);
+                gl.bindTexture(gl.TEXTURE_2D,lightTexture);
+                gl.uniform1i(post('focusSamples'),12);
+                gl.uniform1f(post('softness'),softness);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(size/2-6,size/2,12,1,gl.RGBA,gl.UNSIGNED_BYTE,blue);
+                return blue.filter((_,i)=>i%4===2);
+            }
+            function filterMask(focusOnly = false) {
+                gl.useProgram(filterProgram);
+                gl.uniform1i(focusFilter('focusOnly'),focusOnly);
+                gl.viewport(0,0,maskSize,maskSize);
+                for (const [dest, source, level, x, y] of [
+                    [maskRow,lightTexture,1,1,0], [mask,maskRow.texture,-1,0,1]
+                ]) {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,dest.framebuffer);
+                    gl.bindTexture(gl.TEXTURE_2D,source);
+                    gl.uniform1i(focusFilter('sourceLevel'),level);
+                    gl.uniform2f(focusFilter('direction'),x/maskSize,y/maskSize);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                }
+                gl.activeTexture(gl.TEXTURE2);
+                gl.bindTexture(gl.TEXTURE_2D,mask.texture);
+                gl.activeTexture(gl.TEXTURE0);
+            }
+            function maskProbe(edge) {
+                for (let y=0; y<size; y++) for (let x=0; x<size; x++)
+                    probe[(y*size+x)*4+3] = x < edge ? 79 : 255;
+                gl.bindTexture(gl.TEXTURE_2D,lightTexture);
+                gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.FLOAT,
+                        Float32Array.from(probe,value=>value/255));
+                filterLevels(lightTexture,size,4);
+                filterMask();
+            }
+            maskProbe(size/2);
+            filterCones(lightTexture,size,12);
+            const firstFocus = focusProbe(.155);
+            // With feedback off the final colour must be identical with or without terrain coverage.
+            const fullFocusFrame = new Uint8Array(size*size*4), focusOnlyFrame = new Uint8Array(fullFocusFrame.length);
+            gl.readPixels(0,0,size,size,gl.RGBA,gl.UNSIGNED_BYTE,fullFocusFrame);
+            filterMask(true);
+            const maskLine = new Uint8Array(maskSize*4);
+            gl.readPixels(0,maskSize/2,maskSize,1,gl.RGBA,gl.UNSIGNED_BYTE,maskLine);
+            if (maskLine.some((value,i)=>i%4===1 && value!==0))
+                throw Error('Canyon computed coverage with feedback off');
+            focusProbe(.155);
+            gl.readPixels(0,0,size,size,gl.RGBA,gl.UNSIGNED_BYTE,focusOnlyFrame);
+            if (focusOnlyFrame.some((value,i)=>value!==fullFocusFrame[i]))
+                throw Error('Canyon focus changed with feedback off');
+            maskProbe(size/2+1);
+            const secondFocus = focusProbe(.155);
+            const focusFlash = Math.max(...firstFocus.map((value,i)=>Math.abs(value-secondFocus[i])));
+            if (focusFlash > 16) throw Error('Canyon focus flashed at a moving silhouette: '+focusFlash);
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D,clearFocus.texture);
+            gl.activeTexture(gl.TEXTURE0);
+            if (focusProbe(.155).every((value,i)=>Math.abs(value-firstFocus[i])<3))
+                throw Error('Canyon focus mask did not defocus the terrain');
+            for (const boundary of [.35,.516667,.683333,.85]) {
+                const [under, over] = [boundary-.0001,boundary+.0001].map(focusProbe);
+                if (under.some((value,i)=>Math.abs(value-over[i])>1))
+                    throw Error('Canyon focus jumped at a cone boundary');
+            }
+            // The same lens radius should retain more fine texture with a denser cone.
+            for (let y=0; y<size; y++) for (let x=0; x<size; x++)
+                probe[(y*size+x)*4+2] = 127.5+127.5*Math.sin(x*Math.PI/8);
+            gl.bindTexture(gl.TEXTURE_2D,lightTexture);
+            gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.FLOAT,
+                    Float32Array.from(probe,value=>value/255));
+            filterLevels(lightTexture,size,4);
+            function textureContrast(samples,limit) {
+                filterCones(lightTexture,size,samples,limit);
+                gl.bindFramebuffer(gl.FRAMEBUFFER,focusResult.framebuffer);
+                gl.viewport(0,0,size,size);
+                gl.uniform1i(post('focusSamples'),samples);
+                gl.uniform1f(post('softness'),.35);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const stripe = new Uint8Array(128*4);
+                gl.readPixels(centre-64,centre,128,1,gl.RGBA,gl.UNSIGNED_BYTE,stripe);
+                return stripe.reduce((sum,item,i)=>i%4===2 ? sum+Math.abs(item-127.5) : sum,0)/128;
+            }
+            for (const samples of [4,12]) {
+                const stock = textureContrast(samples,256), upgraded = textureContrast(samples);
+                if (upgraded<=stock*1.12) throw Error('Canyon lost detail while defocusing: '+stock+' -> '+upgraded);
+            }
+            // The current frame has the same red everywhere. Any red edge comes from history.
+            for (let i=0; i<probe.length; i+=4) {
+                probe[i] = skyRed;
+                probe[i+1] = (i/4)%size >= centre ? 181 : 0;
+                probe[i+2] = 0;
+                probe[i+3] = 0;
+            }
+            gl.bindTexture(gl.TEXTURE_2D,lightTexture);
+            gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.FLOAT,
+                    Float32Array.from(probe,value=>value/255));
+            filterLevels(lightTexture,size,4);
+            gl.useProgram(filterProgram);
+            gl.uniform3f(focusFilter('skyColour'),(skyRed+.3)/255,0,0);
+            filterMask();
+            filterCones(lightTexture,size,12);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,previous.texture);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,focusResult.framebuffer);
+            gl.viewport(0,0,size,size);
+            const seam = new Uint8Array(128*4);
+            for (const retention of [.4,Math.sqrt(.4)]) for (const [samples, softness] of [[1,0],[12,.15],[12,1]]) {
+                gl.uniform1i(post('focusSamples'),samples);
+                gl.uniform1f(post('softness'),softness);
+                gl.uniform1f(post('retention'),retention);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(centre-64,centre,128,1,gl.RGBA,gl.UNSIGNED_BYTE,seam);
+                const red = seam.filter((_,i)=>i%4===0), green = seam.filter((_,i)=>i%4===1);
+                const trailRed = Math.round(skyRed+(255-skyRed)*retention);
+                if (red[0]!==skyRed || green[0]!==0 || Math.abs(red[127]-trailRed)>1
+                        || Math.abs(green[127]-181*(1-retention))>1)
+                    throw Error('Canyon lost clear sky or the specified terrain trail');
+                const step = Math.max(...red.slice(1).map((value,i)=>Math.abs(value-red[i])));
+                if (samples===1 && Math.abs(step-(trailRed-skyRed))>1)
+                    throw Error('Canyon softened focused history');
+                if (softness===1 && (step>7 || green.some((v,i)=>v+1<Math.max(...green.slice(0,i)))))
+                    throw Error('Canyon drew an outline over a defocused ridge: '+step+' / '+green);
+            }
+            gl.uniform1f(post('retention'),.4);
+            gl.uniform1f(post('softness'),1);
+            // Only the softened, current-frame green ridge may show through clear sky.
+            // The weak reflection maps the ridge through the mirrored edge of the source.
+            for (let i=0; i<probe.length; i+=4) {
+                const x = (i/4)%size;
+                probe[i+1] = x>=centre-16 && x<centre+144 ? 255 : 0;
+            }
+            gl.bindTexture(gl.TEXTURE_2D,lightTexture);
+            gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.FLOAT,
+                    Float32Array.from(probe,value=>value/255));
+            filterLevels(lightTexture,size,4);
+            filterMask();
+            filterCones(lightTexture,size,12);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,lightResult.framebuffer);
+            gl.viewport(0,0,size,size);
+            gl.uniform3f(post('skyColour'),skyRed/255,0,0);
+            const wisp = new Float32Array(128*4);
+            function skyWisp(samples, gain, scale) {
+                gl.uniform1i(post('focusSamples'),samples);
+                gl.uniform1f(post('skyReflection'),gain);
+                gl.uniform1f(post('presetMinScale'),scale);
+                gl.uniform4f(post('skyTransform'),scale===1 ? -2.5 : -.06,0,0,-scale);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(64,centre,128,1,gl.RGBA,gl.FLOAT,wisp);
+                return wisp.filter((_,i)=>i%4===1);
+            }
+            const clearWisp = skyWisp(12,0,1);
+            const softWisp = skyWisp(12,.4,1);
+            const peakWisp = Math.max(...softWisp);
+            if (clearWisp.some(value=>value!==0) || !softWisp.every(Number.isFinite)
+                    || peakWisp<.5/255 || peakWisp>4.1/255
+                    || softWisp[0]!==0 || softWisp[127]!==0
+                    || softWisp.filter(value=>value>0 && value<peakWisp*.75).length<4
+                    || wisp.some((value,i)=>i%4===0 && Math.abs(value-skyRed/255)>.0001)) {
+                throw Error('Canyon sky reflection lost its soft, limited current-frame glow: '+peakWisp);
+            }
+            if (skyWisp(12,.4,.01).some(value=>value!==0) || skyWisp(1,.4,1).some(value=>value!==0))
+                throw Error('Canyon reflected clear sky without a soft, weak-warp source');
+            gl.uniform1f(post('skyReflection'),0);
+            gl.uniform1f(post('presetMinScale'),1);
+            // A defocused Volcano fold crosses the exact sky colour inside a still-visible ridge.
+            const foldSky = .125, fold = floatTarget(3,[foldSky,0,0,1]);
+            const foldRow = new Float32Array([foldSky-1/64,0,0,1, foldSky,0,0,1, foldSky+1/64,0,0,1]);
+            gl.texSubImage2D(gl.TEXTURE_2D,0,0,1,3,1,gl.RGBA,gl.FLOAT,foldRow);
+            const surround = floatTarget(1,[foldSky+.25,0,0,1]), foldResult = floatTarget(3,[0,0,0,1]);
+            bindCones([fold.texture,surround.texture,surround.texture,surround.texture]);
+            gl.bindTexture(gl.TEXTURE_2D,fold.texture);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,previous.texture);
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D,clearFocus.texture);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.uniform3f(post('skyColour'),foldSky,0,0);
+            gl.uniform1i(post('focusSamples'),4);
+            gl.uniform1f(post('softness'),.35);
+            gl.uniform1f(post('retention'),.4);
+            feedbackScale(1,1);
+            gl.viewport(0,0,3,3);
+            const foldPixels = new Float32Array(12);
+            for (const coverage of [255,0]) {
+                paint(clearFocus,[0,coverage,0,255]);
+                gl.bindFramebuffer(gl.FRAMEBUFFER,foldResult.framebuffer);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(0,1,3,1,gl.RGBA,gl.FLOAT,foldPixels);
+                const [left, middle, right] = [foldPixels[0],foldPixels[4],foldPixels[8]];
+                if (coverage ? middle < foldSky+.1 || Math.max(Math.abs(left-middle), Math.abs(right-middle))>.02
+                             : Math.abs(middle-foldSky)>.001)
+                    throw Error('Canyon cut a trail through a dark fold or leaked into clear sky: '+[coverage,left,middle,right]);
+            }
+            // Light from a distant ridge can reach the broad cones beyond the local terrain.
+            paint(clearFocus,[0,128,0,255]);
+            bindCones([fold.texture,fold.texture,surround.texture,surround.texture]);
+            gl.bindTexture(gl.TEXTURE_2D,fold.texture);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,foldResult.framebuffer);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            gl.readPixels(0,1,3,1,gl.RGBA,gl.FLOAT,foldPixels);
+            if (Math.abs(foldPixels[4]-foldSky)>.001)
+                throw Error('Canyon pulled a distant highlight across a clear shoulder');
+            gl.uniform1f(post('retention'),0);
             // Reference codes for D65 sRGB -> BT.2020 -> ST 2084, with 203 nit white and an 812 nit peak.
             // The input colors are exactly representable as FP16, including values above SDR white.
             const patches = [
@@ -440,6 +885,7 @@ async function main() {
                 [[4, 2, .5], [746, 633, 447]],
             ];
             const hdr = program(shaders[0], shaders[8]);
+            const hdrProgram = gl.getParameter(gl.CURRENT_PROGRAM);
             const output = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, output);
             gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB10_A2, patches.length, 1);
@@ -449,30 +895,70 @@ async function main() {
                 throw Error('10-bit HDR test target is incomplete');
             }
             gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+            const stripTexture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, stripTexture);
             const strip = new Float32Array(patches.flatMap(([rgb]) => [...rgb, 1]));
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, patches.length, 1, 0, gl.RGBA, gl.FLOAT, strip);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             gl.uniform1i(hdr('uScene'), 0);
             gl.viewport(0, 0, patches.length, 1);
-            gl.drawArrays(gl.TRIANGLES, 0, 3);
-            const codes = new Uint32Array(patches.length);
-            gl.readPixels(0, 0, patches.length, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, codes);
+            function readHDRStrip() {
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                const samples = new Uint32Array(patches.length);
+                gl.readPixels(0, 0, patches.length, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, samples);
+                return samples;
+            }
+            const rgbCodes = code => [code & 1023, (code >>> 10) & 1023, (code >>> 20) & 1023];
+            const codes = readHDRStrip();
             patches.forEach(([rgb, expected], i) => {
-                const actual = [codes[i] & 1023, (codes[i] >>> 10) & 1023, (codes[i] >>> 20) & 1023];
+                const actual = rgbCodes(codes[i]);
                 if (actual.some((v, c) => Math.abs(v - expected[c]) > 1) || (codes[i] >>> 30) !== 3) {
                     throw Error('HDR input ' + rgb + ' returned ' + actual + ', expected ' + expected);
                 }
             });
+            gl.uniform1f(hdr('uWideGamut'), 1);
+            const wideCodes = readHDRStrip();
+            for (const i of [0,2,3,7,8]) {
+                if (wideCodes[i] !== codes[i]) throw Error('Wide HDR tinted or changed neutral patch '+i);
+            }
+            function xyz(code, adjustment=0) {
+                const [r,g,b] = rgbCodes(code).map(value => {
+                    const p = (Math.max(0,value+adjustment)/1023)**(32/2523);
+                    return (Math.max(0,p-3424/4096)/(2413/128-2392/128*p))**(16384/2610);
+                });
+                return [.636958*r+.144617*g+.168881*b, .262700*r+.677998*g+.059302*b, .028073*g+1.060985*b];
+            }
+            // Red and green can reach P3 chromaticities beyond sRGB without raising luminance.
+            for (const [i,axis,srgbLimit] of [[4,0,.64],[5,1,.60]]) {
+                const wide = wideCodes[i], original = codes[i], colour = xyz(wide);
+                if (colour[axis]/colour.reduce((sum,value)=>sum+value,0) <= srgbLimit+.01)
+                    throw Error('Wide HDR did not extend the gamut for '+patches[i][0]);
+                if (xyz(wide,-1)[1] > xyz(original,1)[1] || xyz(original,-1)[1] > xyz(wide,1)[1])
+                    throw Error('Wide HDR changed luminance for '+patches[i][0]);
+            }
             gl.useProgram(postProgram);
             gl.uniform1i(post('toDisplay'),true);
             gl.uniform1i(post('nativeResolution'),true);
             gl.uniform1i(post('focusSamples'),1);
-            gl.drawArrays(gl.TRIANGLES,0,3);
-            const directCodes=new Uint32Array(codes.length);
-            gl.readPixels(0,0,patches.length,1,gl.RGBA,gl.UNSIGNED_INT_2_10_10_10_REV,directCodes);
-            if (codes.some((value,i)=>value!==directCodes[i])) throw Error('Direct Canyon output changed HDR colors');
+            for (const [amount, expected] of [[0,codes],[1,wideCodes]]) {
+                gl.uniform1f(post('uWideGamut'),amount);
+                const directCodes = readHDRStrip();
+                if (expected.some((value,i)=>value!==directCodes[i]))
+                    throw Error('Direct Canyon output changed HDR colors at gamut '+amount);
+            }
+            target(patches.length,1);
+            gl.bindTexture(gl.TEXTURE_2D,stripTexture);
+            gl.useProgram(hdrProgram);
+            gl.uniform1i(hdr('uSdr'),1);
+            const [sdrStandard, sdrWide] = [0,1].map(amount => {
+                gl.uniform1f(hdr('uWideGamut'),amount);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const samples=new Uint8Array(patches.length*4);
+                gl.readPixels(0,0,patches.length,1,gl.RGBA,gl.UNSIGNED_BYTE,samples);
+                return samples;
+            });
+            if (sdrStandard.some((value,i)=>value!==sdrWide[i])) throw Error('Wide gamut changed SDR output');
             // A smooth, dark gradient that takes 24 columns to cross one 10-bit PQ code.
             // Pass it through both production stages to catch quantization before the final dither.
             const cache = target(64, 32, gl.RGBA16F);
@@ -531,15 +1017,18 @@ async function main() {
                     if (Math.abs(sum / 128 - expected) > .12) throw Error(mode + ' gradient band at column ' + x + ': ' + sum / 128);
                 }
             }
-            checkCanyonMesh(gl, compile, shaders[5]);
-            checkHomeColours(gl, program, home, months);
-            return {pixels, day, night, image, boxErrors, filteredErrors, error: gl.getError()};
+            checkCanyonMesh(gl, compile, shaders[5], shaders[6]);
+            checkHomeColours(gl, program, target, home, months);
+            checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4], shaders[14]);
+            return {pixels, day, night, image, boxErrors, filteredErrors, focusFlash, error: gl.getError()};
         }, { shaders: ['fullscreenVertex.vert','musicBackground.frag','gaiaVertex.vert','gaiaFragment.frag',
                 'sceneBlend.frag','canyonTerrain.vert','canyonTerrain.frag','canyonFinish.frag','displayOutput.frag',
-                'canyonDownsample.frag'].map(shader),
-            maps: ['surface','clouds','cities'].map(name => fs.readFileSync(path.join(assets,'gaia',name+'.ktx')).toString('base64')),
+                'canyonDownsample.frag','canyonFocus.frag','visualizerGlareDown.frag','visualizerGlareSum.frag',
+                'canyonCone.frag','visualizerGlareBlur.frag'].map(shader),
+            maps: ['surface','clouds','cities','water'].map(name => fs.readFileSync(path.join(assets,'gaia',name+'.ktx')).toString('base64')),
             home: Object.fromEntries(['fullscreenVertex.vert','monthlyBackground.frag','systemBackground.frag','backdropFragment.frag',
-                    'particleVertex.vert','particleFragment.frag','glareVertex.vert','glareFragment.frag'].map(name => [name, shader(name)])),
+                    'particleVertex.vert','particleFragment.frag','glareVertex.vert','glareFragment.frag',
+                    'waveFragment.frag','compositeFragment.frag'].map(name => [name, shader(name)])),
             months: fs.readFileSync(path.join(assets, 'monthly.rgba')).toString('base64') });
         const expected = [[19,14,26,255],[35,25,48,255],[88,70,128,255],[118,91,165,255]];
         const rows = [1, 8, 24, 30];
@@ -549,13 +1038,14 @@ async function main() {
             assert.ok(Math.abs(value - target) < 1.6, JSON.stringify(result.pixels));
         }));
         assert.equal(result.error,0);
-        console.log('Moving highlight error (4 / 12 samples): '+result.boxErrors.map(v=>v.toFixed(2)).join(' / ')+
-                ' before, '+result.filteredErrors.map(v=>v.toFixed(2)).join(' / ')+' after.');
+        console.log('Moving highlight error (4 / 12 samples): '+result.boxErrors.map(v=>v.rms.toFixed(2)).join(' / ')+
+                ' before, '+result.filteredErrors.map(v=>v.rms.toFixed(2)).join(' / ')+' after.');
+        console.log('Canyon moving focus edge: '+result.focusFlash+' levels of peak change.');
         assert.ok(result.day.bright>12000, JSON.stringify(result.day));
         assert.ok(result.day.darkSky/result.day.sky>.98);
         assert.ok(result.night.bright<result.day.bright/3, JSON.stringify(result.night));
         if (process.argv[3]) fs.writeFileSync(process.argv[3], Buffer.from(result.image.split(',')[1],'base64'));
-        console.log('Home palettes, sparkles, visualizers, scene blending, SDR and 10-bit HDR output passed.');
+        console.log('Home palettes, waves, sparkles, visualizers, scene blending, SDR and 10-bit HDR output passed.');
     } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

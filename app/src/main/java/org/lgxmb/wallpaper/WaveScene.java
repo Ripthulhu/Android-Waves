@@ -8,22 +8,31 @@ import org.json.JSONObject;
 
 /** CPU animation shared across surfaces. Callers hold this scene's monitor. */
 final class WaveScene {
+    enum Host { WALLPAPER, PREVIEW, FULLSCREEN, DREAM }
+
     WaveSimulation wave;
     ParticleSimulation particles;
     final ScrollMotion scroll = new ScrollMotion();
     final PhoneMotionResponse phoneMotion = new PhoneMotionResponse();
     private final ArrayList<Object> wallpapers = new ArrayList<>();
+    private final ArrayList<Object> fullscreenHosts = new ArrayList<>();
     private final ArrayList<Object> dreams = new ArrayList<>();
     private final FrameTiming timing = new FrameTiming();
     private Object owner;
     private WallpaperSettings configured;
     private long lastFrameNs = Long.MIN_VALUE;
     private float waveSpeed = 1, scrollStrength;
-    final float[] musicWeights = {1, 0, 0, 0};
+    final float[] musicWeights = new float[WallpaperSettings.MUSIC_MODES.length];
     private final float[] fadeStart = new float[musicWeights.length];
     private float fadeProgress = 1;
     int visualizer = WallpaperSettings.MUSIC_OFF;
     double gaiaTime;
+    final GaiaFlight gaiaFlight = new GaiaFlight();
+    double musicTime;
+    final MusicBands musicBands = new MusicBands();
+    ConsciousFlock consciousFlock;
+    ModularMotion modularMotion;
+    OdysseyMotion odysseyMotion;
     float visualizerDelta;
     CanyonTerrain canyonTerrain;
     float canyonTiltX, canyonTiltY;
@@ -34,6 +43,10 @@ final class WaveScene {
     private boolean awaitingWallpaper;
     private Runnable wallpaperReady;
 
+    WaveScene() {
+        musicWeights[WallpaperSettings.MUSIC_OFF] = 1;
+    }
+
     void initialize(JSONObject reference) throws JSONException {
         if (wave != null) return;
         WaveSimulation createdWave = new WaveSimulation(reference);
@@ -42,14 +55,20 @@ final class WaveScene {
         particles = createdParticles;
     }
 
-    void activate(Object host, boolean dream) {
-        ArrayList<Object> active = dream ? dreams : wallpapers;
+    void activate(Object host, Host role) {
+        ArrayList<Object> active;
+        switch (role) {
+            case DREAM: active = dreams; break;
+            case FULLSCREEN: active = fullscreenHosts; break;
+            default: active = wallpapers;
+        }
         if (!active.contains(host)) active.add(host);
         chooseOwner();
     }
 
     void deactivate(Object host) {
         wallpapers.remove(host);
+        fullscreenHosts.remove(host);
         dreams.remove(host);
         chooseOwner();
     }
@@ -89,6 +108,7 @@ final class WaveScene {
 
     private void chooseOwner() {
         Object next = !dreams.isEmpty() ? dreams.get(0)
+                : !fullscreenHosts.isEmpty() ? fullscreenHosts.get(0)
                 : !wallpapers.isEmpty() ? wallpapers.get(0) : null;
         if (owner == next) return;
         owner = next;
@@ -116,6 +136,13 @@ final class WaveScene {
 
     float waveWeight() {
         return musicWeights[WallpaperSettings.MUSIC_OFF] + musicWeights[WallpaperSettings.MUSIC_WAVE];
+    }
+
+    boolean hasBandEffect() {
+        for (int mode = WallpaperSettings.MUSIC_FILAMENTS; mode < musicWeights.length; mode++) {
+            if (musicWeights[mode] > 0) return true;
+        }
+        return false;
     }
 
     boolean hasMusicVisualizer() {
@@ -148,7 +175,7 @@ final class WaveScene {
     }
 
     void setOffsets(Object host, float x, float y, float xStep, float yStep) {
-        if (isOwner(host) && !dreams.contains(host)) scroll.setOffsets(x, y, xStep, yStep);
+        if (isOwner(host) && wallpapers.contains(host)) scroll.setOffsets(x, y, xStep, yStep);
     }
 
     void setPhoneMotion(Object host, float tiltX, float tiltY, float shake) {
@@ -181,6 +208,10 @@ final class WaveScene {
     }
 
     void advance(Object host, long frameNs, PadSamples samples, long sensorTimeNs) {
+        advance(host, frameNs, samples, sensorTimeNs, null);
+    }
+
+    void advance(Object host, long frameNs, PadSamples samples, long sensorTimeNs, float[] spectrum) {
         if (!isOwner(host) || awaitingWallpaper || wave == null || frameNs <= lastFrameNs) return;
         lastFrameNs = frameNs;
         float elapsed = timing.deltaSeconds(frameNs);
@@ -197,8 +228,25 @@ final class WaveScene {
             canyonTiltX = canyonTiltY = 0;
         }
         if (musicWeights[WallpaperSettings.MUSIC_GAIA] > 0) {
+            gaiaFlight.advance(elapsed);
             gaiaTime += elapsed;
             if (gaiaTime >= 9600) gaiaTime -= 9600;
+        }
+        if (hasBandEffect()) {
+            musicBands.advance(elapsed, spectrum);
+            musicTime += elapsed;
+            if (musicWeights[WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT] > 0) {
+                if (consciousFlock == null) consciousFlock = new ConsciousFlock();
+                consciousFlock.advance(elapsed, musicBands);
+            }
+            if (musicWeights[WallpaperSettings.MUSIC_ODYSSEY] > 0) {
+                if (odysseyMotion == null) odysseyMotion = new OdysseyMotion();
+                odysseyMotion.advance(elapsed, musicBands);
+            }
+            if (musicWeights[WallpaperSettings.MUSIC_MODULAR] > 0) {
+                if (modularMotion == null) modularMotion = new ModularMotion();
+                modularMotion.advance(elapsed, musicBands);
+            }
         }
         if (waveWeight() == 0) return;
         phoneMotion.advance(elapsed);

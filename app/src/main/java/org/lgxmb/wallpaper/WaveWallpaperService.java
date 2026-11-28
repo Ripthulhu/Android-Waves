@@ -40,7 +40,8 @@ public final class WaveWallpaperService extends WallpaperService {
             setTouchEventsEnabled(!isPreview());
             Context displayContext = Build.VERSION.SDK_INT >= 29 ? getDisplayContext() : WaveWallpaperService.this;
             Display screen = ((WindowManager) displayContext.getSystemService(WINDOW_SERVICE)).getDefaultDisplay();
-            host = new WaveRenderHost(WaveWallpaperService.this, screen, false, isPreview());
+            host = new WaveRenderHost(WaveWallpaperService.this, screen,
+                    isPreview() ? WaveScene.Host.PREVIEW : WaveScene.Host.WALLPAPER);
             engines.add(this);
         }
 
@@ -50,29 +51,7 @@ public final class WaveWallpaperService extends WallpaperService {
         }
 
         @Override public void onTouchEvent(MotionEvent event) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_CANCEL || (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
-                tap.finish(false);
-                return;
-            }
-            if (action == MotionEvent.ACTION_DOWN) {
-                tap.start(event.getPointerId(0), event.getX(), event.getY());
-            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-                int i = event.getActionIndex();
-                tap.addFinger(event.getX(i), event.getY(i));
-            }
-            if (!tap.tracking()) return;
-            for (int i = 0; i < event.getPointerCount(); i++) {
-                int id = event.getPointerId(i);
-                for (int h = 0; h < event.getHistorySize(); h++) {
-                    tap.checkPosition(id, event.getHistoricalX(i, h), event.getHistoricalY(i, h));
-                }
-                tap.checkPosition(id, event.getX(i), event.getY(i));
-            }
-            if (action == MotionEvent.ACTION_UP) {
-                boolean shortTap = event.getEventTime() - event.getDownTime() < ViewConfiguration.getLongPressTimeout();
-                if (tap.finish(shortTap) && canTapWallpaper()) host.onWallpaperTap(true);
-            }
+            if (tap.onTouchEvent(event) == 2 && canTapWallpaper()) host.onWallpaperTap(true);
         }
 
         @Override public Bundle onCommand(String action, int x, int y, int z, Bundle extras,

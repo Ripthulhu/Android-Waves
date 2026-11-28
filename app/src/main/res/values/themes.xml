@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <style name="Theme.XmbVisualizer" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
     <style name="Theme.XmbWaves" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/xmb_primary</item>
         <item name="colorOnPrimary">@color/xmb_on_primary</item>

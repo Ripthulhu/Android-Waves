@@ -13,6 +13,7 @@ public final class CanyonSpectrumCheck {
         float[] amplitudes = {1.634593f, 1.689080f, 1.686173f, 1.155881f};
         for (int i = 0; i < hz.length; i++) {
             analyzer.analyze(tone(48000, hz[i], 512), 48000, out);
+            for (int edge = 1; edge < 64; edge++) assert out[edge] == out[63 + edge];
             assert peak(out, 0) == peaks[i] && peak(out, 64) == peaks[i] - 1;
             assert Math.abs(out[peaks[i]] - amplitudes[i]) < .001f : out[peaks[i]];
             for (int rate : new int[]{44100, 96000}) {
@@ -34,6 +35,10 @@ public final class CanyonSpectrumCheck {
                 assert Math.abs(peak(out, 0) - 36) <= 1 && out[36] > .5f : "Short capture at " + rate;
             }
         }
+        byte[] nyquist = new byte[512];
+        for (int i = 0; i < nyquist.length; i++) nyquist[i] = (byte) (i % 2 == 0 ? 224 : 32);
+        analyzer.analyze(nyquist, 48000, out);
+        assert Math.abs(out[127] - 1.609651f) < .001f : "Last upper band edge";
         byte[] quiet = new byte[512];
         Arrays.fill(quiet, (byte) 128);
         analyzer.analyze(quiet, 48000, out);

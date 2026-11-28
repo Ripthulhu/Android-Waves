@@ -14,6 +14,11 @@ public final class MusicPlaybackCheck {
                 USAGE_VOICE_COMMUNICATION, USAGE_ASSISTANCE_SONIFICATION, USAGE_GAME})
             assert !MusicPlayback.isMusic(usage, CONTENT_TYPE_MUSIC);
         int off = WallpaperSettings.MUSIC_OFF, canyon = WallpaperSettings.MUSIC_CANYON;
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            assert MusicPlayback.needsPlayback(mode, false) == (mode != off);
+            assert MusicPlayback.needsPlayback(mode, true) == (mode != off
+                    && mode != WallpaperSettings.MUSIC_WAVE && mode != WallpaperSettings.MUSIC_GAIA);
+        }
         assert MusicPlayback.playbackMode(canyon, off, false, 0) == off;
         assert MusicPlayback.playbackMode(canyon, canyon, false, 0) == canyon;
         assert MusicPlayback.playbackMode(canyon, canyon, false, 249) == canyon;

@@ -92,7 +92,12 @@ final class MusicPlayback {
     }
 
     int mode(int selected, int previous) {
+        if (!listening) return WallpaperSettings.MUSIC_OFF;
         return playbackMode(selected, previous, playing, SystemClock.elapsedRealtime() - quietSince);
+    }
+
+    static boolean needsPlayback(int selected, boolean manual) {
+        return manual ? WallpaperSettings.usesSpectrum(selected) : selected != WallpaperSettings.MUSIC_OFF;
     }
 
     static int playbackMode(int selected, int previous, boolean playing, long quietMs) {

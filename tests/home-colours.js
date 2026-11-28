@@ -1,5 +1,5 @@
 // Browser-side pixel checks, loaded by visual-players.cjs into its WebGL 2 test page.
-function checkHomeColours(gl, program, shaders, months) {
+function checkHomeColours(gl, program, target, shaders, months) {
     gl.disable(gl.BLEND);
     gl.disable(gl.DITHER);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -56,6 +56,9 @@ function checkHomeColours(gl, program, shaders, months) {
         expectPixel('custom palette top', 48, 29, upper);
     }
 
+    const dimmed = checkHomeWaves(gl, program, target, shaders);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
     // Face both lights at the camera. At the sprite centre the body and glare have analytic colours.
     const center = shaders['fullscreenVertex.vert'].replace('void main()', `
         out vec2 vFocus; out float vFade;
@@ -78,5 +81,118 @@ function checkHomeColours(gl, program, shaders, months) {
         if (pass === 'glare') gl.uniform4f(body('uGlare'), .5, 0, 2, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         expectPixel(pass, 32, 16, expected);
+        if (pass === 'particle') {
+            // Full-brightness sparkles still add to the dimmed background with the ribbon at zero.
+            gl.bindFramebuffer(gl.FRAMEBUFFER, dimmed.framebuffer);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.disable(gl.BLEND);
+            const actual = new Float32Array(4);
+            gl.readPixels(32, 16, 1, 1, gl.RGBA, gl.FLOAT, actual);
+            if (expected.some((channel, i) => Math.abs(actual[i] - dimmed.background[i] - channel / 255) > .003)) {
+                throw Error('Screensaver wave dimming changed the sparkle brightness: ' + actual);
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
     }
+}
+
+function checkHomeWaves(gl, program, target, shaders) {
+    const fullscreen = shaders['fullscreenVertex.vert'];
+    const lightVertex = fullscreen.replace('void main()', `
+        uniform float testLight;
+        out highp vec4 vLightParams;
+        out mediump float vEdge;
+        out highp float vSourceClipX;
+        void main()`).replace('vUV=p;', 'vLightParams=vec4(testLight,0.,.5,.5); vEdge=1.; vSourceClipX=0.;');
+    const wave = program(lightVertex, shaders['waveFragment.frag']);
+    const width = 64, height = 32;
+    const scene = target(width, height, gl.RGBA16F);
+    const material = target(1, 1, gl.RGBA16F);
+    gl.clearBufferfv(gl.COLOR, 0, [1, 1, 0, 1]);
+    const read = (x, y) => {
+        const rgba = new Float32Array(4);
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+        return rgba;
+    };
+    function expectTint(label, rgb) {
+        const [r, g, b] = rgb;
+        if (!rgb.every(Number.isFinite) || Math.abs(g - .6 * r) > .002 || Math.abs(b - .3 * r) > .002) {
+            throw Error(label + ' changed the Home ribbon tint: ' + rgb);
+        }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.framebuffer);
+    gl.viewport(0, 0, width, height);
+    gl.uniform1f(wave('uBrightness'), 1);
+    gl.uniform3f(wave('uWave'), 1, .6, .3);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 14, width, 4);
+    let previous = 0;
+    for (const light of [.085, .115, .145, .5]) {
+        gl.uniform1f(wave('testLight'), light);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const fold = read(32, 16);
+        expectTint('wave material', fold);
+        if (fold[0] <= previous + .015) {
+            throw Error('Home ribbon lost light variation at ' + light + ': ' + fold[0]);
+        }
+        previous = fold[0];
+    }
+    gl.disable(gl.SCISSOR_TEST);
+
+    // A low-resolution halo extends past the four-pixel ribbon but leaves the far background alone.
+    const glow = target(16, 8, gl.RGBA16F);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 2, 16, 4);
+    gl.clearBufferfv(gl.COLOR, 0, [.1, .06, .03, 1]);
+    gl.disable(gl.SCISSOR_TEST);
+    const backdrop = target(1, 1, gl.RGBA16F);
+    gl.clearBufferfv(gl.COLOR, 0, [.07, .042, .021, 1]);
+    const output = target(width, height, gl.RGBA16F);
+    const composite = program(fullscreen, shaders['compositeFragment.frag']);
+    for (const [unit, uniform, source] of [
+        [0, 'uScene', scene], [1, 'uBackdrop', backdrop], [4, 'uHomeGlow', glow],
+    ]) {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, source.texture);
+        gl.uniform1i(composite(uniform), unit);
+    }
+    gl.uniform1f(composite('uBrightness'), 1);
+    gl.uniform1f(composite('uBackdropScale'), 1);
+    gl.uniform1f(composite('uSoftness'), 1.5);
+    gl.uniform2f(composite('uTexel'), 1 / width, 1 / height);
+    gl.uniform2f(composite('uBand'), .125, .875);
+    gl.uniform2f(composite('uIdleBrightness'), 1, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const unlit = read(32, 10);
+    gl.uniform1i(composite('uHomeGlowEnabled'), 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const fold = read(32, 16), halo = read(32, 10), far = read(32, 5);
+    expectTint('Home ribbon composite', fold);
+    expectTint('Home ribbon glow', halo);
+    if (Math.abs(unlit[0] - .07) > .001 || fold[0] <= .9 || fold[0] > 1
+            || halo[0] <= unlit[0] + .02 || Math.abs(far[0] - unlit[0]) > .001) {
+        throw Error('Home ribbon lost its SDR highlights or local glow: ' + fold + ' / ' + halo + ' / ' + far);
+    }
+
+    gl.uniform1i(composite('uHdr'), 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const hdrFold = read(32, 16);
+    expectTint('HDR ribbon composite', hdrFold);
+    if (hdrFold[0] <= 1) throw Error('Home ribbon lost its HDR highlight headroom: ' + hdrFold);
+
+    gl.uniform1i(composite('uHdr'), 0);
+    gl.uniform2f(composite('uIdleBrightness'), .6, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    for (const y of [2, 10, 16]) {
+        const dimmed = read(32, y);
+        if (unlit.slice(0, 3).some((channel, i) => Math.abs(dimmed[i] - channel * .6) > .001)) {
+            throw Error('Zero screensaver wave brightness left a ribbon or halo: ' + dimmed);
+        }
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    return {framebuffer: output.framebuffer, background: read(32, 16)};
 }

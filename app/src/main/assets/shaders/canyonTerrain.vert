@@ -7,13 +7,20 @@ uniform bool separateRows, smoothTerrain;
 uniform sampler2D heights;
 uniform int newest, joinedRows;
 uniform float progress, slide;
-uniform vec2 lens, terrainScale, detailScale, rowEffect;
+uniform vec2 lens, terrainScale, detailScale, rowEffect, fogDepth, focus;
 uniform vec3 eye, forward, right, up, lineShape;
 uniform vec4 valley;
 out vec3 world, normal;
+out vec4 viewAndVisibility;
+out float blur;
 
 float sampleBand(int x, int z) {
-    return texelFetch(heights, ivec2(clamp(x,0,127), (newest + clamp(z,0,127) - 127) & 127), 0).r;
+    int column = clamp(x,0,127);
+    float height = texelFetch(heights, ivec2(column, (newest + clamp(z,0,127) - 127) & 127), 0).r;
+    if (z < 127) return height;
+    // The new row starts with its neighbour's shape, including the vertices beyond the clip.
+    float previous = texelFetch(heights, ivec2(column, (newest - 1) & 127), 0).r;
+    return mix(previous, height, smoothstep(0., 1., progress));
 }
 float band(int x, int z) {
     float edge = abs(float(clamp(x, 0, 127)) / 64. - 1. - valley.y);
@@ -33,9 +40,13 @@ float releaseHeight(int column, int row) {
 }
 
 // The scan line deforms the terrain as well as changing its colour.
+float stripeAt(float distanceToLine) {
+    return 1. - smoothstep(0., max(.001, detailScale.y), distanceToLine);
+}
+
 vec2 lineGain(int z) {
     float distanceToLine = abs(float(z) - progress - lineShape.x);
-    float stripe = 1. - smoothstep(0., max(.001, detailScale.y), distanceToLine);
+    float stripe = stripeAt(distanceToLine);
     float height = terrainScale.x + lineShape.y * (stripe + lineShape.z) * cos(distanceToLine * rowEffect.x);
     return vec2(height * (1. - .2 * stripe), .2 * stripe * terrainScale.x);
 }
@@ -80,7 +91,7 @@ vec3 joinedRow(int x, int z, bool halfColumn) {
     if (!halfColumn) return a;
     vec3 b = gridPoint(x+1, z, 0.);
     // The neighbouring loose tiles have straight edges.
-    if (z == joinedRows && joinedRows < 127) return .5*(a + b);
+    if (z == joinedRows) return .5*(a + b);
     return midpoint(a, b, true);
 }
 
@@ -92,7 +103,8 @@ void main() {
         int x = cellX + gl_VertexID / 2;
         int z = cellZ + (gl_VertexID & 1);
         grid = vec2(x,z);
-        point = gridPoint(x,z,releaseHeight(cellX, cellZ));
+        float release = joinedRows < 127 ? releaseHeight(cellX, cellZ) : 0.;
+        point = gridPoint(x,z,release);
     } else if (smoothTerrain) {
         int col = gl_VertexID % 255, row = gl_VertexID / 255;
         // Reverse both axes so the same diagonal joins each quad from either camera direction.
@@ -122,6 +134,10 @@ void main() {
     world = vec3((grid.x-64.-slide) * dx, point.x, grid.y-progress);
     normal = normalize(vec3(-point.y/dx, 1., -point.z));
     vec3 delta = world-eye;
+    float distanceToEye = length(delta);
+    viewAndVisibility.xyz = -delta / max(.001, distanceToEye);
+    viewAndVisibility.w = 1. - clamp((distanceToEye - fogDepth.x) / max(.01, fogDepth.y - fogDepth.x), 0., 1.);
+    blur = clamp(abs(distanceToEye - focus.x) / max(1., abs(focus.y)), 0., 1.);
     float depth = dot(delta,forward);
     const float nearPlane = .1, farPlane = 10000.;
     const float depthScale = (farPlane + nearPlane) / (farPlane - nearPlane);

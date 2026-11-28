@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.lgxmb.wallpaper;
+
+import android.content.res.AssetManager;
+
+import static android.opengl.GLES30.*;
+
+/** Four bundles of light drawn directly into the music scene's color target. */
+final class FilamentsRenderer implements MusicEffect {
+    private final WaveRenderer.Program backdrop, strands;
+
+    FilamentsRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
+        backdrop = renderer.program(assets, "fullscreenVertex.vert", "filamentsBackdrop.frag");
+        strands = renderer.program(assets, "filamentsStrand.vert", "filamentsStrand.frag");
+    }
+
+    @Override public void draw(WaveScene scene, float backgroundLight, float strandLight,
+                               int displayShortSide, WaveRenderer.Target destination) {
+        destination.bind();
+        glBindVertexArray(0);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        backdrop.use();
+        backdrop.f2("uSize", destination.width, destination.height);
+        backdrop.f("uLight", backgroundLight);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+
+        strands.use();
+        strands.f2("uSize", destination.width, destination.height);
+        // Keep the apparent strand width when the scene is rendered below display resolution.
+        float displayScale = Math.max(.72f, Math.min(1.8f, displayShortSide / 900f));
+        strands.f("uStrandScale", displayScale * Math.min(destination.width, destination.height) / displayShortSide);
+        strands.f("uPhase", (float) ((scene.musicTime % 120) / 120));
+        strands.f3("uAudio", scene.musicBands.bass, scene.musicBands.mids, scene.musicBands.highs);
+        strands.f("uLight", strandLight);
+        // Overlapping cores keep their hue when several strands cross the same pixel.
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 258, 48);
+        glDisable(GL_BLEND);
+    }
+}

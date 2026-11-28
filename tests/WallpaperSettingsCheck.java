@@ -36,8 +36,9 @@ public final class WallpaperSettingsCheck {
             check(read(values).hdrMode == WallpaperSettings.HDR_VISUALIZERS, "Invalid values use the visualizers-only default");
         }
         values.remove(WallpaperSettings.HDR);
-        check(defaults.musicVisualizer == WallpaperSettings.MUSIC_WAVE && defaults.canyonGroup == 6
-                && defaults.canyonPreset == 0, "Music starts with Purple wave and the first Blue Canyon scene");
+        check(defaults.musicVisualizer == WallpaperSettings.MUSIC_CANYON
+                && CanyonPresets.name(defaults.canyonGroup, defaults.canyonPreset).equals("Voyage 01"),
+                "Music starts with Canyon's Voyage 01");
         Map<String, Object> visualizer = new HashMap<>();
         check(!defaults.canyonSmoothTerrain && defaults.canyonFocusSamples == 4, "Keep the original Canyon quality on upgrade");
         visualizer.put(WallpaperSettings.CANYON_FOCUS_SAMPLES, 12);
@@ -54,6 +55,15 @@ public final class WallpaperSettingsCheck {
         visualizer.put(WallpaperSettings.CANYON_PRESET, 9);
         check(read(visualizer).musicVisualizer == WallpaperSettings.MUSIC_GAIA && read(visualizer).canyonPreset == 9,
                 "Gaia keeps the selected Canyon scene for later");
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            visualizer.put(WallpaperSettings.MUSIC_VISUALIZER, mode);
+            check(read(visualizer).musicVisualizer == mode, "Visualizer lost on reload: " + mode);
+            boolean reactive = mode != WallpaperSettings.MUSIC_OFF && mode != WallpaperSettings.MUSIC_WAVE
+                    && mode != WallpaperSettings.MUSIC_GAIA;
+            check(WallpaperSettings.usesSpectrum(mode) == reactive, "Incorrect audio subscription for " + mode);
+        }
+        visualizer.put(WallpaperSettings.MUSIC_VISUALIZER, 99);
+        check(read(visualizer).musicVisualizer == WallpaperSettings.MUSIC_CANYON, "Unknown visualizer fallback");
         visualizer.put(WallpaperSettings.CANYON_GROUP, 6);
         check(read(visualizer).canyonPreset == 3, "Clamp the preset to the selected group size");
         check(defaults.fps == 60 && defaults.resolutionPercent == 100 && defaults.mesh == 128,

@@ -27,7 +27,11 @@ public final class WallpaperSettings {
     public static final String CANYON_PRESET = "canyonPreset";
     public static final String CANYON_SMOOTH_TERRAIN = "canyonSmoothTerrain";
     public static final String CANYON_FOCUS_SAMPLES = "canyonFocusSamples";
-    public static final int MUSIC_OFF = 0, MUSIC_WAVE = 1, MUSIC_CANYON = 2, MUSIC_GAIA = 3;
+    public static final int MUSIC_OFF = 0, MUSIC_WAVE = 1, MUSIC_CANYON = 2, MUSIC_GAIA = 3, MUSIC_FILAMENTS = 4;
+    public static final int MUSIC_ALIEN_CONTACT = 5, MUSIC_ALLSEEING = 6, MUSIC_CONSCIOUS_THOUGHT = 7,
+            MUSIC_MODULAR = 8, MUSIC_ODYSSEY = 9;
+    static final int[] MUSIC_MODES = {MUSIC_OFF, MUSIC_WAVE, MUSIC_CANYON, MUSIC_GAIA, MUSIC_FILAMENTS,
+            MUSIC_ALIEN_CONTACT, MUSIC_ALLSEEING, MUSIC_CONSCIOUS_THOUGHT, MUSIC_MODULAR, MUSIC_ODYSSEY};
     public static final String BRIGHTNESS = "brightnessPercent";
     public static final String FXAA = "fxaa";
     public static final String HDR = "hdr";
@@ -76,8 +80,8 @@ public final class WallpaperSettings {
         customSecondary = number(values, CUSTOM_SECONDARY, SystemPalette.FALLBACK_SECONDARY) | 0xff000000;
         customTertiary = number(values, CUSTOM_TERTIARY, SystemPalette.FALLBACK_TERTIARY) | 0xff000000;
         timeMode = range(values, TIME_MODE, 0, 0, 2);
-        musicVisualizer = choice(values, MUSIC_VISUALIZER, MUSIC_WAVE, MUSIC_OFF, MUSIC_WAVE, MUSIC_CANYON, MUSIC_GAIA);
-        canyonGroup = range(values, CANYON_GROUP, 6, 0, CanyonPresets.GROUP_NAMES.length - 1);
+        musicVisualizer = choice(values, MUSIC_VISUALIZER, MUSIC_CANYON, MUSIC_MODES);
+        canyonGroup = range(values, CANYON_GROUP, CanyonPresets.VOYAGE, 0, CanyonPresets.GROUP_NAMES.length - 1);
         canyonPreset = range(values, CANYON_PRESET, 0, 0, CanyonPresets.count(canyonGroup) - 1);
         canyonSmoothTerrain = flag(values, CANYON_SMOOTH_TERRAIN, false);
         canyonFocusSamples = choice(values, CANYON_FOCUS_SAMPLES, 4, 1, 4, 12);
@@ -99,6 +103,10 @@ public final class WallpaperSettings {
 
     public boolean hdrForScene(boolean visualizerActive) {
         return hdrMode == HDR_ALWAYS || (hdrMode == HDR_VISUALIZERS && visualizerActive);
+    }
+
+    static boolean usesSpectrum(int mode) {
+        return mode == MUSIC_CANYON || (mode >= MUSIC_FILAMENTS && mode <= MUSIC_ODYSSEY);
     }
 
     private static int number(Map<String, ?> values, String key, int fallback) {

@@ -5,6 +5,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Preset order from the 3.01 music player's live selector table. */
 final class CanyonPresets {
+    static final int VOYAGE = 3;
     static final String[] GROUP_NAMES = {"Bir A", "Bir B", "Bir C", "Voyage", "Volcano", "Volvic", "Blue"};
     private static final int[] OFFSETS = {0, 4, 8, 12, 22, 26, 31, 35};
 

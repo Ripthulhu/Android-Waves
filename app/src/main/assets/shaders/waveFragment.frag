@@ -16,16 +16,18 @@ void main() {
   vec2 lut=texture(uWaveMaterial,vLightParams.zw).rg;
   // The original vertex program passes attribute 8.y through TEX1.w;
   // its fragment program multiplies light by that taper before encoding it.
-  highp float light=dot(lut,vLightParams.xy)*vEdge;
-  // User-selected Wave Lab ceiling; port tuning, not a recovered Sony constant.
-  // Keep the existing ceiling on each sheet before additive accumulation.
-  // At a faint edge exp() is close enough to 1 that mediump loses the difference.
-  highp float coverage=min(1.0-exp(-light*5.0),0.30);
-  vec3 tint=uWave;
+  highp float light=clamp(dot(lut,vLightParams.xy)*vEdge,0.0,0.5);
+  // Match the linear range of the ribbon lighting before the backdrop composite.
+  highp float coverage=3.4*light;
+  highp vec3 radiance=uWave*coverage;
   if (uMusicTint>0.0) {
-    // Reference-screen position follows the wave when the launcher pans.
+    // Keep the light linear up to its measured encoding limit. The gain maps
+    // the ribbon into Android's linear scene, where bright folds feed bloom.
+    highp float musicLight=4.0*light;
     float x=clamp(.5+.5*vSourceClipX*gl_FragCoord.w,0.0,1.0);
-    tint=mix(tint,vec3(1.0,.74-.63*x,.85+.16*x),uMusicTint);
+    vec3 tint=mix(vec3(1.0,5.0/6.0,11.0/12.0),vec3(5.0/12.0,0.0,5.0/12.0),x);
+    radiance=mix(radiance,tint*musicLight,uMusicTint);
+    coverage=mix(coverage,musicLight,uMusicTint);
   }
-  outColor=vec4(tint*coverage*uBrightness,coverage);
+  outColor=vec4(radiance*uBrightness,coverage);
 }

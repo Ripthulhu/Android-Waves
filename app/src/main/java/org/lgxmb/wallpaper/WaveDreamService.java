@@ -39,7 +39,7 @@ public final class WaveDreamService extends DreamService {
                 if (host != null) host.setVisible(dreaming && windowVisible);
             }
         };
-        host = new WaveRenderHost(this, getWindow().getWindowManager().getDefaultDisplay(), true, false);
+        host = new WaveRenderHost(this, getWindow().getWindowManager().getDefaultDisplay(), WaveScene.Host.DREAM);
         surface.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
                 renderSurface = new Surface(texture);

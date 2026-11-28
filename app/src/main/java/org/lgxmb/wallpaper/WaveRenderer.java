@@ -31,8 +31,11 @@ public final class WaveRenderer {
     private final AssetManager assets;
     private final WaveScene scene;
     private boolean hdr;
+    private float uploadedGamut = -1f;
     private CanyonRenderer canyon;
     private GaiaRenderer gaia;
+    private final MusicEffect[] effects = new MusicEffect[WallpaperSettings.MUSIC_MODES.length];
+    private VisualizerGlare visualizerGlare;
     private int canyonGroup, canyonPreset, selectedMusic;
     private boolean canyonSmoothTerrain;
     private int canyonFocusSamples = 4;
@@ -139,11 +142,9 @@ public final class WaveRenderer {
         if (width == newWidth && height == newHeight && waveTarget != null) return;
         width = newWidth;
         height = newHeight;
-        dispose(transitionTarget);
-        transitionTarget = null;
         dispose(displayScene);
         displayScene = new Target(width, height, opaqueFormat());
-        resizeWaveTarget();
+        resizeSceneTargets();
         scaleX = SceneProjection.scaleX(width, height);
         scaleY = SceneProjection.scaleY(width, height);
         waveProgram.use();
@@ -155,6 +156,7 @@ public final class WaveRenderer {
         particleProgram.f("uPortraitSpread", spread);
         glareProgram.use();
         glareProgram.f("uPortraitSpread", spread);
+        prepareGlare(false);
         prepareMusic(selectedMusic);
         clockSecond = Long.MIN_VALUE;
         check("Surface resize");
@@ -176,7 +178,7 @@ public final class WaveRenderer {
         }
         if (resolutionPercent != settings.resolutionPercent) {
             resolutionPercent = settings.resolutionPercent;
-            if (width > 0 && height > 0) resizeWaveTarget();
+            if (width > 0 && height > 0) resizeSceneTargets();
         }
         if (waveTarget != null) prepareMusic(selectedMusic);
         if (colourMonth != settings.colourMonth || timeMode != settings.timeMode) {
@@ -220,11 +222,15 @@ public final class WaveRenderer {
         if (canyon != null) canyon.setHdr(hdr);
     }
 
-    private void resizeWaveTarget() {
+    private void resizeSceneTargets() {
         int[] limit = new int[1];
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
         float scale = Math.min(resolutionPercent / 100f, limit[0] / (float) Math.max(width, height));
-        Target next = new Target(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), sceneFormat());
+        int w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+        if (waveTarget != null && waveTarget.width == w && waveTarget.height == h) return;
+        dispose(transitionTarget);
+        transitionTarget = null;
+        Target next = new Target(w, h, sceneFormat());
         dispose(waveTarget);
         waveTarget = next;
     }
@@ -255,18 +261,19 @@ public final class WaveRenderer {
             float elapsed = Math.min(deltaSeconds, .1f);
             screensaver.advance(elapsed);
         }
-        float waves = scene.waveWeight();
-        float canyonWeight = scene.musicWeights[WallpaperSettings.MUSIC_CANYON];
-        float gaiaWeight = scene.musicWeights[WallpaperSettings.MUSIC_GAIA];
+        if (canyon != null && scene.musicWeights[WallpaperSettings.MUSIC_CANYON] == 0) canyon.discardHistory();
+        float drawnWeight = scene.waveWeight();
         int displayTexture = displayScene.texture;
-        if (waves > 0) drawWaves(displayScene.framebuffer);
-        if (canyonWeight > 0) {
-            displayTexture = drawMusic(WallpaperSettings.MUSIC_CANYON, canyonWeight / (canyonWeight + waves),
-                    gaiaWeight > 0, sceneSeconds, spectrum);
+        if (drawnWeight > 0) drawWaves(displayScene);
+        int lastLayer = scene.musicWeights.length - 1;
+        while (lastLayer >= WallpaperSettings.MUSIC_CANYON && scene.musicWeights[lastLayer] == 0) {
+            lastLayer--;
         }
-        if (gaiaWeight > 0) {
-            displayTexture = drawMusic(WallpaperSettings.MUSIC_GAIA, waves + canyonWeight == 0 ? 1 : gaiaWeight,
-                    false, sceneSeconds, spectrum);
+        for (int mode = WallpaperSettings.MUSIC_CANYON; mode <= lastLayer; mode++) {
+            float weight = scene.musicWeights[mode];
+            if (weight <= 0) continue;
+            drawnWeight += weight;
+            displayTexture = drawMusic(mode, weight / drawnWeight, mode != lastLayer, sceneSeconds, spectrum);
         }
         if (displayTexture == 0) return;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -274,6 +281,15 @@ public final class WaveRenderer {
         glDisable(GL_BLEND);
         glBindVertexArray(fullscreenVao);
         displayOutput.use();
+        if (hdr) {
+            boolean exactPalette = colourMonth == WallpaperSettings.COLOUR_SYSTEM
+                    || colourMonth == WallpaperSettings.COLOUR_CUSTOM;
+            float gamut = exactPalette ? 1f - scene.musicWeights[WallpaperSettings.MUSIC_OFF] : 1f;
+            if (uploadedGamut != gamut) {
+                displayOutput.f("uWideGamut", gamut);
+                uploadedGamut = gamut;
+            }
+        }
         bindTexture(0, GL_TEXTURE_2D, displayTexture);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
@@ -283,14 +299,41 @@ public final class WaveRenderer {
 
     private int opaqueFormat() { return sceneFormat() == GL_RGBA8 ? GL_RGB10_A2 : GL_RGBA16F; }
 
-    // Prepare the selected scene while the surface opens. Playback then needs no asset reads or shader links.
-    private void prepareMusic(int mode) {
-        if (mode == WallpaperSettings.MUSIC_WAVE && musicTarget == null) updateMusicBackground();
-        if (mode != WallpaperSettings.MUSIC_GAIA && mode != WallpaperSettings.MUSIC_CANYON) return;
+    private void prepareGlare(boolean earth) {
         try {
             if (sceneBlend == null) sceneBlend = program(assets, "fullscreenVertex.vert", "sceneBlend.frag");
-            if (transitionTarget == null) transitionTarget = new Target(width, height, opaqueFormat());
+            if (visualizerGlare == null) visualizerGlare = new VisualizerGlare(this, assets, sceneBlend, opaqueFormat());
+            visualizerGlare.prepare(width, height, earth);
+        } catch (Exception error) {
+            throw new IllegalStateException("Could not prepare wave glare", error);
+        }
+    }
+
+    // Prepare the selected scene while the surface opens. Playback then needs no asset reads or shader links.
+    private void prepareMusic(int mode) {
+        if (mode == WallpaperSettings.MUSIC_OFF) return;
+        try {
+            if (sceneBlend == null) sceneBlend = program(assets, "fullscreenVertex.vert", "sceneBlend.frag");
+            if (mode == WallpaperSettings.MUSIC_WAVE || mode == WallpaperSettings.MUSIC_GAIA)
+                prepareGlare(mode == WallpaperSettings.MUSIC_GAIA);
+            if (mode == WallpaperSettings.MUSIC_WAVE) {
+                visualizerGlare.prepareWave();
+                if (musicTarget == null) updateMusicBackground();
+                return;
+            }
+            if (transitionTarget == null) transitionTarget = new Target(waveTarget.width, waveTarget.height, opaqueFormat());
             if (mode == WallpaperSettings.MUSIC_GAIA && gaia == null) gaia = new GaiaRenderer(this, assets);
+            if (mode >= WallpaperSettings.MUSIC_FILAMENTS && effects[mode] == null) {
+                effects[mode] = switch (mode) {
+                    case WallpaperSettings.MUSIC_FILAMENTS -> new FilamentsRenderer(this, assets);
+                    case WallpaperSettings.MUSIC_ALIEN_CONTACT -> new AlienContactRenderer(this, assets);
+                    case WallpaperSettings.MUSIC_ALLSEEING -> PatternRenderer.allseeing(this, assets);
+                    case WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT -> new ConsciousThoughtRenderer(this, assets);
+                    case WallpaperSettings.MUSIC_MODULAR -> PatternRenderer.modular(this, assets);
+                    case WallpaperSettings.MUSIC_ODYSSEY -> new OdysseyRenderer(this, assets);
+                    default -> throw new IllegalArgumentException("Unknown visualizer " + mode);
+                };
+            }
             if (mode == WallpaperSettings.MUSIC_CANYON && canyon == null) {
                 if (scene.canyonTerrain == null) scene.canyonTerrain = new CanyonTerrain();
                 canyon = new CanyonRenderer(this, assets, scene.canyonTerrain, sceneFormat(), hdr);
@@ -307,11 +350,16 @@ public final class WaveRenderer {
         boolean lastOpaqueLayer = opacity >= 1 && !anotherLayer;
         int source = transitionTarget.texture;
         if (mode == WallpaperSettings.MUSIC_GAIA) {
-            transitionTarget.bind();
-            gaia.draw((float) scene.gaiaTime, width, height, brightness, screensaver.background, screensaver.wave);
+            float gain = brightness * scene.gaiaFlight.visibility();
+            gaia.draw(scene.gaiaFlight, (float) scene.gaiaTime,
+                    gain * screensaver.background, gain * screensaver.wave, transitionTarget);
+            visualizerGlare.add(transitionTarget, true, .23f, gain * screensaver.wave, null);
+        } else if (effects[mode] != null) {
+            effects[mode].draw(scene, brightness * screensaver.background, brightness * screensaver.wave,
+                    Math.min(width, height), transitionTarget);
         } else {
             canyon.setPreset(canyonGroup, canyonPreset);
-            source = canyon.draw(seconds, width, height, brightness * screensaver.background,
+            source = canyon.draw(scene.frameStamp(), seconds, width, height, brightness * screensaver.background,
                     brightness * screensaver.wave, spectrum, scene.canyonTiltX, scene.canyonTiltY,
                     lastOpaqueLayer ? null : transitionTarget);
         }
@@ -331,7 +379,7 @@ public final class WaveRenderer {
         return displayScene.texture;
     }
 
-    private void drawWaves(int destination) {
+    private void drawWaves(Target destination) {
         updatePan();
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
@@ -371,10 +419,16 @@ public final class WaveRenderer {
         glDrawElements(GL_TRIANGLE_STRIP, indexCount, GL_UNSIGNED_SHORT, 0);
 
         glDisable(GL_BLEND);
-        glBindFramebuffer(GL_FRAMEBUFFER, destination);
-        glViewport(0, 0, width, height);
+        int homeGlow = 0;
+        SceneProjection.waveBand(wave.controls, scaleY, lift, height, waveBand);
+        if (uploadedMusic < 1 && screensaver.wave > 0) {
+            glBindVertexArray(fullscreenVao);
+            homeGlow = visualizerGlare.homeTexture(waveTarget, .07f * (1 - uploadedMusic), waveBand);
+        }
+        destination.bind();
         glBindVertexArray(fullscreenVao);
         compositeProgram.use();
+        compositeProgram.i("uHomeGlowEnabled", homeGlow == 0 ? 0 : 1);
         if (uploadedDimBackground != screensaver.background || uploadedDimWave != screensaver.wave) {
             compositeProgram.f2("uIdleBrightness", screensaver.background, screensaver.wave);
             uploadedDimBackground = screensaver.background;
@@ -384,13 +438,18 @@ public final class WaveRenderer {
         bindTexture(1, GL_TEXTURE_2D, backdropTarget.texture);
         bindTexture(2, GL_TEXTURE_2D, waveMaterialTexture); // Valid sampler for the disabled ambient pass.
         bindTexture(3, GL_TEXTURE_2D, musicTarget != null ? musicTarget.texture : backdropTarget.texture);
+        bindTexture(4, GL_TEXTURE_2D, homeGlow == 0 ? waveMaterialTexture : homeGlow);
         compositeProgram.f2("uTexel", 1f / waveTarget.width, 1f / waveTarget.height);
-        SceneProjection.waveBand(wave.controls, scaleY, lift, height, waveBand);
         compositeProgram.f2("uBand", waveBand[0], waveBand[1]);
         glDrawArrays(GL_TRIANGLES, 0, 3);
 
+        if (uploadedMusic > 0 && screensaver.wave > 0) {
+            visualizerGlare.add(destination, false, .18f * uploadedMusic,
+                    brightness * Math.max(screensaver.background, screensaver.wave), waveBand);
+        }
+
         int count = Math.min(particleLimit, particles.instanceCount);
-        if (count > 0) {
+        if (count > 0 && screensaver.sparkles > 0) {
             if (particles.revision != uploadedParticleRevision || count != uploadedParticleCount) {
                 particleData.clear();
                 particleData.put(particles.instances, 0, count * 8).flip();
@@ -492,6 +551,7 @@ public final class WaveRenderer {
         compositeProgram.use();
         compositeProgram.i("uScene", 0);
         compositeProgram.i("uMusicBackdrop", 3);
+        compositeProgram.i("uHomeGlow", 4);
         compositeProgram.i("uBackdrop", 1);
         compositeProgram.i("uAmbient", 2);
         compositeProgram.i("uAmbientEnabled", 0);
@@ -720,6 +780,8 @@ public final class WaveRenderer {
         released = true;
         if (canyon != null) canyon.release();
         if (gaia != null) gaia.release();
+        for (MusicEffect effect : effects) if (effect != null) effect.release();
+        if (visualizerGlare != null) visualizerGlare.release();
         dispose(displayScene);
         dispose(transitionTarget);
         dispose(musicTarget);

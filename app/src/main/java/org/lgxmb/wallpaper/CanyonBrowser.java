@@ -46,7 +46,7 @@ final class CanyonBrowser extends LinearLayout {
         toolbar.setNavigationOnClickListener(v -> back.run());
         addView(toolbar);
 
-        host = new WaveRenderHost(activity, activity.getWindowManager().getDefaultDisplay(), false, true);
+        host = new WaveRenderHost(activity, activity.getWindowManager().getDefaultDisplay(), WaveScene.Host.PREVIEW);
         host.previewCanyon(true);
         surface = new SurfaceView(activity);
         surface.getHolder().setFormat(PixelFormat.OPAQUE);
