@@ -60,9 +60,17 @@ jobs:
           sdkmanager emulator "$image"
           sudo chmod a+rw /dev/kvm
           echo no | avdmanager create avd --name waves-ci --package "$image"
-          emulator -avd waves-ci -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader > "$RUNNER_TEMP/waves-emulator.log" 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          timeout 240 adb wait-for-device
+          emulator="$ANDROID_HOME/emulator/emulator"
+          "$emulator" -version
+          "$emulator" -avd waves-ci -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/waves-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 100 "$RUNNER_TEMP/waves-emulator.log"; fi; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..120}; do
+            if adb get-state 2>/dev/null | grep -qx device; then break; fi
+            kill -0 "$emulator_pid" || exit 1
+            sleep 2
+          done
+          adb get-state | grep -qx device
           timeout 120 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           adb install -g app/build/outputs/apk/debug/app-debug.apk
           adb install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
