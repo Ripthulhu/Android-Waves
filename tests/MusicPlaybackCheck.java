@@ -13,6 +13,11 @@ public final class MusicPlaybackCheck {
         for (int usage : new int[]{USAGE_ALARM, USAGE_NOTIFICATION, USAGE_NOTIFICATION_RINGTONE,
                 USAGE_VOICE_COMMUNICATION, USAGE_ASSISTANCE_SONIFICATION, USAGE_GAME})
             assert !MusicPlayback.isMusic(usage, CONTENT_TYPE_MUSIC);
+        assert MusicPlayback.isPlaybackMedia(USAGE_MEDIA, CONTENT_TYPE_MOVIE);
+        assert MusicPlayback.isPlaybackMedia(USAGE_MEDIA, CONTENT_TYPE_SPEECH);
+        assert MusicPlayback.isPlaybackMedia(USAGE_GAME, CONTENT_TYPE_UNKNOWN);
+        assert !MusicPlayback.isPlaybackMedia(USAGE_NOTIFICATION, CONTENT_TYPE_MUSIC);
+        assert !MusicPlayback.isPlaybackMedia(USAGE_VOICE_COMMUNICATION, CONTENT_TYPE_SPEECH);
         int off = WallpaperSettings.MUSIC_OFF, canyon = WallpaperSettings.MUSIC_CANYON;
         for (int mode : WallpaperSettings.MUSIC_MODES) {
             assert MusicPlayback.needsPlayback(mode, false) == (mode != off);

@@ -57,6 +57,8 @@ jobs:
         timeout-minutes: 12
         run: |
           image='system-images;android-35;google_apis;x86_64'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0
           sdkmanager emulator "$image"
           sudo chmod a+rw /dev/kvm
           echo no | avdmanager create avd --name waves-ci --package "$image"

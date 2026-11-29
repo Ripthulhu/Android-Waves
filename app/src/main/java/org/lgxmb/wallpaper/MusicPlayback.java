@@ -17,8 +17,8 @@ final class MusicPlayback {
     private final Handler handler;
     private final Runnable retry = this::register;
     private AudioManager.AudioPlaybackCallback callback;
-    private boolean listening, playing;
-    private long quietSince;
+    private boolean listening, playing, mediaPlaying;
+    private long quietSince, mediaQuietSince;
 
     MusicPlayback(Context context, Handler handler) {
         audio = context.getSystemService(AudioManager.class);
@@ -34,10 +34,10 @@ final class MusicPlayback {
             AudioManager.AudioPlaybackCallback previous = callback;
             callback = null;
             if (previous != null) unregister(previous);
-            playing = false;
+            playing = mediaPlaying = false;
             return;
         }
-        quietSince = SystemClock.elapsedRealtime();
+        quietSince = mediaQuietSince = SystemClock.elapsedRealtime();
         register();
     }
 
@@ -77,17 +77,18 @@ final class MusicPlayback {
         } catch (RuntimeException unavailable) {
             Log.w(TAG, "Could not query active audio players", unavailable);
         }
-        if (reported != null) for (AudioPlaybackConfiguration player : reported) {
+        if (reported == null) return;
+        boolean music = false, media = false;
+        for (AudioPlaybackConfiguration player : reported) {
             AudioAttributes attributes = player.getAudioAttributes();
-            if (isMusic(attributes.getUsage(), attributes.getContentType())) {
-                playing = true;
-                return;
-            }
+            int usage = attributes.getUsage(), content = attributes.getContentType();
+            music |= isMusic(usage, content);
+            media |= isPlaybackMedia(usage, content);
         }
-        if (reported != null) {
-            if (playing) quietSince = SystemClock.elapsedRealtime();
-            playing = false;
-        }
+        if (playing && !music) quietSince = SystemClock.elapsedRealtime();
+        if (mediaPlaying && !media) mediaQuietSince = SystemClock.elapsedRealtime();
+        playing = music;
+        mediaPlaying = media;
     }
 
     static boolean isMusic(int usage, int content) {
@@ -98,8 +99,15 @@ final class MusicPlayback {
         return usage == AudioAttributes.USAGE_UNKNOWN && content == AudioAttributes.CONTENT_TYPE_MUSIC;
     }
 
-    int mode(int selected, int previous) {
+    static boolean isPlaybackMedia(int usage, int content) {
+        return usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME
+                || isMusic(usage, content);
+    }
+
+    int mode(int selected, int previous, boolean playbackCapture) {
         if (!listening) return WallpaperSettings.MUSIC_OFF;
+        if (playbackCapture)
+            return playbackMode(selected, previous, mediaPlaying, SystemClock.elapsedRealtime() - mediaQuietSince);
         return playbackMode(selected, previous, playing, SystemClock.elapsedRealtime() - quietSince);
     }
 

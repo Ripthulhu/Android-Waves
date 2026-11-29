@@ -4,13 +4,20 @@ package org.lgxmb.wallpaper;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.AudioRecord;
 import android.media.audiofx.Visualizer;
+import android.media.projection.MediaProjection;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
+import androidx.annotation.RequiresApi;
 import java.util.Arrays;
 
-/** Wallpaper, preview and dream share one reader for the Android output mix. */
+/** Wallpaper, preview and dream share one playback reader. */
 final class CanyonAudio {
     private static Capture shared;
     private final Context context;
@@ -19,6 +26,10 @@ final class CanyonAudio {
 
     CanyonAudio(Context context) {
         this.context = context.getApplicationContext();
+    }
+
+    static synchronized void refreshSource() {
+        if (shared != null) shared.schedule(0);
     }
 
     void listenFor(int mode) {
@@ -57,6 +68,8 @@ final class CanyonAudio {
     MusicSnapshots history() { return frameRateAudio ? capture.history : null; }
 
     private static final class Capture implements Runnable {
+        private static final int PLAYBACK_RATE = 48_000;
+        private static final int RECORD_BUFFER_BYTES = 16_384;
         private final Context context;
         private final HandlerThread thread = new HandlerThread("Canyon audio");
         private final Handler handler;
@@ -65,6 +78,9 @@ final class CanyonAudio {
         private final float[] next = new float[MusicBands.SNAPSHOT_SIZE];
         private int users, fastUsers;
         private Visualizer effect;
+        private MediaProjection projection;
+        private AudioRecord recorder;
+        private short[] stereo, mono;
         private byte[] samples;
         private int sampleRate;
         private boolean reportedFailure, reportedSignal;
@@ -82,31 +98,43 @@ final class CanyonAudio {
         }
 
         @Override public void run() {
+            boolean idle;
             synchronized (CanyonAudio.class) {
-                if (users == 0) {
-                    closeEffect();
-                    shared = null;
-                    thread.quitSafely();
-                    return;
-                }
+                idle = users == 0;
+                if (idle) shared = null;
+            }
+            if (idle) {
+                closeInput();
+                thread.quitSafely();
+                return;
             }
             int delay = 5000;
+            MediaProjection source = PlaybackCaptureService.projection();
             try {
-                if (effect == null && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED) openEffect();
-                if (effect != null) {
-                    // Another client can disable the shared effect. Android then returns successful, silent reads.
-                    if (!effect.getEnabled()) throw new IllegalStateException("Playback visualizer was disabled");
-                    int status = effect.getWaveForm(samples);
-                    if (status != Visualizer.SUCCESS) throw new IllegalStateException("Waveform read returned " + status);
-                    spectrum.analyze(samples, sampleRate, next);
-                    history.record(System.nanoTime(), next);
-                    if (!reportedSignal) for (float band : next) {
-                        if (band > .01f) {
-                            Log.d("CanyonAudio", "Receiving music levels");
-                            reportedSignal = true;
-                            break;
+                if (projection != source) {
+                    closeInput();
+                    projection = source;
+                    reportedFailure = false;
+                    retryDelay = 250;
+                }
+                if (effect != null || recorder != null
+                        || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    if (source != null && Build.VERSION.SDK_INT >= 29) {
+                        if (recorder == null) openRecorder(source);
+                        int count = recorder.read(stereo, 0, stereo.length, AudioRecord.READ_NON_BLOCKING);
+                        if (count < 0) throw new IllegalStateException("Playback capture read returned " + count);
+                        if (count > 0) {
+                            CanyonSpectrum.playbackWaveform(stereo, count, mono, samples);
+                            submitLevels();
                         }
+                    } else {
+                        if (effect == null) openEffect();
+                        // Android can report a successful, silent read after another client disables the effect.
+                        if (!effect.getEnabled()) throw new IllegalStateException("Playback visualizer was disabled");
+                        int status = effect.getWaveForm(samples);
+                        if (status != Visualizer.SUCCESS)
+                            throw new IllegalStateException("Waveform read returned " + status);
+                        submitLevels();
                     }
                     reportedFailure = false;
                     retryDelay = 250;
@@ -115,14 +143,54 @@ final class CanyonAudio {
             } catch (RuntimeException | LinkageError unavailable) {
                 if (!reportedFailure) Log.i("CanyonAudio", "Playback levels unavailable", unavailable);
                 reportedFailure = true;
-                closeEffect();
+                closeInput();
                 delay = retryDelay;
                 retryDelay = Math.min(5000, retryDelay * 2);
             }
             synchronized (CanyonAudio.class) {
                 // The add-on samples its layer inputs on a 60 Hz clock.
-                schedule(users == 0 ? 0 : effect != null && fastUsers > 0 ? 16 : delay);
+                if (users == 0 || PlaybackCaptureService.projection() != source) schedule(0);
+                else schedule(delay == 33 && fastUsers > 0 ? 16 : delay);
             }
+        }
+
+        private void submitLevels() {
+            spectrum.analyze(samples, sampleRate, next);
+            history.record(System.nanoTime(), next);
+            if (!reportedSignal) for (float band : next) {
+                if (band > .01f) {
+                    Log.d("CanyonAudio", recorder != null
+                            ? "Receiving music levels from playback capture" : "Receiving music levels");
+                    reportedSignal = true;
+                    break;
+                }
+            }
+        }
+
+        @RequiresApi(29)
+        private void openRecorder(MediaProjection source) {
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+                throw new SecurityException("Playback audio permission was revoked");
+            AudioPlaybackCaptureConfiguration capture = new AudioPlaybackCaptureConfiguration.Builder(source)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build();
+            AudioFormat format = new AudioFormat.Builder().setSampleRate(PLAYBACK_RATE)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build();
+            int minimum = AudioRecord.getMinBufferSize(PLAYBACK_RATE, AudioFormat.CHANNEL_IN_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            recorder = new AudioRecord.Builder().setAudioFormat(format)
+                    .setBufferSizeInBytes(Math.max(minimum, RECORD_BUFFER_BYTES))
+                    .setAudioPlaybackCaptureConfig(capture).build();
+            stereo = new short[recorder.getBufferSizeInFrames() * 2];
+            mono = new short[CanyonSpectrum.WINDOW_SIZE];
+            samples = new byte[mono.length];
+            sampleRate = recorder.getSampleRate();
+            recorder.startRecording();
+            if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
+                throw new IllegalStateException("Playback capture did not start");
         }
 
         private void openEffect() {
@@ -147,7 +215,16 @@ final class CanyonAudio {
                     + (alreadyEnabled ? " from an active visualizer" : ""));
         }
 
-        private void closeEffect() {
+        private void closeInput() {
+            if (recorder != null) {
+                try {
+                    recorder.release();
+                } catch (RuntimeException unavailable) {
+                    Log.i("CanyonAudio", "Could not release playback capture", unavailable);
+                }
+                recorder = null;
+                stereo = mono = null;
+            }
             if (effect != null) {
                 try {
                     effect.release();

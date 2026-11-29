@@ -235,7 +235,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 if (fingers == 3) {
                     int current = WallpaperSettings.read(preferences).musicVisualizer;
                     // A failed renderer falls back to Waves while its music can still be playing.
-                    if (!scene.canCycleVisualizer(this, role, playback.mode(current, scene.visualizer))) return;
+                    int playing = playback.mode(current, scene.visualizer, PlaybackCaptureService.isActive());
+                    if (!scene.canCycleVisualizer(this, role, playing)) return;
                     int next = WallpaperSettings.nextVisualizer(current, disabledVisualizers);
                     if (next != current) preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, next).apply();
                 } else if (scene.tapVisualizer(this, fingers)) {
@@ -570,7 +571,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                         int selected = canyonPreview ? WallpaperSettings.MUSIC_CANYON : settings.musicVisualizer;
                         if (disabledVisualizers[selected]) selected = WallpaperSettings.MUSIC_OFF;
                         boolean explicit = canyonPreview || role == WaveScene.Host.FULLSCREEN;
-                        int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer);
+                        int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer,
+                                PlaybackCaptureService.isActive());
                         canyonAudio.listenFor(playing);
                         int mode = explicit ? selected : playing;
                         if (WallpaperSettings.usesSpectrum(mode)

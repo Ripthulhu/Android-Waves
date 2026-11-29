@@ -6,8 +6,11 @@ import android.app.WallpaperManager;
 import android.app.StatusBarManager;
 import android.Manifest;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -16,6 +19,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
@@ -38,6 +42,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -83,7 +88,16 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout musicOptions;
     private TextView visualizerDescription;
     private CanyonBrowser canyonBrowser;
-    private boolean audioGrantedWhenBuilt;
+    private boolean audioGrantedWhenBuilt, playbackCaptureActiveWhenBuilt;
+    private final BroadcastReceiver playbackCaptureChanged = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (page != Page.MUSIC || canyonBrowser != null) return;
+            updateMusicOptions();
+            if (intent.getBooleanExtra(PlaybackCaptureService.EXTRA_ERROR, false)) {
+                showPlaybackCaptureError();
+            }
+        }
+    };
     private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() { goBack(); }
     };
@@ -97,6 +111,15 @@ public class MainActivity extends AppCompatActivity {
             });
     private final ActivityResultLauncher<String> audioPermission = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> updateMusicOptions());
+    private final ActivityResultLauncher<Intent> playbackCaptureConsent = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != RESULT_OK || result.getData() == null) return;
+                try {
+                    PlaybackCaptureService.start(this, result.getResultCode(), result.getData());
+                } catch (RuntimeException unavailable) {
+                    showPlaybackCaptureError();
+                }
+            });
 
     @Override public void onCreate(Bundle state) {
         DynamicColors.applyToActivityIfAvailable(this);
@@ -157,6 +180,14 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContextCompat.registerReceiver(this, playbackCaptureChanged,
+                    new IntentFilter(PlaybackCaptureService.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
@@ -167,7 +198,8 @@ public class MainActivity extends AppCompatActivity {
         // The system preview can open another settings screen above this one.
         if (!preferences.getAll().equals(displayedPreferences)) {
             showPage(page, scroll.getScrollY());
-        } else if (page == Page.MUSIC && audioGrantedWhenBuilt != hasAudioPermission()) {
+        } else if (page == Page.MUSIC && (audioGrantedWhenBuilt != hasAudioPermission()
+                || playbackCaptureActiveWhenBuilt != PlaybackCaptureService.isActive())) {
             updateMusicOptions();
         }
     }
@@ -176,6 +208,11 @@ public class MainActivity extends AppCompatActivity {
         resumed = false;
         if (canyonBrowser != null) canyonBrowser.setVisible(false);
         super.onPause();
+    }
+
+    @Override protected void onStop() {
+        if (Build.VERSION.SDK_INT >= 29) unregisterReceiver(playbackCaptureChanged);
+        super.onStop();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -565,6 +602,7 @@ public class MainActivity extends AppCompatActivity {
         musicOptions.removeAllViews();
         WallpaperSettings settings = WallpaperSettings.read(preferences);
         audioGrantedWhenBuilt = hasAudioPermission();
+        playbackCaptureActiveWhenBuilt = PlaybackCaptureService.isActive();
         visualizerDescription.setText(switch (settings.musicVisualizer) {
             case WallpaperSettings.MUSIC_WAVE -> R.string.music_wave_help;
             case WallpaperSettings.MUSIC_CANYON -> R.string.music_canyon_help;
@@ -578,7 +616,10 @@ public class MainActivity extends AppCompatActivity {
             case WallpaperSettings.MUSIC_ODYSSEY -> R.string.music_odyssey_help;
             default -> R.string.music_off_help;
         });
-        if (!WallpaperSettings.usesSpectrum(settings.musicVisualizer)) return;
+        if (!WallpaperSettings.usesSpectrum(settings.musicVisualizer)) {
+            if (playbackCaptureActiveWhenBuilt) addPlaybackCaptureControls();
+            return;
+        }
         int mode = settings.musicVisualizer;
         int variants = WallpaperSettings.variantCount(mode);
         if (variants > 0) {
@@ -608,12 +649,38 @@ public class MainActivity extends AppCompatActivity {
                         audioPermission.launch(Manifest.permission.RECORD_AUDIO);
                     }
                 });
+        if (Build.VERSION.SDK_INT >= 29 && (audioGrantedWhenBuilt || playbackCaptureActiveWhenBuilt)) {
+            addPlaybackCaptureControls();
+        }
         if (!canyon) return;
         toggle(musicOptions, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
                 WallpaperSettings.CANYON_SMOOTH_TERRAIN, settings.canyonSmoothTerrain);
         selector(musicOptions, R.string.canyon_focus, R.string.canyon_focus_help,
                 WallpaperSettings.CANYON_FOCUS_SAMPLES, settings.canyonFocusSamples,
                 R.array.canyon_focus_samples, new int[]{1, 4, 12});
+    }
+
+    private void addPlaybackCaptureControls() {
+        LinearLayout controls = setting(musicOptions);
+        boolean active = playbackCaptureActiveWhenBuilt;
+        helper(controls, active ? R.string.music_playback_capture_active : R.string.music_playback_capture_help);
+        action(controls, active ? R.string.music_playback_capture_stop : R.string.music_playback_capture_start,
+                androidx.appcompat.R.attr.borderlessButtonStyle, () -> {
+                    if (active) {
+                        PlaybackCaptureService.stop(this);
+                    } else if (!PlaybackCaptureService.isActive()) {
+                        try {
+                            MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+                            playbackCaptureConsent.launch(manager.createScreenCaptureIntent());
+                        } catch (RuntimeException unavailable) {
+                            showPlaybackCaptureError();
+                        }
+                    }
+                });
+    }
+
+    private void showPlaybackCaptureError() {
+        Snackbar.make(pageHost, R.string.music_playback_capture_error, Snackbar.LENGTH_LONG).show();
     }
 
     private void openCanyon(boolean animate) {
