@@ -12,8 +12,8 @@
     <string name="setup_canyon">Recommended for music</string>
     <string name="setup_canyon_help">Start with Canyon’s Voyage 01 preset. Allow audio access in Music settings so the terrain can respond.</string>
     <string name="visualizer_gestures">Visualizer gestures</string>
-    <string name="visualizer_gestures_where">Tap in full screen or on an empty spot on your Home screen while a visualizer is playing. For a multi-finger tap, touch with your fingers together.</string>
-    <string name="visualizer_gesture_one"><b>1 finger</b> · Next Canyon preset or Gaia camera angle</string>
+    <string name="visualizer_gestures_where">Tap in full screen, or tap an empty spot on your home screen while a visualizer is playing. For a multi-finger tap, touch with your fingers together.</string>
+    <string name="visualizer_gesture_one"><b>1 finger</b> · Next Canyon preset, Gaia camera angle, or visualizer variation</string>
     <string name="visualizer_gesture_two"><b>2 fingers</b> · Next Canyon group</string>
     <string name="visualizer_gesture_three"><b>3 fingers</b> · Switch visualizers</string>
     <string name="setup_screen_saver">Add a screen saver (optional)</string>
@@ -46,6 +46,7 @@
     <string name="next_canyon_preset">Next Canyon preset</string>
     <string name="next_canyon_group">Next Canyon group</string>
     <string name="next_gaia_angle">Next camera angle</string>
+    <string name="next_visualizer_variation">Next variation</string>
     <string name="next_visualizer">Next visualizer</string>
     <string name="music_visualizer_help">Choose what to show while music plays on this device.</string>
     <string name="music_off_help">Keep your usual waves and colours.</string>

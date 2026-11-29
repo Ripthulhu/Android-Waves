@@ -92,11 +92,14 @@ public final class VisualizerActivity extends Activity implements SharedPreferen
         surface.setContentDescription(mode == WallpaperSettings.MUSIC_OFF ? getText(R.string.fullscreen_visualizer)
                 : getResources().getStringArray(R.array.music_visualizers)[mode]);
         boolean canyon = mode == WallpaperSettings.MUSIC_CANYON;
-        boolean canAdvance = canyon || mode == WallpaperSettings.MUSIC_GAIA;
-        surface.setClickable(canAdvance);
-        if (canAdvance) {
+        int advanceLabel = 0;
+        if (canyon) advanceLabel = R.string.next_canyon_preset;
+        else if (mode == WallpaperSettings.MUSIC_GAIA) advanceLabel = R.string.next_gaia_angle;
+        else if (WallpaperSettings.variantCount(mode) > 0) advanceLabel = R.string.next_visualizer_variation;
+        surface.setClickable(advanceLabel != 0);
+        if (advanceLabel != 0) {
             ViewCompat.replaceAccessibilityAction(surface, AccessibilityActionCompat.ACTION_CLICK,
-                    getText(canyon ? R.string.next_canyon_preset : R.string.next_gaia_angle), null);
+                    getText(advanceLabel), null);
         } else {
             ViewCompat.removeAccessibilityAction(surface, AccessibilityActionCompat.ACTION_CLICK.getId());
         }

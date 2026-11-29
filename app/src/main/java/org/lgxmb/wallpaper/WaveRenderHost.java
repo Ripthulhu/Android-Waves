@@ -232,15 +232,21 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         handler.post(() -> {
             synchronized (scene) {
                 if (powerSaving || !canRender()) return;
+                int mode = scene.visualizer;
+                int variants = fingers == 1 ? WallpaperSettings.variantCount(mode) : 0;
                 if (fingers == 3) {
                     int current = WallpaperSettings.read(preferences).musicVisualizer;
                     // A failed renderer falls back to Waves while its music can still be playing.
-                    int playing = playback.mode(current, scene.visualizer, PlaybackCaptureService.isActive());
+                    int playing = playback.mode(current, mode, PlaybackCaptureService.isActive());
                     if (!scene.canCycleVisualizer(this, role, playing)) return;
                     int next = WallpaperSettings.nextVisualizer(current, disabledVisualizers);
                     if (next != current) preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, next).apply();
+                } else if (variants > 0) {
+                    if (!scene.canCycleVisualizer(this, role, mode)) return;
+                    int current = WallpaperSettings.read(preferences).musicVariant(mode);
+                    preferences.edit().putInt(WallpaperSettings.variantKey(mode), (current + 1) % variants).apply();
                 } else if (scene.tapVisualizer(this, fingers)) {
-                    Log.d(TAG, scene.visualizer == WallpaperSettings.MUSIC_GAIA ? "Gaia camera advanced by tap"
+                    Log.d(TAG, mode == WallpaperSettings.MUSIC_GAIA ? "Gaia camera advanced by tap"
                             : fingers == 2 ? "Canyon group changed by tap" : "Canyon preset advanced by tap");
                 }
             }

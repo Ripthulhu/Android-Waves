@@ -18,11 +18,11 @@ Choose a scene in **Music**. Add the **Visualizer** tile from the setup guide or
 
 ### Tap controls
 
-Tap in full screen or on an empty spot on your Home screen while a visualizer is playing. For a multi-finger tap, touch with your fingers together.
+Tap in full screen, or tap an empty spot on your home screen while a visualizer is playing. For a multi-finger tap, touch with your fingers together.
 
 | Tap with | What happens |
 | --- | --- |
-| **1 finger** | Next Canyon preset or Gaia camera angle |
+| **1 finger** | Next Canyon preset, Gaia camera angle, or visualizer variation |
 | **2 fingers** | Next Canyon group |
 | **3 fingers** | Switch visualizers |
 

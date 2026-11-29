@@ -15,31 +15,43 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewGroup;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.lang.reflect.Field;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public final class VisualizerGestureTest {
-    @Test public void threeFingerTapsAdvanceFromGaiaAndSaveEachSelection() throws Exception {
+    @Test public void threeFingersSwitchFamiliesAndOneFingerCyclesVariations() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
         SharedPreferences prefs = WallpaperSettings.preferences(context);
         String key = WallpaperSettings.MUSIC_VISUALIZER;
+        int alien = WallpaperSettings.MUSIC_ALIEN_CONTACT;
+        String variationKey = WallpaperSettings.variantKey(alien);
         boolean hadSelection = prefs.contains(key);
         int original = prefs.getInt(key, WallpaperSettings.MUSIC_CANYON);
+        boolean hadVariation = prefs.contains(variationKey);
+        int originalVariation = prefs.getInt(variationKey, 0);
         VisualizerActivity activity = null;
         try {
-            assertTrue(prefs.edit().putInt(key, WallpaperSettings.MUSIC_GAIA).commit());
+            assertTrue(prefs.edit().putInt(key, WallpaperSettings.MUSIC_GAIA)
+                    .putInt(variationKey, WallpaperSettings.variantCount(alien) - 1).commit());
             Intent intent = new Intent(context, VisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = (VisualizerActivity) instrumentation.startActivitySync(intent);
             awaitSurface(instrumentation, activity);
-            tapAndExpect(instrumentation, activity, prefs, WallpaperSettings.MUSIC_FILAMENTS);
-            tapAndExpect(instrumentation, activity, prefs, WallpaperSettings.MUSIC_ALIEN_CONTACT);
+            tapAndExpect(instrumentation, activity, prefs, 3, key, WallpaperSettings.MUSIC_FILAMENTS);
+            tapAndExpect(instrumentation, activity, prefs, 3, key, alien);
+            awaitVisualizer(activity, alien);
+            tapAndExpect(instrumentation, activity, prefs, 1, variationKey, 0);
+            tapAndExpect(instrumentation, activity, prefs, 1, variationKey, 1);
+            assertEquals(alien, prefs.getInt(key, -1));
         } finally {
             if (activity != null) instrumentation.runOnMainSync(activity::finish);
             SharedPreferences.Editor restore = prefs.edit();
             if (hadSelection) restore.putInt(key, original);
             else restore.remove(key);
+            if (hadVariation) restore.putInt(variationKey, originalVariation);
+            else restore.remove(variationKey);
             assertTrue(restore.commit());
         }
     }
@@ -65,29 +77,44 @@ public final class VisualizerGestureTest {
         assertTrue("Visualizer surface was never ready", ready.await(10, TimeUnit.SECONDS));
     }
 
+    private static void awaitVisualizer(VisualizerActivity activity, int mode) throws Exception {
+        Field hostField = VisualizerActivity.class.getDeclaredField("host");
+        hostField.setAccessible(true);
+        Field sceneField = WaveRenderHost.class.getDeclaredField("scene");
+        sceneField.setAccessible(true);
+        WaveScene scene = (WaveScene) sceneField.get(hostField.get(activity));
+        long deadline = SystemClock.uptimeMillis() + 60_000;
+        do {
+            synchronized (scene) {
+                if (scene.visualizer == mode) return;
+            }
+            SystemClock.sleep(16);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Visualizer did not reach mode " + mode);
+    }
+
     private static void tapAndExpect(Instrumentation instrumentation, VisualizerActivity activity,
-                                     SharedPreferences prefs, int expected) throws Exception {
+                                     SharedPreferences prefs, int fingers, String key, int expected) throws Exception {
         CountDownLatch changed = new CountDownLatch(1);
-        String key = WallpaperSettings.MUSIC_VISUALIZER;
         SharedPreferences.OnSharedPreferenceChangeListener listener = (p, k) -> {
             if (key.equals(k)) changed.countDown();
         };
         prefs.registerOnSharedPreferenceChangeListener(listener);
         try {
-            instrumentation.runOnMainSync(() -> threeFingerTap(activity));
+            instrumentation.runOnMainSync(() -> tap(activity, fingers));
             // A cold software GPU compiles the first scene before the render thread handles input.
-            assertTrue("Three-finger tap did not change visualizer", changed.await(60, TimeUnit.SECONDS));
+            assertTrue("Tap did not update " + key, changed.await(60, TimeUnit.SECONDS));
             assertEquals(expected, prefs.getInt(key, -1));
         } finally {
             prefs.unregisterOnSharedPreferenceChangeListener(listener);
         }
     }
 
-    private static void threeFingerTap(VisualizerActivity activity) {
+    private static void tap(VisualizerActivity activity, int fingerCount) {
         ViewGroup content = activity.findViewById(android.R.id.content);
-        MotionEvent.PointerProperties[] fingers = new MotionEvent.PointerProperties[3];
-        MotionEvent.PointerCoords[] points = new MotionEvent.PointerCoords[3];
-        for (int i = 0; i < 3; i++) {
+        MotionEvent.PointerProperties[] fingers = new MotionEvent.PointerProperties[fingerCount];
+        MotionEvent.PointerCoords[] points = new MotionEvent.PointerCoords[fingerCount];
+        for (int i = 0; i < fingerCount; i++) {
             fingers[i] = new MotionEvent.PointerProperties();
             fingers[i].id = 10 + i;
             fingers[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
@@ -97,9 +124,11 @@ public final class VisualizerGestureTest {
             points[i].pressure = 1;
         }
         long downTime = SystemClock.uptimeMillis();
-        int[] actions = {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_DOWN,
-                MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP};
-        int[] counts = {1, 2, 3, 3, 2, 1};
+        int[] actions = fingerCount == 1
+                ? new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}
+                : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_DOWN,
+                        MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP};
+        int[] counts = fingerCount == 1 ? new int[]{1, 1} : new int[]{1, 2, 3, 3, 2, 1};
         for (int i = 0; i < actions.length; i++) {
             int action = actions[i] | ((counts[i] - 1) << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
             MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, counts[i],

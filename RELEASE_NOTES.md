@@ -1,3 +1,3 @@
-# 0.5.25
+# 0.5.26
 
-Maintenance release with updated Android build checks.
+Tap with one finger to cycle variations in all six add-on visualizers, on the home screen or in full screen.
