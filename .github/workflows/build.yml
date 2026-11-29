@@ -61,9 +61,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends libpulse0
           sdkmanager emulator "$image"
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd --name waves-ci --package "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/waves-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name waves-ci --package "$image" --path "$ANDROID_AVD_HOME/waves-ci.avd"
           emulator="$ANDROID_HOME/emulator/emulator"
           "$emulator" -version
+          "$emulator" -list-avds | grep -Fxq waves-ci
           "$emulator" -avd waves-ci -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/waves-emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'status=$?; if [ "$status" -ne 0 ]; then tail -n 100 "$RUNNER_TEMP/waves-emulator.log"; fi; kill "$emulator_pid" 2>/dev/null || true' EXIT
