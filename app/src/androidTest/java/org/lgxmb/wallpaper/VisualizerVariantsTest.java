@@ -1,0 +1,544 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.lgxmb.wallpaper;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.util.Log;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.io.File;
+import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import static android.opengl.EGL14.*;
+import static android.opengl.GLES30.*;
+import static org.junit.Assert.*;
+
+/** Exercise the packaged shader, assets, scene dispatch and output stage for each numbered visualizer. */
+public final class VisualizerVariantsTest {
+    private static final int SHORT = 144, LONG = 256;
+    private static final int CANYON_WIDTH = 1024; // Exercise downsampling at both focus qualities.
+
+    private static final String FILE = "numbered-visualizer-test";
+    private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+    private final SharedPreferences prefs = app.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    private EGLDisplay display;
+    private EGLContext context;
+    private EGLSurface surface;
+
+    @Before public void createSurface() {
+        display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        int[] result = new int[2];
+        assertTrue(eglInitialize(display, result, 0, result, 1));
+        EGLConfig[] config = new EGLConfig[1];
+        int[] attributes = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, 0x40,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+        assertTrue(eglChooseConfig(display, attributes, 0, config, 0, 1, result, 0));
+        assertEquals(1, result[0]);
+        context = eglCreateContext(display, config[0], EGL_NO_CONTEXT,
+                new int[]{EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE}, 0);
+        surface = eglCreatePbufferSurface(display, config[0],
+                new int[]{EGL_WIDTH, CANYON_WIDTH, EGL_HEIGHT, LONG, EGL_NONE}, 0);
+        assertTrue(eglMakeCurrent(display, surface, surface, context));
+    }
+
+    @After public void closeSurface() {
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(display, surface);
+        eglDestroyContext(display, context);
+        eglTerminate(display);
+        app.deleteSharedPreferences(FILE);
+    }
+
+    @Test public void consciousPaintSurvivesRedrawGainsAndRotation() throws Exception {
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        ConsciousThoughtRenderer everyTick = new ConsciousThoughtRenderer(renderer,app.getAssets());
+        ConsciousThoughtRenderer batched = new ConsciousThoughtRenderer(renderer,app.getAssets());
+        WaveRenderer.Target landscape = new WaveRenderer.Target(LONG,SHORT,GL_RGBA8);
+        WaveRenderer.Target portrait = new WaveRenderer.Target(SHORT,LONG,GL_RGBA8);
+        int width = LONG, height = SHORT;
+        try {
+            select(renderer,scene,WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT,0);
+            scene.consciousFlock = new ConsciousFlock();
+            for (int t=1; t<=300; t++) {
+                scene.consciousFlock.advance(1f/60,scene.musicBands);
+                everyTick.draw(scene,1,1,SHORT,landscape);
+                if (t%2==0) batched.draw(scene,1,1,SHORT,landscape);
+            }
+            byte[] once = pixels(width,height);
+            int painted = 0;
+            for (int i=3; i<once.length; i+=4) if ((once[i]&255)>64) painted++;
+            assertTrue("Visible accumulated Conscious Thought strokes",painted>100);
+            glClearColor(0,1,0,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            everyTick.draw(scene,1,1,SHORT,landscape);
+            assertArrayEquals("30 and 60 Hz create the same painting",once,pixels(width,height));
+            everyTick.draw(scene,.5f,.5f,SHORT,landscape);
+            byte[] dim = pixels(width,height);
+            for (int i=0; i<dim.length; i++) {
+                int expected = (once[i]&255) / (i%4==3 ? 1 : 2);
+                assertTrue("Dimming retains paint coverage",Math.abs((dim[i]&255)-expected)<=1);
+            }
+            everyTick.draw(scene,.5f,0,SHORT,landscape);
+            assertEquals("A hidden canvas has no bloom coverage",0,pixels(width,height)[3]);
+            everyTick.draw(scene,1,1,SHORT,portrait);
+            byte[] turned = pixels(height,width);
+            for (int y=0; y<height; y++) for (int x=0; x<width; x++) {
+                int oldPixel = 4*(y*width+x), rotated = 4*(x*height+height-1-y);
+                for (int c=0; c<4; c++) assertEquals(once[oldPixel+c]&255,turned[rotated+c]&255,1);
+            }
+            batched.discardHistory();
+            batched.draw(scene,1,1,SHORT,landscape);
+            byte[] restored = pixels(width,height);
+            for (int i=0; i<restored.length; i++)
+                assertTrue("Surface handoff replays recent paint",Math.abs((restored[i]&255)-(once[i]&255))<=2);
+        } finally {
+            everyTick.release();
+            batched.release();
+            WaveRenderer.dispose(landscape);
+            WaveRenderer.dispose(portrait);
+            renderer.release();
+        }
+    }
+
+    @Test public void modularTrailsDecayOncePerSceneTick() throws Exception {
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        PatternRenderer modular = PatternRenderer.modular(renderer, app.getAssets());
+        WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        scene.modularMotion = new ModularMotion();
+        try {
+            for (int variant : new int[]{1, 5, 0}) {
+                select(renderer, scene, WallpaperSettings.MUSIC_MODULAR, variant);
+                scene.modularMotion.layers[4].opacity = 1;
+                modular.draw(scene, 1, 1, SHORT, output);
+                byte[] bars = pixels(LONG, SHORT);
+                scene.modularMotion.layers[4].opacity = 0;
+                float[] bg = PatternPalette.unpack(PatternPalette.MODULAR[variant]);
+                int channel = 0, contrast = 0;
+                for (int i = 0; i < bars.length; i++) {
+                    int delta = Math.abs((bars[i] & 255) - Math.round(255 * bg[i % 4]));
+                    if (delta > contrast) { contrast = delta; channel = i; }
+                }
+                assertTrue("Visible Modular bar", contrast > 32);
+                float base = Math.round(255 * bg[channel % 4]);
+                float keep = 1 - scene.modularMotion.clearAlpha(variant);
+                for (int ticks : new int[]{1, 1, 3}) {
+                    // Simulate glare or another scene overwriting the shared output.
+                    glClearColor(0, 1, 0, 1);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    scene.modularMotion.frame = ticks;
+                    modular.draw(scene, 1, 1, SHORT, output);
+                    float expected = base + ((bars[channel] & 255) - base) * (float) Math.pow(keep, ticks);
+                    assertEquals("Preset " + variant + " at tick " + ticks, expected,
+                            pixels(LONG, SHORT)[channel] & 255, 2);
+                }
+                scene.modularMotion.frame = 0;
+            }
+        } finally {
+            modular.release();
+            WaveRenderer.dispose(output);
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaGlareFollowsItsSourceAcrossShotChanges() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
+        AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
+        WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        try {
+            for (int shot : new int[]{22, 15, 7, 14, 20}) {
+                AddonGlare.Profile profile = GaiaGlare.SHOTS[shot];
+                int previous = 0;
+                for (float gain : new float[]{1f, .25f, 0f}) {
+                    scene.bind();
+                    glClearColor(0, 0, 0, 0);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(LONG / 2 - 8, SHORT / 2 - 8, 16, 16);
+                    // Leave enough headroom to measure the stronger 6b solar halo in RGBA8.
+                    glClearColor(.0625f*gain, .0625f*gain, .0625f*gain, 1);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glDisable(GL_SCISSOR_TEST);
+                    glare.add(scene, profile, profile.level(), profile.threshold(), gain, AddonGlare.Source.GAIA);
+                    int edge = pixels(LONG, SHORT)[4 * ((SHORT / 2) * LONG + LONG / 2 + 8)] & 255;
+                    if (gain == 1) assertTrue("Glare outside the disc, shot " + shot, edge > 0);
+                    else assertEquals("Halo follows shot gain", Math.round(previous * gain), edge, 2);
+                    if (gain == 1) previous = edge;
+                }
+            }
+            // A black sky must stay clear in 4b, 6b and after the next cut.
+            for (int shot : new int[]{14, 20, 22}) {
+                scene.bind();
+                glClearColor(0, 0, 0, 0);
+                glClear(GL_COLOR_BUFFER_BIT);
+                AddonGlare.Profile profile = GaiaGlare.SHOTS[shot];
+                glare.add(scene, profile, profile.level(), profile.threshold(), 1f, AddonGlare.Source.GAIA);
+                for (byte value : pixels(LONG, SHORT)) assertEquals(0, value);
+            }
+        } finally {
+            WaveRenderer.dispose(scene);
+            glare.release();
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaHdrSunKeepsAWhiteCore() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
+        AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
+        WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA16F);
+        try {
+            scene.bind();
+            glClearColor(0, 0, 0, 0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(LONG / 2 - 2, SHORT / 2 - 2, 5, 5);
+            glClearColor(1f, 1f, 1f, 1f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+            AddonGlare.Profile shot6a = GaiaGlare.SHOTS[19];
+            glare.add(scene, shot6a, shot6a.level(), shot6a.threshold(), 1f, AddonGlare.Source.GAIA);
+            FloatBuffer core = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            glReadPixels(LONG / 2, SHORT / 2, 1, 1, GL_RGBA, GL_FLOAT, core);
+            assertEquals(GL_NO_ERROR, glGetError());
+            assertTrue("The sun should exceed diffuse white in HDR", core.get(0) > 1f);
+            assertEquals(core.get(0), core.get(1), .01f);
+            assertEquals(core.get(0), core.get(2), .01f);
+        } finally {
+            WaveRenderer.dispose(scene);
+            glare.release();
+            renderer.release();
+        }
+    }
+
+    @Test public void numberedPresetsDrawDistinctFramesInBothOrientations() throws Exception {
+        int total = 0;
+        ArrayList<String> failures = new ArrayList<>();
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            ArrayList<byte[][]> earlier = new ArrayList<>();
+            for (int variant = 0; variant < WallpaperSettings.variantCount(mode); variant++) {
+                prefs.edit().clear().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode)
+                        .putInt(WallpaperSettings.variantKey(mode), variant)
+                        .putInt(WallpaperSettings.PARTICLES, 0).apply();
+                String label = "mode " + mode + " preset " + (variant + 1);
+                byte[][] frames = render(app, WallpaperSettings.read(prefs), label);
+                for (int orientation = 0; orientation < 2; orientation++) {
+                    byte[] frame = frames[orientation];
+                    int range = channelRange(frame);
+                    Log.i("WaveVariantTest", label + " orientation=" + orientation + " range=" + range);
+                    if (range < 10) failures.add(label + " flat in orientation " + orientation + " (range " + range + ")");
+                    for (int other = 0; other < earlier.size(); other++) {
+                        int changed = differentPixels(frame, earlier.get(other)[orientation]);
+                        if (changed <= 32) failures.add(label + " duplicates preset " + (other + 1)
+                                + " in orientation " + orientation + " (" + changed + " different pixels)");
+                    }
+                }
+                if ("true".equals(InstrumentationRegistry.getArguments().getString("capture"))) {
+                    File capture = new File(app.getCacheDir(), "preset-" + mode + "-" + (variant + 1) + ".rgba");
+                    Files.write(capture.toPath(), frames[0]);
+                }
+                earlier.add(frames);
+                total++;
+            }
+        }
+        assertEquals(33, total);
+        assertTrue(failures.toString(), failures.isEmpty());
+    }
+
+    @Test public void canyonFocusPreservesVoyageLight() {
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        try {
+            prefs.edit().putInt(WallpaperSettings.CANYON_GROUP, CanyonPresets.VOYAGE)
+                    .putInt(WallpaperSettings.CANYON_PRESET, 9).apply();
+            scene.activate(renderer, WaveScene.Host.FULLSCREEN);
+            select(renderer, scene, WallpaperSettings.MUSIC_CANYON, 0);
+            renderer.surfaceChanged(CANYON_WIDTH, LONG);
+            float[] spectrum = new float[MusicBands.SNAPSHOT_SIZE];
+            Arrays.fill(spectrum, .5f);
+            long time = 0;
+            for (int i = 0; i < 60; i++) scene.advance(renderer, time += 16_666_667L, null, time, spectrum);
+            assertEquals(1f, scene.musicWeights[WallpaperSettings.MUSIC_CANYON], 0);
+            for (int focus : new int[]{1, 4, 12}) {
+                prefs.edit().putInt(WallpaperSettings.CANYON_FOCUS_SAMPLES, focus).apply();
+                renderer.applySettings(WallpaperSettings.read(prefs));
+                for (int i = 0; i < 3; i++) {
+                    scene.advance(renderer, time += 16_666_667L, null, time, spectrum);
+                    renderer.drawFrame(1f/60, scene.visualizerDelta, spectrum);
+                }
+                byte[] frame = pixels(CANYON_WIDTH, LONG);
+                long green = 0;
+                for (int i = 1; i < frame.length; i += 4) green += frame[i] & 255;
+                // Voyage 10's bright teal sky survives every lens setting and feedback pass.
+                assertTrue("Dark Voyage 10 at focus " + focus, green > 100L * CANYON_WIDTH * LONG);
+                assertTrue("Flat Voyage 10 at focus " + focus, channelRange(frame) > 10);
+            }
+        } finally {
+            renderer.release();
+        }
+    }
+
+    @Test public void changePresetAndCrossfadeOnTheSameSurface() {
+        int modular = WallpaperSettings.MUSIC_MODULAR;
+        int fibre = WallpaperSettings.MUSIC_FIBRE;
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        float[] signal = new float[MusicBands.SNAPSHOT_SIZE];
+        Arrays.fill(signal, .85f);
+        long time = 0;
+        try {
+            scene.activate(renderer, WaveScene.Host.FULLSCREEN);
+            select(renderer, scene, modular, 0);
+            renderer.surfaceChanged(LONG, SHORT);
+            for (int i = 0; i < 90; i++) scene.advance(renderer, time += 16_666_667L, null, time, signal);
+            renderer.drawFrame(1f/60, scene.visualizerDelta, signal);
+            byte[] first = pixels(LONG, SHORT);
+            select(renderer, scene, modular, 1);
+            renderer.drawFrame(1f/60, 0, signal);
+            byte[] second = pixels(LONG, SHORT);
+            assertTrue("Preset should change while the scene is running", differentPixels(first, second) > 32);
+            select(renderer, scene, fibre, 2);
+            for (int i = 1; i <= 35; i++) {
+                scene.advance(renderer, time += 16_666_667L, null, time, signal);
+                if (i == 1 || i == 15 || i == 35) renderer.drawFrame(1f/60, scene.visualizerDelta, signal);
+                if (i == 15) {
+                    assertEquals(1, scene.musicVariant(modular));
+                    assertTrue(scene.musicWeights[modular] > .4f && scene.musicWeights[fibre] > .4f);
+                    assertTrue("Mid-fade should include incoming ink", differentPixels(second, pixels(LONG, SHORT)) > 32);
+                }
+            }
+            assertEquals(1f, scene.musicWeights[fibre], 0);
+            assertEquals(0f, scene.musicWeights[modular], 0);
+            assertTrue("Incoming preset should fill the framebuffer", channelRange(pixels(LONG, SHORT)) >= 10);
+        } finally {
+            renderer.release();
+        }
+    }
+
+    @Test public void failedEffectLeavesWavesOnTheSameOutput() throws Exception {
+        WaveScene scene = new WaveScene();
+        boolean[] disabled = new boolean[WallpaperSettings.MUSIC_MODES.length];
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.DISPLAY_P3, true, disabled);
+        try {
+            int mode = WallpaperSettings.MUSIC_MODULAR;
+            // Compare identical wave frames even if the wall clock ticks during effect startup.
+            prefs.edit().putInt(WallpaperSettings.TIME_MODE, 1).apply();
+            scene.activate(renderer, WaveScene.Host.FULLSCREEN);
+            select(renderer, scene, mode, 0);
+            renderer.surfaceChanged(LONG, SHORT);
+            float[] spectrum = new float[MusicBands.SNAPSHOT_SIZE];
+            renderer.drawFrame(0, 0, spectrum);
+            byte[] waves = pixels(LONG, SHORT);
+
+            Field effectsField = WaveRenderer.class.getDeclaredField("effects");
+            effectsField.setAccessible(true);
+            ((MusicEffect[]) effectsField.get(renderer))[mode] = (state, background, light, shortSide, target) -> {
+                throw new IllegalStateException("Test effect failure");
+            };
+            scene.musicWeights[WallpaperSettings.MUSIC_OFF] = 0;
+            scene.musicWeights[mode] = 1;
+            renderer.drawFrame(0, 0, spectrum);
+            assertTrue(disabled[mode]);
+            assertArrayEquals(waves, pixels(LONG, SHORT));
+            renderer.drawFrame(0, 0, spectrum);
+            assertArrayEquals(waves, pixels(LONG, SHORT));
+        } finally {
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaRejectedDriverBinaryCompilesFromSource() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        Field cache = WaveRenderer.class.getDeclaredField("gaiaBinary");
+        cache.setAccessible(true);
+        Object previous = cache.get(null);
+        try {
+            var constructor = cache.getType().getDeclaredConstructor(int.class, ByteBuffer.class);
+            constructor.setAccessible(true);
+            cache.set(null, constructor.newInstance(-1, ByteBuffer.allocateDirect(4)));
+            WaveRenderer.Program recovered = renderer.gaiaProgram();
+            int[] linked = new int[1];
+            glGetProgramiv(recovered.id, GL_LINK_STATUS, linked, 0);
+            assertEquals(GL_TRUE, linked[0]);
+            assertEquals(GL_NO_ERROR, glGetError());
+        } finally {
+            cache.set(null, previous);
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaSmallGpuMapsOnlyTheSupportedMipChain() throws Exception {
+        GaiaMaps limited = new GaiaMaps(app.getAssets(), 256);
+        for (GaiaMaps.Map map : limited.maps) {
+            assertEquals(256, map.width());
+            assertEquals(128, map.height());
+            assertEquals(9, map.levels().length);
+            assertEquals(256 * 128 / 2, map.levels()[0].remaining());
+            for (ByteBuffer mip : map.levels()) {
+                assertTrue(mip.isDirect());
+                assertTrue(mip.isReadOnly());
+            }
+        }
+    }
+
+    @Test public void gaiaMapsShowDaylightTwilightAndCityLights() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        GaiaRenderer gaia = null;
+        WaveRenderer.Target target = null;
+        try {
+            gaia = new GaiaRenderer(renderer, app.getAssets());
+            gaia.prepare(false);
+            assertFalse("One warmup frame must leave time to draw the outgoing scene", gaia.ready());
+            gaia.prepare(true);
+            assertTrue("A new surface must be able to present the inherited Gaia frame", gaia.ready());
+            target = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+            gaia.draw(new GaiaFlight(), 0, 1, target);
+            int[] current = new int[1];
+            glGetIntegerv(GL_CURRENT_PROGRAM, current, 0);
+            int p = current[0];
+            // Look straight down at 40.72 N, 74.00 W on the production globe.
+            glUniform3f(glGetUniformLocation(p, "uEyeDirection"), -.66288f, .65236f, -.36744f);
+            glUniform3f(glGetUniformLocation(p, "uForward"), .66288f, -.65236f, .36744f);
+            glUniform3f(glGetUniformLocation(p, "uCameraUp"), 0, 1, 0);
+            glUniform1f(glGetUniformLocation(p, "uDistance"), 1.08f);
+            glUniform3f(glGetUniformLocation(p, "uProjection"), .18f, .1f, .18f);
+            glUniform1i(glGetUniformLocation(p, "uFollowSun"), 0);
+            int sun = glGetUniformLocation(p, "uSunAngles");
+            int lighting = glGetUniformLocation(p, "uEarthLighting");
+            glUniform4f(lighting, .038f, 2.176f, .058f, .036f);
+            glUniform2f(glGetUniformLocation(p, "uEarthTone"), 1.16f, 3.289f);
+            glUniform2f(glGetUniformLocation(p, "uCloudLighting"), .305f, .353f);
+            glUniform2f(glGetUniformLocation(p, "uGlintPower"), 10, 20);
+            glUniform2f(sun, -2.63545f, .71070f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            byte[] day = pixels(LONG, SHORT);
+            glUniform2f(sun, .50615f, -.71070f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            byte[] night = pixels(LONG, SHORT);
+            assertTrue("Daylight must resolve surface detail", channelRange(day) > 30);
+            assertTrue("Night must change the mapped surface", differentPixels(day, night) > LONG * SHORT / 2);
+            int lamps = 0;
+            for (int i = 0; i < night.length; i += 4) {
+                int red = night[i] & 255, blue = night[i+2] & 255;
+                if (red > 68 && red > blue + 12) lamps++;
+            }
+            assertTrue("New York's city lights should stand out in full night", lamps > LONG * SHORT / 100);
+            // At dusk in the Sahara, isolate light reflected by the ground from the sky and clouds.
+            glUniform3f(glGetUniformLocation(p, "uEyeDirection"), -.47410f, .39073f, .78903f);
+            glUniform3f(glGetUniformLocation(p, "uForward"), .47410f, -.39073f, -.78903f);
+            glUniform2f(sun, .51343f, -.01172f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            byte[] twilight = pixels(LONG, SHORT);
+            glUniform4f(lighting, 0, 2.176f, .058f, .036f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            assertTrue("Twilight must retain mapped terrain",
+                    differentPixels(twilight, pixels(LONG, SHORT)) > LONG * SHORT / 4);
+        } finally {
+            WaveRenderer.dispose(target);
+            if (gaia != null) gaia.release();
+            renderer.release();
+        }
+    }
+
+    private void select(WaveRenderer renderer, WaveScene scene, int mode, int variant) {
+        prefs.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode)
+                .putInt(WallpaperSettings.variantKey(mode), variant).putInt(WallpaperSettings.PARTICLES, 0).apply();
+        WallpaperSettings settings = WallpaperSettings.read(prefs);
+        renderer.applySettings(settings);
+        scene.configure(settings);
+        scene.setVisualizer(renderer, mode);
+    }
+
+    private static byte[][] render(Context app, WallpaperSettings settings, String label) {
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        try {
+            renderer.applySettings(settings);
+            scene.configure(settings);
+            renderer.surfaceChanged(LONG, SHORT);
+            scene.activate(renderer, WaveScene.Host.FULLSCREEN);
+            scene.setVisualizer(renderer, settings.musicVisualizer);
+            float[] spectrum = new float[MusicBands.SNAPSHOT_SIZE];
+            MusicSnapshots history = new MusicSnapshots();
+            byte[][] frames = new byte[2][];
+            int[] ranges = {-1, -1};
+            for (int tick = 0; tick <= 469; tick++) {
+                Arrays.fill(spectrum, 0, MusicBands.CANYON_LEVELS, .5f);
+                for (int band = 0; band < MusicBands.INPUTS; band++) {
+                    spectrum[MusicBands.CANYON_LEVELS + band] = (tick + band * 3) % 48 < 16 ? .9f : .04f;
+                }
+                long timestamp = (tick + 1) * 16_666_667L;
+                history.record(timestamp, spectrum);
+                scene.advance(renderer, timestamp, null, timestamp, spectrum, history);
+                // Submit a transition frame before checking the fully visible visualizer.
+                if (tick == 2) renderer.drawFrame(1f/60, scene.visualizerDelta, spectrum);
+                if (tick == 151 || tick == 240 || tick == 469) {
+                    assertEquals(label, 1f, scene.musicWeights[settings.musicVisualizer], 0);
+                    for (int i = 0; i < frames.length; i++) {
+                        int width = i == 0 ? LONG : SHORT, height = i == 0 ? SHORT : LONG;
+                        renderer.surfaceChanged(width, height);
+                        renderer.drawFrame(1f/60, scene.visualizerDelta, spectrum);
+                        byte[] image = pixels(width, height);
+                        int range = channelRange(image);
+                        if (range > ranges[i]) {
+                            frames[i] = image;
+                            ranges[i] = range;
+                        }
+                    }
+                }
+            }
+            return frames;
+        } finally {
+            renderer.release();
+        }
+    }
+
+    private static byte[] pixels(int width, int height) {
+        ByteBuffer pixels = ByteBuffer.allocateDirect(4 * width * height);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        assertEquals(GL_NO_ERROR, glGetError());
+        byte[] image = new byte[pixels.capacity()];
+        pixels.get(image);
+        return image;
+    }
+
+    private static int differentPixels(byte[] frame, byte[] previous) {
+        int changed = 0;
+        for (int i = 0; i < frame.length; i += 4) {
+            for (int channel = 0; channel < 3; channel++) {
+                if (Math.abs((frame[i+channel] & 255) - (previous[i+channel] & 255)) > 4) {
+                    changed++;
+                    break;
+                }
+            }
+        }
+        return changed;
+    }
+
+    // Each channel must vary spatially. A flat background can still have three very different components.
+    private static int channelRange(byte[] frame) {
+        int range = 0;
+        for (int channel = 0; channel < 3; channel++) {
+            int min = 255, max = 0;
+            for (int i = channel; i < frame.length; i += 4) {
+                min = Math.min(min, frame[i] & 255);
+                max = Math.max(max, frame[i] & 255);
+            }
+            range = Math.max(range, max - min);
+        }
+        return range;
+    }
+}

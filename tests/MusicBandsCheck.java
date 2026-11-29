@@ -30,6 +30,23 @@ public final class MusicBandsCheck {
         assert silent.bass == 0 && silent.mids == 0 && silent.highs == 0;
         silent.advance(1, new float[0]);
         assert silent.bass == 0 && silent.mids == 0 && silent.highs == 0;
+
+        float[] extended = new float[MusicBands.SNAPSHOT_SIZE];
+        analyzer.analyze(samples, 48_000, extended);
+        analyzer.analyze(samples, 48_000, bands);
+        assert Arrays.equals(bands, Arrays.copyOf(extended, bands.length));
+        float[] bins = new float[256];
+        bins[7] = 1f / 512; // The last K band overlaps the first B band.
+        bins[23] = 11f / 512;
+        bins[249] = 1; // Last bin of S7.
+        MusicBands.measure(bins, extended);
+        silent.advance(1, extended);
+        assert Math.abs(silent.input(MusicBands.K, 7) - .35f / 3) < 1e-6;
+        assert Math.abs(silent.input(MusicBands.B, 0) - .45f / 3) < 1e-6;
+        assert Math.abs(silent.input(MusicBands.H, 7) - 1f / 3) < 1e-6;
+        assert silent.input(MusicBands.S, 6) == 0 && silent.input(MusicBands.S, 7) == 1;
+        silent.advance(1, null);
+        assert silent.input(MusicBands.S, 7) == 0;
     }
 
     private static float cycle(int fps, float[] bands) {

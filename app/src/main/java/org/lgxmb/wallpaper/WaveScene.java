@@ -21,18 +21,23 @@ final class WaveScene {
     private Object owner;
     private WallpaperSettings configured;
     private long lastFrameNs = Long.MIN_VALUE;
+    private long presentationRevision;
     private float waveSpeed = 1, scrollStrength;
     final float[] musicWeights = new float[WallpaperSettings.MUSIC_MODES.length];
     private final float[] fadeStart = new float[musicWeights.length];
     private float fadeProgress = 1;
     int visualizer = WallpaperSettings.MUSIC_OFF;
-    double gaiaTime;
+    private int requestedVisualizer = WallpaperSettings.MUSIC_OFF;
     final GaiaFlight gaiaFlight = new GaiaFlight();
     double musicTime;
     final MusicBands musicBands = new MusicBands();
+    private final long[] previousAudioFrame = new long[musicWeights.length];
+    private final long[] consumedAudio = new long[musicWeights.length];
     ConsciousFlock consciousFlock;
     ModularMotion modularMotion;
     OdysseyMotion odysseyMotion;
+    PatternMotion patternMotion;
+    FibreMotion fibreMotion;
     float visualizerDelta;
     CanyonTerrain canyonTerrain;
     float canyonTiltX, canyonTiltY;
@@ -91,9 +96,12 @@ final class WaveScene {
     }
 
     long frameStamp() { return lastFrameNs; }
+    long presentationRevision() { return presentationRevision; }
 
     Runnable wallpaperPresented(Object host, long stamp) {
-        if (!awaitingWallpaper || stamp != lastFrameNs || !attachedWallpapers.containsKey(host)) return null;
+        if (!awaitingWallpaper || !attachedWallpapers.containsKey(host)) return null;
+        // Battery Saver can replace a music frame while the wallpaper buffer is being submitted.
+        if (stamp != presentationRevision) return attachedWallpapers.get(host);
         Runnable ready = wallpaperReady;
         endWallpaperHandoff();
         return ready;
@@ -121,17 +129,39 @@ final class WaveScene {
 
     boolean isOwner(Object host) { return owner == host; }
 
-    boolean tapCanyon(Object host, boolean changeGroup) {
-        if (!isOwner(host) || dreams.contains(host) || visualizer != WallpaperSettings.MUSIC_CANYON
-                || canyonTerrain == null) return false;
-        return changeGroup ? canyonTerrain.flight.changeGroup() : canyonTerrain.flight.nextPreset();
+    int musicVariant(int mode) { return configured == null ? 0 : configured.musicVariant(mode); }
+
+    boolean canCycleVisualizer(Object host, Host role, int playingMode) {
+        return isOwner(host) && !awaitingWallpaper && (role == Host.FULLSCREEN
+                || (role == Host.WALLPAPER && playingMode != WallpaperSettings.MUSIC_OFF));
+    }
+
+    boolean tapVisualizer(Object host, int fingers) {
+        if (!isOwner(host) || awaitingWallpaper || dreams.contains(host)) return false;
+        if (visualizer == WallpaperSettings.MUSIC_GAIA && fingers == 1) {
+            gaiaFlight.nextAngle();
+            return true;
+        }
+        if (visualizer != WallpaperSettings.MUSIC_CANYON || canyonTerrain == null) return false;
+        if (fingers == 1) return canyonTerrain.flight.nextPreset();
+        return fingers == 2 && canyonTerrain.flight.changeGroup();
     }
 
     void setVisualizer(Object host, int mode) {
-        if (!isOwner(host) || awaitingWallpaper || mode == visualizer) return;
+        if (!isOwner(host) || awaitingWallpaper) return;
+        requestedVisualizer = mode;
+        if (fadeProgress == 0 || fadeProgress == 1) startMusicFade();
+    }
+
+    private void startMusicFade() {
+        if (visualizer == requestedVisualizer) return;
+        visualizer = requestedVisualizer;
+        if (musicWeights[visualizer] == 1) {
+            fadeProgress = 1;
+            return;
+        }
         System.arraycopy(musicWeights, 0, fadeStart, 0, musicWeights.length);
         fadeProgress = 0;
-        visualizer = mode;
     }
 
     float waveWeight() {
@@ -150,6 +180,22 @@ final class WaveScene {
         return visualizer != WallpaperSettings.MUSIC_OFF || musicWeights[WallpaperSettings.MUSIC_OFF] < 1f;
     }
 
+    void pauseForBatterySaver() {
+        timing.pause();
+        visualizerDelta = 0;
+        requestedVisualizer = WallpaperSettings.MUSIC_OFF;
+        if (!hasMusicVisualizer()) return;
+        presentationRevision++;
+        visualizer = WallpaperSettings.MUSIC_OFF;
+        fadeProgress = 1;
+        java.util.Arrays.fill(musicWeights, 0);
+        musicWeights[WallpaperSettings.MUSIC_OFF] = 1;
+        if (wave != null && wave.musicBlend != 0) {
+            wave.setMusicBlend(0);
+            wave.advance(0);
+        }
+    }
+
     private void advanceMusicFade(float seconds) {
         if (fadeProgress == 1) return;
         fadeProgress = Math.min(1, fadeProgress + seconds * 2);
@@ -159,6 +205,7 @@ final class WaveScene {
         }
         float waves = waveWeight();
         if (waves > 0) wave.setMusicBlend(musicWeights[WallpaperSettings.MUSIC_WAVE] / waves);
+        if (fadeProgress == 1) startMusicFade();
     }
 
     void configure(WallpaperSettings settings) {
@@ -212,8 +259,15 @@ final class WaveScene {
     }
 
     void advance(Object host, long frameNs, PadSamples samples, long sensorTimeNs, float[] spectrum) {
+        advance(host, frameNs, samples, sensorTimeNs, spectrum, null);
+    }
+
+    void advance(Object host, long frameNs, PadSamples samples, long sensorTimeNs, float[] spectrum,
+                 MusicSnapshots audioHistory) {
         if (!isOwner(host) || awaitingWallpaper || wave == null || frameNs <= lastFrameNs) return;
+        long previous = lastFrameNs;
         lastFrameNs = frameNs;
+        presentationRevision++;
         float elapsed = timing.deltaSeconds(frameNs);
         visualizerDelta = elapsed;
         if (!(elapsed > 0)) return;
@@ -227,25 +281,14 @@ final class WaveScene {
             canyonRotation = -1;
             canyonTiltX = canyonTiltY = 0;
         }
-        if (musicWeights[WallpaperSettings.MUSIC_GAIA] > 0) {
-            gaiaFlight.advance(elapsed);
-            gaiaTime += elapsed;
-            if (gaiaTime >= 9600) gaiaTime -= 9600;
-        }
+        if (musicWeights[WallpaperSettings.MUSIC_GAIA] > 0) gaiaFlight.advance(elapsed);
         if (hasBandEffect()) {
             musicBands.advance(elapsed, spectrum);
             musicTime += elapsed;
-            if (musicWeights[WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT] > 0) {
-                if (consciousFlock == null) consciousFlock = new ConsciousFlock();
-                consciousFlock.advance(elapsed, musicBands);
-            }
-            if (musicWeights[WallpaperSettings.MUSIC_ODYSSEY] > 0) {
-                if (odysseyMotion == null) odysseyMotion = new OdysseyMotion();
-                odysseyMotion.advance(elapsed, musicBands);
-            }
-            if (musicWeights[WallpaperSettings.MUSIC_MODULAR] > 0) {
-                if (modularMotion == null) modularMotion = new ModularMotion();
-                modularMotion.advance(elapsed, musicBands);
+            for (int mode = WallpaperSettings.MUSIC_ALIEN_CONTACT; mode < musicWeights.length; mode++) {
+                if (musicWeights[mode] == 0) continue;
+                if (audioHistory == null) advanceEffect(mode, elapsed);
+                else advanceWithAudio(mode, elapsed, previous, frameNs, audioHistory);
             }
         }
         if (waveWeight() == 0) return;
@@ -269,6 +312,71 @@ final class WaveScene {
             wave.advance(waveSeconds / steps);
             long endNs = sensorTimeNs - Math.round((steps - i) * (double) realStep * 1_000_000_000);
             particles.advance(sceneSeconds / steps, samples, endNs, realStep, strength, i == steps);
+        }
+    }
+
+    private void advanceWithAudio(int mode, float elapsed, long previous, long now, MusicSnapshots history) {
+        // A handoff, hidden surface or slow frame must not replay notes from outside the simulated interval.
+        long start = Math.max(previous, now - 100_000_000L);
+        if (previousAudioFrame[mode] != previous || start != previous) consumedAudio[mode] = start;
+        previousAudioFrame[mode] = now;
+        double remaining = elapsed;
+        while (remaining > 0) {
+            double before = tickFraction(mode);
+            float untilTick = (float)((1 - before) / 60);
+            if (before + 60.0 * untilTick < 1) untilTick = Math.nextUp(untilTick);
+            // Float seconds round a nominal 30 Hz frame a few nanoseconds short of two native ticks.
+            float step = remaining + 1e-8 >= untilTick ? untilTick : (float)remaining;
+            remaining = Math.max(0, remaining - step);
+            long end = now - Math.round((now - start) * remaining / elapsed);
+            musicBands.sampleInputs(history, consumedAudio[mode], end);
+            advanceEffect(mode, step);
+            // A 120 Hz intermediate draw advances interpolation only. Keep its samples until the tick consumes them.
+            if (before + 60.0 * step - tickFraction(mode) > .5) consumedAudio[mode] = end;
+        }
+    }
+
+    private double tickFraction(int mode) {
+        return switch (mode) {
+            case WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT -> consciousFlock == null ? 0 : consciousFlock.tickFraction();
+            case WallpaperSettings.MUSIC_ODYSSEY -> odysseyMotion == null ? 0 : odysseyMotion.fraction;
+            case WallpaperSettings.MUSIC_MODULAR -> modularMotion == null ? 0 : modularMotion.tickFraction();
+            case WallpaperSettings.MUSIC_ALLSEEING -> patternMotion == null ? 0 : patternMotion.allseeingFraction();
+            case WallpaperSettings.MUSIC_ALIEN_CONTACT -> patternMotion == null ? 0 : patternMotion.alienFraction();
+            case WallpaperSettings.MUSIC_FIBRE ->
+                    fibreMotion == null || fibreMotion.variant != musicVariant(mode) ? 0 : fibreMotion.fraction;
+            default -> 0;
+        };
+    }
+
+    private void advanceEffect(int mode, float elapsed) {
+        switch (mode) {
+            case WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT -> {
+                if (consciousFlock == null) consciousFlock = new ConsciousFlock();
+                consciousFlock.setVariant(musicVariant(mode));
+                consciousFlock.advance(elapsed, musicBands);
+            }
+            case WallpaperSettings.MUSIC_ODYSSEY -> {
+                if (odysseyMotion == null) odysseyMotion = new OdysseyMotion();
+                odysseyMotion.setVariant(musicVariant(mode));
+                odysseyMotion.advance(elapsed, musicBands);
+            }
+            case WallpaperSettings.MUSIC_MODULAR -> {
+                if (modularMotion == null) modularMotion = new ModularMotion();
+                modularMotion.advance(elapsed, musicBands);
+            }
+            case WallpaperSettings.MUSIC_ALLSEEING -> {
+                if (patternMotion == null) patternMotion = new PatternMotion();
+                patternMotion.advanceAllseeing(elapsed, musicBands);
+            }
+            case WallpaperSettings.MUSIC_ALIEN_CONTACT -> {
+                if (patternMotion == null) patternMotion = new PatternMotion();
+                patternMotion.advanceAlien(elapsed, musicBands);
+            }
+            case WallpaperSettings.MUSIC_FIBRE -> {
+                if (fibreMotion == null) fibreMotion = new FibreMotion();
+                fibreMotion.advance(elapsed, musicBands, musicVariant(mode));
+            }
         }
     }
 }

@@ -3,8 +3,75 @@ package org.lgxmb.wallpaper;
 
 import org.lgxmb.wallpaper.GaiaFlight.Shot;
 
-/** Gaia camera paths fitted as cubic splines. */
+/** Gaia camera splines and their shot lighting. */
 final class GaiaPaths {
+    record Stars(float brightness, float power, float whiteness) {}
+
+    private static final Stars BASE_STARS = new Stars(.000194f, 2.1493f, .217f);
+    // Each row contains the base, A and B camera paths for one group.
+    static final Stars[] STARS = {
+        BASE_STARS, new Stars(.000506f, 2.1493f, .217f), BASE_STARS,
+        BASE_STARS, BASE_STARS, BASE_STARS,
+        new Stars(.000296f, 2.1493f, .531f), new Stars(.000554f, 2.1493f, .728f), BASE_STARS,
+        BASE_STARS, new Stars(.000302f, 2.1493f, .217f), BASE_STARS,
+        BASE_STARS, new Stars(.000304f, 2.1493f, .750f), new Stars(.000106f, 2.69992f, .677f),
+        BASE_STARS, BASE_STARS, new Stars(0f, 1.7503f, .756f),
+        BASE_STARS, BASE_STARS, BASE_STARS,
+        new Stars(.001034f, 1.94581f, .808f), BASE_STARS, new Stars(.000184f, 2.1892f, .658f),
+        new Stars(.001918f, 1.8301f, .759f), new Stars(.000434f, 2.1493f, .540f), BASE_STARS,
+        new Stars(.000334f, 2.1493f, .537f), new Stars(.000056f, 2.3488f, .737f), new Stars(.001014f, 2.1493f, .509f)
+    };
+
+    record Light(float ground, float air, float seaGlint, float landGlint, float exposure,
+                 float cloudBrightness, float cloudBlend, float whiteLevel, float seaPower, float landPower) {}
+
+    // Surface reflectance, atmospheric scatter and exposure for each camera path in SHOTS order.
+    static final Light[] LIGHTS = {
+        new Light(.038f, 2.176f, .091f, .038f, 1.160f, .305f, .353f, 1.410f, 10f, 20f), // 0
+        new Light(.000f, 2.870f, .091f, .038f, 1.160f, .305f, .353f, 6.920f, 10f, 20f), // 0a
+        new Light(.038f, 2.176f, .091f, .038f, 1.160f, .305f, .353f, 1.410f, 10f, 20f), // 0b
+        new Light(.038f, 2.176f, .058f, .036f, 1.160f, .305f, .353f, 3.289f, 10f, 20f), // 1
+        new Light(.038f, 2.176f, .084f, .036f, 1.510f, .305f, .303f, 3.289f, 10f, 20f), // 1a
+        new Light(.028f, 3.668f, .058f, .036f, .960f, .305f, .353f, 4.099f, 10f, 20f), // 1b
+        new Light(.011f, 2.176f, .058f, .036f, .370f, .305f, .353f, .390f, 10f, 20f), // 2
+        new Light(.038f, 1.485f, .058f, .036f, .260f, .305f, .353f, .380f, 10f, 20f), // 2a
+        new Light(.038f, 2.176f, .058f, .036f, .370f, .305f, .353f, .390f, 10f, 20f), // 2b
+        new Light(.038f, 2.176f, .080f, .036f, .790f, .355f, .508f, 3.409f, 10f, 20f), // 3
+        new Light(.038f, 2.176f, .080f, .036f, .790f, .355f, .508f, 3.409f, 10f, 20f), // 3a
+        new Light(.038f, 2.176f, .093f, .036f, .790f, .355f, .508f, 3.409f, 10f, 20f), // 3b
+        new Light(.031f, 1.391f, .058f, .027f, 1.040f, .276f, .353f, 2.689f, 10f, 20f), // 4
+        new Light(.031f, 1.391f, .058f, .027f, 1.040f, .251f, .174f, 2.689f, 10f, 20f), // 4a
+        new Light(.603f, 1.391f, .058f, .020f, 1.020f, .276f, .353f, 2.689f, 10.658f, 20.174f), // 4b
+        new Light(.042f, .283f, .058f, .036f, 1.160f, .305f, .353f, 3.409f, 10f, 20f), // 5
+        new Light(.000f, .060f, .090f, .050f, 1.160f, .305f, .353f, 3.409f, 10f, 20f), // 5a
+        new Light(.090f, 2.942f, .058f, .036f, 1.260f, .305f, .353f, 3.409f, 10f, 20f), // 5b
+        new Light(.038f, .508f, .163f, .019f, .240f, .098f, .143f, .889f, 10f, 20f), // 6
+        new Light(.018f, .508f, .163f, .018f, .240f, .098f, .143f, .889f, 10f, 20f), // 6a
+        // Exposure fitted to six frames from this flyover, within its .26 to .84 auto-exposure range.
+        new Light(.014f, .108f, .025f, .025f, .500f, .098f, .143f, .889f, 10f, 30.236f), // 6b
+        new Light(.038f, 2.176f, .058f, .036f, 1.160f, .305f, .353f, 3.409f, 10f, 20f), // 7
+        new Light(.038f, 6.569f, .058f, .036f, .890f, .305f, .353f, 3.309f, 10f, 20f), // 7a
+        new Light(.038f, 2.176f, .058f, .036f, 1.160f, .124f, .548f, 3.409f, 10f, 20f), // 7b
+        new Light(.587f, 1.685f, .058f, .036f, 1.160f, .305f, .353f, 1.149f, 10f, 20f), // 8
+        new Light(.587f, 1.685f, .058f, .036f, 1.160f, .305f, .353f, 1.149f, 10f, 20f), // 8a
+        new Light(.587f, 1.685f, .058f, .036f, 1.160f, .305f, .353f, 1.149f, 10f, 20f), // 8b
+        new Light(.022f, 1.905f, .100f, .058f, 1.160f, .305f, .353f, 3.409f, 10f, 20f), // 9
+        new Light(.026f, 2.602f, .100f, .058f, 1.160f, .215f, .325f, 5.009f, 10f, 20f), // 9a
+        new Light(.026f, 1.295f, .100f, .058f, 1.160f, .305f, .353f, 3.409f, 10f, 20f), // 9b
+    };
+
+    static float clampExposure(int shot, float exposure) {
+        float minimum = switch (shot) {
+            case 6, 7, 8 -> .14f; // 2, 2a, 2b
+            case 17 -> .05f;      // 5b
+            case 20 -> .26f;      // 6b
+            case 22 -> .06f;      // 7a
+            default -> .4f;
+        };
+        float maximum = shot == 20 ? .84f : LIGHTS[shot].exposure();
+        return Math.min(maximum, Math.max(minimum, exposure));
+    }
+
     // Each control point stores eye direction, look direction, up, distance and vertical FOV.
     static final Shot[] SHOTS = {
         // 0

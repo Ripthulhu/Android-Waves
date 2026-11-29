@@ -237,6 +237,7 @@ public class MainActivity extends AppCompatActivity {
             case APPEARANCE -> appearance(group(content), settings);
             case MUSIC -> {
                 music(group(content), settings);
+                visualizerGestures(content);
                 visualizerTileShortcut(content);
             }
             case SCREEN_SAVER -> screensaver(content, settings);
@@ -308,9 +309,7 @@ public class MainActivity extends AppCompatActivity {
             ViewCompat.setAccessibilityHeading(canyon, true);
             text(content, R.string.setup_canyon_help,
                     com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 10);
-            text(content, R.string.setup_canyon_gestures,
-                    com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
-            helper(content, R.string.setup_canyon_audio_help);
+            visualizerGestures(content);
             visualizerTileShortcut(content);
         } else {
             screenSaverShortcut(content, 0);
@@ -322,12 +321,8 @@ public class MainActivity extends AppCompatActivity {
     private void whatsNew(LinearLayout content) {
         text(content, R.string.update_music_help,
                 com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 10);
-        LinearLayout canyon = setting(section(content, R.string.update_canyon));
-        text(canyon, R.string.update_canyon_home,
-                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
-        text(canyon, R.string.setup_canyon_gestures,
-                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
-        action(canyon, R.string.open_music_settings, androidx.appcompat.R.attr.borderlessButtonStyle,
+        visualizerGestures(content);
+        action(content, R.string.open_music_settings, androidx.appcompat.R.attr.borderlessButtonStyle,
                 () -> showPage(Page.MUSIC, 0));
         visualizerTileShortcut(content);
         action(content, R.string.setup_done, 0, () -> showPage(entryPage, 0));
@@ -417,6 +412,15 @@ public class MainActivity extends AppCompatActivity {
         updateMusicOptions();
     }
 
+    private void visualizerGestures(LinearLayout content) {
+        LinearLayout guide = setting(section(content, R.string.visualizer_gestures));
+        int body = com.google.android.material.R.style.TextAppearance_Material3_BodyMedium;
+        text(guide, R.string.visualizer_gestures_where, body, 10);
+        text(guide, R.string.visualizer_gesture_one, body, 4);
+        text(guide, R.string.visualizer_gesture_two, body, 4);
+        text(guide, R.string.visualizer_gesture_three, body, 0);
+    }
+
     private void visualizerTileShortcut(LinearLayout content) {
         LinearLayout fullscreen = setting(section(content, R.string.fullscreen_visualizer));
         if (Build.VERSION.SDK_INT >= 33 && getSystemService(StatusBarManager.class) != null) {
@@ -424,7 +428,7 @@ public class MainActivity extends AppCompatActivity {
             action(fullscreen, R.string.add_visualizer_tile, com.google.android.material.R.attr.materialButtonOutlinedStyle,
                     () -> getSystemService(StatusBarManager.class).requestAddTileService(
                             new ComponentName(this, VisualizerTileService.class), getString(R.string.music_visualizer),
-                            Icon.createWithResource(this, R.drawable.ic_wave_monochrome), getMainExecutor(), result -> {
+                            Icon.createWithResource(this, R.drawable.ic_visualizer_tile), getMainExecutor(), result -> {
                                 if (isFinishing() || isDestroyed() || result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED) return;
                                 boolean added = result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
                                         || result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED;
@@ -566,6 +570,7 @@ public class MainActivity extends AppCompatActivity {
             case WallpaperSettings.MUSIC_CANYON -> R.string.music_canyon_help;
             case WallpaperSettings.MUSIC_GAIA -> R.string.music_gaia_help;
             case WallpaperSettings.MUSIC_FILAMENTS -> R.string.music_filaments_help;
+            case WallpaperSettings.MUSIC_FIBRE -> R.string.music_fibre_help;
             case WallpaperSettings.MUSIC_ALIEN_CONTACT -> R.string.music_alien_help;
             case WallpaperSettings.MUSIC_ALLSEEING -> R.string.music_allseeing_help;
             case WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT -> R.string.music_conscious_help;
@@ -574,6 +579,19 @@ public class MainActivity extends AppCompatActivity {
             default -> R.string.music_off_help;
         });
         if (!WallpaperSettings.usesSpectrum(settings.musicVisualizer)) return;
+        int mode = settings.musicVisualizer;
+        int variants = WallpaperSettings.variantCount(mode);
+        if (variants > 0) {
+            String family = getResources().getStringArray(R.array.music_visualizers)[mode];
+            String[] labels = new String[variants];
+            int[] values = new int[variants];
+            for (int i = 0; i < variants; i++) {
+                labels[i] = getString(R.string.music_variant_name, family, i + 1);
+                values[i] = i;
+            }
+            selector(musicOptions, R.string.music_variant, 0, settings.musicVariant(mode), labels, values,
+                    index -> preferences.edit().putInt(WallpaperSettings.variantKey(mode), index).apply());
+        }
         boolean canyon = settings.musicVisualizer == WallpaperSettings.MUSIC_CANYON;
         LinearLayout row = setting(musicOptions);
         if (canyon) action(row, R.string.canyon_browser,
@@ -710,6 +728,11 @@ public class MainActivity extends AppCompatActivity {
 
     private LinearLayout selector(LinearLayout parent, int title, int help, int selected, int labels,
                                   int[] values, IntConsumer onSelected) {
+        return selector(parent, title, help, selected, getResources().getStringArray(labels), values, onSelected);
+    }
+
+    private LinearLayout selector(LinearLayout parent, int title, int help, int selected, String[] options,
+                                  int[] values, IntConsumer onSelected) {
         LinearLayout row = setting(parent);
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
@@ -724,7 +747,6 @@ public class MainActivity extends AppCompatActivity {
         line.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
         row.addView(line, fullWidth());
         helper(row, help);
-        String[] options = getResources().getStringArray(labels);
         int[] current = {0};
         for (int i = 0; i < values.length; i++) if (values[i] == selected) current[0] = i;
         valueText.setText(options[current[0]]);

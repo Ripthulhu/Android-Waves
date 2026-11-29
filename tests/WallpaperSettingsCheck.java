@@ -39,7 +39,43 @@ public final class WallpaperSettingsCheck {
         check(defaults.musicVisualizer == WallpaperSettings.MUSIC_CANYON
                 && CanyonPresets.name(defaults.canyonGroup, defaults.canyonPreset).equals("Voyage 01"),
                 "Music starts with Canyon's Voyage 01");
+        int current = WallpaperSettings.MUSIC_OFF;
+        boolean[] unavailable = new boolean[WallpaperSettings.MUSIC_MODES.length];
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            if (mode == WallpaperSettings.MUSIC_OFF) continue;
+            current = WallpaperSettings.nextVisualizer(current, unavailable);
+            check(current == mode, "Three-finger taps should visit each visualizer in settings order");
+        }
+        check(WallpaperSettings.nextVisualizer(current, unavailable) == WallpaperSettings.MUSIC_WAVE,
+                "Cycling past the last visualizer should wrap to the first");
+        unavailable[WallpaperSettings.MUSIC_WAVE] = unavailable[WallpaperSettings.MUSIC_CANYON] = true;
+        check(WallpaperSettings.nextVisualizer(current, unavailable) == WallpaperSettings.MUSIC_GAIA,
+                "Cycling should skip unavailable visualizers across the wrap");
+        java.util.Arrays.fill(unavailable, true);
+        check(WallpaperSettings.nextVisualizer(current, unavailable) == current,
+                "Keep the selection when every renderer is unavailable");
         Map<String, Object> visualizer = new HashMap<>();
+        int variations = 0;
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            int count = WallpaperSettings.variantCount(mode);
+            variations += count;
+            if (count > 0) {
+                check(defaults.musicVariant(mode) == 0, "Each family starts on its first variation");
+                visualizer.put(WallpaperSettings.variantKey(mode), count - 1);
+            }
+        }
+        check(variations == 33 && WallpaperSettings.variantCount(WallpaperSettings.MUSIC_FILAMENTS) == 0,
+                "The six add-on families and the original Filaments selection must coexist");
+        WallpaperSettings selections = read(visualizer);
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            int count = WallpaperSettings.variantCount(mode);
+            if (count > 0) check(selections.musicVariant(mode) == count - 1, "Variation lost on reload: " + mode);
+        }
+        String fibre = WallpaperSettings.variantKey(WallpaperSettings.MUSIC_FIBRE);
+        visualizer.put(fibre, 42);
+        check(read(visualizer).musicVariant(WallpaperSettings.MUSIC_FIBRE) == 5, "Invalid variation must stay in range");
+        visualizer.put(fibre, "6");
+        check(read(visualizer).musicVariant(WallpaperSettings.MUSIC_FIBRE) == 0, "Invalid type must use variation one");
         check(!defaults.canyonSmoothTerrain && defaults.canyonFocusSamples == 4, "Keep the original Canyon quality on upgrade");
         visualizer.put(WallpaperSettings.CANYON_FOCUS_SAMPLES, 12);
         check(!read(visualizer).canyonSmoothTerrain && read(visualizer).canyonFocusSamples == 12,

@@ -1,9 +1,11 @@
 package org.lgxmb.wallpaper;
 
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 public final class CanyonTerrainCheck {
     public static void main(String[] args) {
+        checkSurfaceDetail();
         CanyonTerrain low = new CanyonTerrain(), high = new CanyonTerrain();
         float[] stereo = new float[128];
         // The bass bins meet at the two outer walls. Treble meets in the centre.
@@ -53,6 +55,25 @@ public final class CanyonTerrainCheck {
             require(CanyonPresets.otherGroup(g) != g, "group gesture changes groups");
             require(CanyonPresets.randomIndex(g) < CanyonPresets.count(g), "preset range");
         }
+    }
+
+    private static void checkSurfaceDetail() {
+        int size = 128;
+        ByteBuffer normals = CanyonRenderer.surfaceNormals(size);
+        double total = 0;
+        for (int line = 0; line < size; line++) {
+            double across = 0, along = 0;
+            for (int i = 0; i < size; i++) {
+                double dx = (normals.get(2 * (i * size + line)) & 255) - 127.5;
+                double dy = (normals.get(2 * (line * size + i) + 1) & 255) - 127.5;
+                across += dx * dx;
+                along += dy * dy;
+            }
+            require(Math.min(across, along) > 9 * size, "Canyon grain contains a flat grid line");
+            total += across + along;
+        }
+        double rms = Math.sqrt(total / (2 * size * size));
+        require(rms > 9 && rms < 10.3, "Canyon ripple contrast outside captured range");
     }
 
     private static void checkSlowStart() {

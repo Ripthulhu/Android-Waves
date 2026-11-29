@@ -84,7 +84,7 @@ highp vec2 fxaaUV() {
   return vUV+normalStep*blend;
 }
 vec3 displayColour(vec3 rgb) {
-  return (uHdr?max(rgb,vec3(0.0)):clamp(rgb,0.0,1.0))*uBrightness;
+  return max(rgb,vec3(0.0))*uBrightness;
 }
 void main() {
   highp vec2 backdropUV=vUV+(vUV-.5)*uBackdropCrop.xy+vec2(uBackdropCrop.z,0);
@@ -131,7 +131,6 @@ void main() {
     float room=1.0-knee;
     c*=(knee+room*(1.0-exp(-(peak-knee)/room)))/max(peak,0.000001);
   }
-  if(!uHdr) c=clamp(c,0.0,1.0);
   c=c*ambient.x+vec3(ambient.y);
   // Separate the completed wave contribution from the decorated backdrop.
   // Filtering and tone mapping stay unchanged; equal gains dim the original

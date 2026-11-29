@@ -13,8 +13,12 @@ android {
         minSdk 26
         targetSdk 37
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 42
-        versionName '0.5.23'
+        versionCode 43
+        versionName '0.5.24'
+    }
+
+    androidResources {
+        noCompress += "ktx" // Gaia maps are mapped directly from the APK.
     }
 
     compileOptions {

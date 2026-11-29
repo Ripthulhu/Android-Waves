@@ -6,9 +6,7 @@ final class CanyonCamera {
     final float[] eye = new float[3], forward = new float[3], right = new float[3], up = new float[3];
 
     void place(float[] p, float aspect, float tiltX, float tiltY) {
-        float x = p[3] - p[0], z = p[5] - p[2];
-        double yaw = Math.atan2(x, z);
-        double pitch = Math.atan2(p[4] - p[1], Math.hypot(x, z));
+        double yaw = p[CanyonPresets.YAW], pitch = p[CanyonPresets.PITCH];
         float sy = (float) Math.sin(yaw), cy = (float) Math.cos(yaw);
         float sp = (float) Math.sin(pitch), cp = (float) Math.cos(pitch);
         eye[0] = p[0] + cy * 2f * tiltX;

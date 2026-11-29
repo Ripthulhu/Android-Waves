@@ -30,13 +30,13 @@ public final class WaveWallpaperService extends WallpaperService {
 
     private final class WaveEngine extends Engine {
         private WaveRenderHost host;
-        private TwoFingerTap tap;
+        private MultiFingerTap tap;
 
         @Override public void onCreate(SurfaceHolder holder) {
             super.onCreate(holder);
             holder.setFormat(PixelFormat.OPAQUE);
             setOffsetNotificationsEnabled(true);
-            tap = new TwoFingerTap(ViewConfiguration.get(WaveWallpaperService.this).getScaledTouchSlop());
+            tap = new MultiFingerTap(ViewConfiguration.get(WaveWallpaperService.this).getScaledTouchSlop());
             setTouchEventsEnabled(!isPreview());
             Context displayContext = Build.VERSION.SDK_INT >= 29 ? getDisplayContext() : WaveWallpaperService.this;
             Display screen = ((WindowManager) displayContext.getSystemService(WINDOW_SERVICE)).getDefaultDisplay();
@@ -51,14 +51,15 @@ public final class WaveWallpaperService extends WallpaperService {
         }
 
         @Override public void onTouchEvent(MotionEvent event) {
-            if (tap.onTouchEvent(event) == 2 && canTapWallpaper()) host.onWallpaperTap(true);
+            int fingers = tap.onTouchEvent(event);
+            if (fingers >= 2 && canTapWallpaper()) host.onTap(fingers);
         }
 
         @Override public Bundle onCommand(String action, int x, int y, int z, Bundle extras,
                                           boolean resultRequested) {
             // Some launchers send a primary tap as the final finger of a multi-touch gesture lifts.
             if (WallpaperManager.COMMAND_TAP.equals(action) && !tap.multiple() && canTapWallpaper()) {
-                host.onWallpaperTap(false);
+                host.onTap(1);
             }
             return super.onCommand(action, x, y, z, extras, resultRequested);
         }

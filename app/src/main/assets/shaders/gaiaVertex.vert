@@ -5,7 +5,7 @@ uniform float uDistance;
 uniform vec3 uProjection; // current aperture and the horizontal limit for portrait reframing
 uniform vec2 uSunAngles;
 uniform bool uFollowSun;
-out vec3 vEye, vRay;
+out vec3 vEye, vRay, vStarRay;
 flat out vec3 vRight, vUp, vSun;
 
 void main() {
@@ -30,5 +30,7 @@ void main() {
         ray.x += sign(center)*shift;
     }
     vRay = forward + ray.x*vRight + ray.y*vUp;
+    // Gaia's star camera keeps its own 42.5 degree vertical field as Earth zooms.
+    vStarRay = forward + (vRay - forward) * (tan(radians(42.5) * .5) / uProjection.y);
     gl_Position = vec4(screen, 0.0, 1.0);
 }

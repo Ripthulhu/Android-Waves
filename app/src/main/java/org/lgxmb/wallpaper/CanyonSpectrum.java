@@ -88,6 +88,7 @@ final class CanyonSpectrum {
         }
         for (int i = 0; i < magnitude.length; i++)
             magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) / N;
+        if (output.length >= MusicBands.SNAPSHOT_SIZE) MusicBands.measure(magnitude, output);
         for (int i = 0; i < smooth.length; i++) {
             if (!needed[i]) continue;
             float sum = 0;

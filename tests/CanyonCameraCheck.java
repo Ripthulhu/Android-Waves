@@ -1,8 +1,13 @@
 package org.lgxmb.wallpaper;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+
 public final class CanyonCameraCheck {
-    public static void main(String[] args) {
-        float[] preset = {0, 10, 30, 0, 10, 110, 20, 60};
+    public static void main(String[] args) throws Exception {
+        float[] preset = Arrays.copyOf(new float[]{0, 10, 30, 0, 10, 110, 20, 60}, CanyonPresets.SIZE);
+        CanyonPresets.prepare(preset);
         CanyonCamera camera = new CanyonCamera();
         for (float aspect : new float[]{.45f, 16f / 9f, 2992f / 1344f}) {
             camera.place(preset, aspect, 0, 0);
@@ -19,7 +24,8 @@ public final class CanyonCameraCheck {
                 require(Math.abs(1 - dot(camera.up, camera.up)) < .00001f, "normalized camera");
             }
         }
-        float[][] rows = new float[35][2];
+        checkStockTransitions(CanyonPresets.read(Files.readString(Path.of("app/src/main/assets/canyon-presets.csv"))));
+        float[][] rows = new float[35][CanyonPresets.SIZE];
         for (int group = 0; group < CanyonPresets.GROUP_NAMES.length; group++) {
             for (int i = 0; i < CanyonPresets.count(group); i++) {
                 int row = CanyonPresets.row(group, i);
@@ -78,6 +84,41 @@ public final class CanyonCameraCheck {
         require(advance(flight, rows, 3, 1, 5) == CanyonPresets.row(3, 1), "changed starting preset overrides gesture");
     }
 
+    private static void checkStockTransitions(float[][] rows) {
+        CanyonCamera camera = new CanyonCamera();
+        for (int[] pair : new int[][]{{3, 2, 3, 9}, {3, 9, 3, 0}, {3, 0, 3, 1}, {5, 2, 3, 1}}) {
+            CanyonFlight flight = new CanyonFlight();
+            camera.place(flight.sample(rows, pair[0], pair[1], 0), 2, 0, 0);
+            int frames = pair[0] == pair[2] ? 240 : 300;
+            for (int frame = 0; frame < frames; frame++) {
+                float x = camera.right[0], z = camera.right[2];
+                float[] pose = flight.sample(rows, pair[2], pair[3], 1f / 60);
+                camera.place(pose, 2, 0, 0);
+                require(x * camera.right[0] + z * camera.right[2] > Math.cos(Math.toRadians(1.2)),
+                        "preset turn should stay smooth at 60 fps");
+            }
+            float[] target = rows[CanyonPresets.row(pair[2], pair[3])];
+            require(Math.abs(camera.right[2] + Math.sin(target[CanyonPresets.YAW])) < .00001,
+                    "finish on the authored heading");
+        }
+
+        CanyonFlight flight = new CanyonFlight();
+        float[] pose = flight.sample(rows, 1, 2, 0);
+        float[] previous = new float[3];
+        for (int frame = 0; frame <= 240; frame++) {
+            for (int c = 0; c < 3; c++) {
+                float value = CanyonPalette.reflection(pose, c, 0);
+                require(frame == 0 || Math.abs(value - previous[c]) < .012, "Bir B 04 reflection flash");
+                previous[c] = value;
+            }
+            pose = flight.sample(rows, 1, 3, 1f / 60);
+        }
+        for (float[] row : rows) for (int c = 0; c < 3; c++) {
+            double stock = (Math.pow(0, row[8 + c]) * row[11] + row[12]) * row[45];
+            require(CanyonPalette.reflection(row, c, 0) == (float) stock, "retain settled reflection");
+        }
+    }
+
     private static void checkSteeringRange(float[] preset, float aspect) {
         float[] pose = preset.clone();
         CanyonCamera camera = new CanyonCamera();
@@ -99,6 +140,7 @@ public final class CanyonCameraCheck {
     private static void checkPhoneTilt(float[] preset, float aspect) {
         float[] steep = preset.clone();
         steep[4] = 745; // Some Volvic shots look almost straight up.
+        CanyonPresets.prepare(steep);
         for (float[] pose : new float[][] {preset, steep}) {
             for (boolean sideways : new boolean[] {true, false}) {
                 double full = screenShift(pose, aspect, sideways, 1);

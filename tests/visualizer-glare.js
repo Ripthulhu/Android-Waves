@@ -1,4 +1,4 @@
-function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader, copyShader, blurShader) {
+function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader, copyShader, blurShader, gaiaSeedShader) {
     const draw = (dest, width, height) => {
         gl.bindFramebuffer(gl.FRAMEBUFFER, dest.framebuffer);
         gl.viewport(0, 0, width, height);
@@ -28,6 +28,68 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             draw(image, width, height);
         }
     };
+    // A dimmed Gaia shot keeps its halo in proportion. A negative threshold still leaves black space black.
+    const gaiaSeed = program(vertex, gaiaSeedShader);
+    const colour = make(1, 1, gl.RGBA16F), mask = make(1, 1, gl.RGBA16F);
+    for (const [level, gain, threshold, expected] of [[0, 1, -.35, 0], [.4, 1, .55, 0],
+            [.5, 1, .05, .025], [1, 1, .55, .1125], [.25, .25, .55, .028125]]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, colour.framebuffer);
+        gl.clearBufferfv(gl.COLOR, 0, [level, level, level, 0]);
+        bind(0, colour);
+        gl.uniform1i(gaiaSeed('uGaia'), 1);
+        gl.uniform1i(gaiaSeed('uHorizontal'), 1);
+        gl.uniform1f(gaiaSeed('uFootprint'), 1);
+        gl.uniform1f(gaiaSeed('uWhite'), gain);
+        gl.uniform1f(gaiaSeed('uThreshold'), threshold);
+        draw(mask, 1, 1);
+        const rgba = new Float32Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+        if (Math.abs(rgba[0] - expected) > .0001) throw Error('Gaia glare seed changed: ' + rgba);
+    }
+    // Move the Earth's silhouette across a solar footprint. The direct source belongs to one level.
+    const sky = make(4,1,gl.RGB10_A2), strip = make(1,1,gl.RGB10_A2);
+    for (const visible of [0,1,2,3,4]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer);
+        gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0,0,visible,1);
+        gl.clearBufferfv(gl.COLOR,0,[.8,.6,.4,1]);
+        gl.disable(gl.SCISSOR_TEST);
+        bind(0,sky);
+        gl.uniform1i(gaiaSeed('uHorizontal'),1);
+        gl.uniform1f(gaiaSeed('uWhite'),1);
+        gl.uniform1f(gaiaSeed('uFootprint'),4);
+        draw(strip,1,1);
+        bind(0,strip);
+        gl.uniform1i(gaiaSeed('uHorizontal'),0);
+        gl.uniform1f(gaiaSeed('uFootprint'),1);
+        for (const solarGain of [0,3.4]) {
+            gl.uniform1f(gaiaSeed('uSunGain'),solarGain);
+            draw(mask,1,1);
+            const rgba = new Float32Array(4);
+            gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+            for (const [ch,light] of [.8,.6,.4].entries()) {
+                const expected = solarGain ? visible/4*light : 0;
+                if (Math.abs(rgba[ch]-expected) > .002) throw Error('Gaia eclipse seed: '+rgba);
+            }
+        }
+    }
+    // A bright brush backdrop stays unchanged when the music drives the glow.
+    gl.uniform1i(gaiaSeed('uGaia'), 0);
+    gl.uniform1i(gaiaSeed('uBrushesOnly'), 1);
+    gl.uniform1i(gaiaSeed('uHorizontal'), 1);
+    gl.uniform1f(gaiaSeed('uFootprint'), 1);
+    gl.uniform1f(gaiaSeed('uWhite'), 1);
+    gl.uniform1f(gaiaSeed('uThreshold'), .183333);
+    for (const coverage of [0, .6, 1]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, colour.framebuffer);
+        gl.clearBufferfv(gl.COLOR, 0, [.68, .49, .42, coverage]);
+        bind(0, colour);
+        draw(mask, 1, 1);
+        const rgba = new Float32Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+        if (Math.abs(rgba[0] - coverage*(.68-.183333)) > .001) throw Error('Brush glare coverage changed: '+rgba);
+    }
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
     // Move slender crests and single-pixel glints through integer and fractional reduction footprints.
@@ -120,9 +182,8 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     if (at(middle + 5, middle, 0) > .0001 || at(middle + 5, middle, 2) < .002) {
         throw Error('Purple Wave blur lost the wider blue halo');
     }
-    for (const earth of [false, true]) {
-        const width = earth ? 96 : 192, height = earth ? 192 : 96;
-        const halfFloat = earth;
+    for (const halfFloat of [false, true]) {
+        const width = halfFloat ? 96 : 192, height = halfFloat ? 192 : 96;
         const format = halfFloat ? gl.RGBA16F : gl.RGBA8;
         const scene = make(width, height, format);
         gl.clearBufferfv(gl.COLOR, 0, [.15, .15, .15, .75]);
@@ -133,26 +194,25 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
 
         const down = program(vertex, downShader);
         const levels = [];
-        const count = earth ? 8 : 6;
+        const count = 6;
         for (let i = 0; i < count; i++) {
-            const w = Math.max(1, width >> (earth ? i : i + 2));
-            const h = Math.max(1, height >> (earth ? i : i + 2));
+            const w = Math.max(1, width >> (i + 2));
+            const h = Math.max(1, height >> (i + 2));
             const image = make(w, h, format);
             gl.uniform2f(down('uStep'), .33 / w, .33 / h);
-            gl.uniform2f(down('uKnee'), earth ? .62 : .38, earth ? .92 : .68);
+            gl.uniform2f(down('uKnee'), .38, .68);
             gl.uniform2i(down('uSeedSize'), i ? 0 : w, i ? 0 : h);
             gl.uniform1f(down('uGain'), 1);
             bind(0, i ? levels[i - 1].image : scene);
             draw(image, w, h);
             levels.push({image, width: w, height: h});
         }
-        if (!earth) blurLevels(levels, format);
+        blurLevels(levels, format);
         const combined = make(width / 2, height / 2, format);
         const sum = program(vertex, sumShader);
-        gl.uniform1iv(sum('uLevels[0]'), Int32Array.from({length: 8}, (_, i) => i));
-        gl.uniform1fv(sum('uWeight[0]'), Float32Array.from({length: 8}, () => .25 / count));
-        gl.uniform1i(sum('uWide'), earth);
-        for (let i = 0; i < 8; i++) bind(i, levels[Math.min(i, count - 1)].image);
+        gl.uniform1iv(sum('uLevels[0]'), Int32Array.from({length: count}, (_, i) => i));
+        gl.uniform1fv(sum('uWeight[0]'), Float32Array.from({length: count}, () => .25 / count));
+        for (let i = 0; i < count; i++) bind(i, levels[i].image);
         draw(combined, width / 2, height / 2);
 
         program(vertex, copyShader);

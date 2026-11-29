@@ -3,12 +3,19 @@
 precision highp float;
 precision highp sampler2D;
 uniform sampler2D uScene;
-uniform bool uSdr;
+uniform vec4 uBackdropFrame;
 in vec2 vUV;
 layout(location=0) out vec4 pixel;
 
 #include "displayColour.glsl"
 
 void main() {
-    pixel = displayColour(texture(uScene, vUV).rgb, uSdr);
+    vec3 scene;
+    if (uBackdropFrame.w > 0.) {
+        vec2 uv = vUV + (vUV - .5) * uBackdropFrame.xy + vec2(uBackdropFrame.z, 0.);
+        scene = texture(uScene, uv).rgb * (uBackdropFrame.w - 1.);
+    } else {
+        scene = texture(uScene, vUV).rgb;
+    }
+    pixel = displayColour(scene);
 }

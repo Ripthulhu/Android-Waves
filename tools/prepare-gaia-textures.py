@@ -6,23 +6,36 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urljoin
 from urllib.request import urlopen
 
 from PIL import Image, ImageDraw
 
 NASA = "https://assets.science.nasa.gov/content/dam/science/esd/eo/"
 MAPS = [
-    ("surface", "images/bmng/bmng-base/july/world.200407.3x5400x2700.jpg", 2048),
-    ("clouds", "content-feature/bluemarble/images/cloud_combined_2048.jpg", 2048),
-    ("cities", "images/imagerecords/0/896/earth_lights_lrg.jpg", 1024),
+    ("surface", "images/bmng/bmng-base/july/world.200407.3x21600x10800.jpg", 8192),
+    ("clouds", "https://raw.githubusercontent.com/voltura/voltura-worlds/"
+               "065414079f6d4f6294d32a9806fec27e516ef47c/assets/orbit/earth-clouds-8192.tif", 4096),
+    ("cities", "images/imagerecords/144000/144897/BlackMarble_2016_3km_gray.jpg", 8192),
 ]
 NATURAL_EARTH = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/"
+# NASA's full July composite exceeds Pillow's default input limit.
+Image.MAX_IMAGE_PIXELS = 21600 * 10800
 
 
-def nasa_map(name, source, width):
-    with urlopen(NASA + source, timeout=60) as response:
-        image = Image.open(io.BytesIO(response.read())).convert("RGB" if name == "surface" else "L")
-    return image.resize((width, width // 2), Image.Resampling.LANCZOS)
+def nasa_map(name, source, width, source_directory=None):
+    if source_directory is None:
+        with urlopen(urljoin(NASA, source), timeout=120) as response:
+            original = io.BytesIO(response.read())
+    else:
+        original = source_directory / Path(source).name
+    size = (width, width // 2)
+    with Image.open(original) as image:
+        if image.width < width or image.width != 2 * image.height:
+            raise ValueError(f"Expected a global map at least {width} pixels wide: {source}")
+        mode = "RGB" if name == "surface" else "L"
+        image.draft(mode, size)
+        return image.convert(mode).resize(size, Image.Resampling.LANCZOS)
 
 
 def water_map(width, source_directory=None):
@@ -66,10 +79,11 @@ def encode(encoder, output, scratch, name, image):
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("etc1tool", help="path to etc1tool in Android SDK platform-tools")
-    encoder = args.parse_args().etc1tool
+    args.add_argument("--source-dir", type=Path, help="read downloaded NASA images, land.geojson and lakes.geojson here")
+    options = args.parse_args()
     output = Path(__file__).resolve().parents[1] / "app/src/main/assets/gaia"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for name, source, width in MAPS:
-            encode(encoder, output, Path(tmp), name, nasa_map(name, source, width))
-        encode(encoder, output, Path(tmp), "water", water_map(2048))
+            encode(options.etc1tool, output, Path(tmp), name, nasa_map(name, source, width, options.source_dir))
+        encode(options.etc1tool, output, Path(tmp), "water", water_map(4096, options.source_dir))

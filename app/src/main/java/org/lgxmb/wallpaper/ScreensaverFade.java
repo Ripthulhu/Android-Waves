@@ -39,11 +39,16 @@ final class ScreensaverFade {
 
     boolean isFading() { return elapsedMillis < durationMillis; }
 
+    void finish() {
+        elapsedMillis = durationMillis;
+        background = targetBackground; wave = targetWave; sparkles = targetSparkles;
+    }
+
     void advance(float seconds) {
         if (!isFading() || !(seconds > 0) || !Float.isFinite(seconds)) return;
         elapsedMillis = Math.min(durationMillis, elapsedMillis + (double) seconds * 1000);
         if (elapsedMillis == durationMillis) {
-            background = targetBackground; wave = targetWave; sparkles = targetSparkles;
+            finish();
             return;
         }
         float progress = (float) (elapsedMillis / durationMillis);

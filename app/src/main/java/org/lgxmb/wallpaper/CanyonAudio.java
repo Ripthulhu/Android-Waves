@@ -7,7 +7,6 @@ import android.content.pm.PackageManager;
 import android.media.audiofx.Visualizer;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.SystemClock;
 import android.util.Log;
 import java.util.Arrays;
 
@@ -16,27 +15,35 @@ final class CanyonAudio {
     private static Capture shared;
     private final Context context;
     private Capture capture;
+    private boolean frameRateAudio;
 
     CanyonAudio(Context context) {
         this.context = context.getApplicationContext();
     }
 
-    void setListening(boolean enabled) {
-        if (enabled == (capture != null)) return;
-        if (!enabled) {
+    void listenFor(int mode) {
+        if (!WallpaperSettings.usesSpectrum(mode)) {
             stop();
             return;
         }
+        boolean fast = WallpaperSettings.variantCount(mode) > 0;
+        if (capture != null && frameRateAudio == fast) return;
         synchronized (CanyonAudio.class) {
             if (shared == null) shared = new Capture(context);
-            capture = shared;
-            if (++capture.users == 1) capture.schedule(0);
+            if (capture == null) {
+                capture = shared;
+                if (++capture.users == 1) capture.schedule(0);
+            }
+            if (frameRateAudio != fast) capture.fastUsers += fast ? 1 : -1;
+            frameRateAudio = fast;
         }
     }
 
     void stop() {
         if (capture == null) return;
         synchronized (CanyonAudio.class) {
+            if (frameRateAudio) capture.fastUsers--;
+            frameRateAudio = false;
             if (--capture.users == 0) capture.schedule(0);
             capture = null;
         }
@@ -44,17 +51,19 @@ final class CanyonAudio {
 
     void snapshot(float[] output) {
         if (capture == null) Arrays.fill(output, 0);
-        else capture.snapshot(output);
+        else capture.history.read(System.nanoTime(), 0, output);
     }
+
+    MusicSnapshots history() { return frameRateAudio ? capture.history : null; }
 
     private static final class Capture implements Runnable {
         private final Context context;
         private final HandlerThread thread = new HandlerThread("Canyon audio");
         private final Handler handler;
         private final CanyonSpectrum spectrum = new CanyonSpectrum();
-        private final float[] bands = new float[128], next = new float[128];
-        private int users;
-        private long lastCapture;
+        private final MusicSnapshots history = new MusicSnapshots();
+        private final float[] next = new float[MusicBands.SNAPSHOT_SIZE];
+        private int users, fastUsers;
         private Visualizer effect;
         private byte[] samples;
         private int sampleRate;
@@ -91,10 +100,7 @@ final class CanyonAudio {
                     int status = effect.getWaveForm(samples);
                     if (status != Visualizer.SUCCESS) throw new IllegalStateException("Waveform read returned " + status);
                     spectrum.analyze(samples, sampleRate, next);
-                    synchronized (this) {
-                        System.arraycopy(next, 0, bands, 0, bands.length);
-                        lastCapture = SystemClock.elapsedRealtime();
-                    }
+                    history.record(System.nanoTime(), next);
                     if (!reportedSignal) for (float band : next) {
                         if (band > .01f) {
                             Log.d("CanyonAudio", "Receiving music levels");
@@ -114,7 +120,8 @@ final class CanyonAudio {
                 retryDelay = Math.min(5000, retryDelay * 2);
             }
             synchronized (CanyonAudio.class) {
-                schedule(users == 0 ? 0 : delay);
+                // The add-on samples its layer inputs on a 60 Hz clock.
+                schedule(users == 0 ? 0 : effect != null && fastUsers > 0 ? 16 : delay);
             }
         }
 
@@ -151,12 +158,7 @@ final class CanyonAudio {
             }
             samples = null;
             reportedSignal = false;
-            synchronized (this) { lastCapture = 0; }
-        }
-
-        synchronized void snapshot(float[] output) {
-            if (lastCapture == 0 || SystemClock.elapsedRealtime() - lastCapture > 250) Arrays.fill(output, 0);
-            else System.arraycopy(bands, 0, output, 0, bands.length);
+            history.clear();
         }
     }
 }

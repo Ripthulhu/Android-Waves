@@ -30,7 +30,7 @@ final class CanyonRenderer {
     private final WaveRenderer.Target[] cones = new WaveRenderer.Target[4];
     private final WaveRenderer.Target[] history = new WaveRenderer.Target[2];
     private final int[] depth = new int[1];
-    private final int[] mipFramebuffers = new int[4];
+    private final WaveRenderer.Target[] downsampled = new WaveRenderer.Target[4];
     private static final int[] DEPTH_ATTACHMENT = {GL_DEPTH_ATTACHMENT};
     private int latest = -1;
     private long lastDrawNs;
@@ -47,22 +47,15 @@ final class CanyonRenderer {
     private int joinedRows;
     private boolean smoothTerrain;
     private int focusSamples;
-    private int allocatedMip;
 
-    CanyonRenderer(WaveRenderer renderer, AssetManager assets, CanyonTerrain terrain, int colourFormat, boolean hdr) {
+    CanyonRenderer(WaveRenderer renderer, AssetManager assets, CanyonTerrain terrain, int colourFormat,
+                   WaveRenderer.Output output, boolean eightBitOutput) {
         this.terrain = terrain;
         this.colourFormat = colourFormat;
         opaqueFormat = colourFormat == GL_RGBA8 ? GL_RGB10_A2 : colourFormat;
         try {
             String data = new String(WaveRenderer.read(assets, "canyon-presets.csv"), StandardCharsets.UTF_8);
-            String[] lines = data.trim().split("\n");
-            int columns = lines[0].split(",").length;
-            presets = new float[lines.length - 1][columns - 1];
-            for (int n = 0; n < presets.length; n++) {
-                String[] values = lines[n + 1].split(",");
-                if (values.length != columns) throw new IllegalStateException("Incomplete Canyon preset " + n);
-                for (int i = 0; i < columns - 1; i++) presets[n][i] = Float.parseFloat(values[i + 1]);
-            }
+            presets = CanyonPresets.read(data);
             program = renderer.program(assets, "canyonTerrain.vert", "canyonTerrain.frag");
             finish = renderer.program(assets, "fullscreenVertex.vert", "canyonFinish.frag");
             downsample = renderer.program(assets, "fullscreenVertex.vert", "canyonDownsample.frag");
@@ -79,7 +72,8 @@ final class CanyonRenderer {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         createSurfaceDetail();
         glGenVertexArrays(1, vao, 0);
-        glGenRenderbuffers(1, depth, 0);
+        focusFilter.use();
+        focusFilter.i("fullResolution", 2);
         finish.use();
         finish.i("terrainImage", 0);
         finish.i("previousFrame", 1);
@@ -89,17 +83,18 @@ final class CanyonRenderer {
         finish.i("cone2", 5);
         finish.i("cone3", 6);
         finish.f("uWideGamut", 1f);
+        finish.i("uEightBitOutput", eightBitOutput ? 1 : 0);
         program.use();
         program.i("heights", 0);
         program.i("surfaceDetail", 1);
         program.i("surfacePalette", 2);
-        setHdr(hdr);
+        setOutput(output);
     }
 
-    void setHdr(boolean hdr) {
+    void setOutput(WaveRenderer.Output output) {
         latest = -1;
         finish.use();
-        finish.i("uSdr", hdr ? 0 : 1);
+        finish.i("uOutput", output.ordinal());
     }
 
     private void createSurfaceDetail() {
@@ -119,44 +114,52 @@ final class CanyonRenderer {
         }
     }
 
-    private static ByteBuffer surfaceNormals(int size) {
+    static ByteBuffer surfaceNormals(int size) {
         float[] height = new float[size * size];
-        float[] amplitude = {1f, .56f, .19f, .05f};
+        float[] layer = new float[height.length];
+        float[] amplitude = {1f, .41f, .25f, .08f};
         int seed = 7;
         for (int band = 0; band < amplitude.length; band++) {
-            int cells = 8 << band, step = size / cells;
+            int cells = 8 << band;
             float[] knots = new float[cells * cells];
             for (int i = 0; i < knots.length; i++) {
                 seed = seed * 1664525 + 1013904223;
                 knots[i] = (seed >>> 8) / 16777216f - .5f;
             }
-            for (int y = 0; y < size; y++) {
-                int row = y / step * cells, nextRow = (row + cells) % knots.length;
-                float v = (y % step) / (float) step;
-                v = v * v * (3 - 2 * v);
-                for (int x = 0; x < size; x++) {
-                    int column = x / step, nextColumn = (column + 1) % cells;
-                    float u = (x % step) / (float) step;
-                    u = u * u * (3 - 2 * u);
-                    float top = knots[row + column] * (1 - u) + knots[row + nextColumn] * u;
-                    float bottom = knots[nextRow + column] * (1 - u) + knots[nextRow + nextColumn] * u;
-                    height[y * size + x] += amplitude[band] * (top * (1 - v) + bottom * v);
-                }
-            }
+            float[] horizontal = new float[cells * size];
+            expandDetailRows(knots, cells, size, horizontal);
+            expandDetailRows(horizontal, cells, size, layer);
+            for (int i = 0; i < height.length; i++) height[i] += amplitude[band] * layer[i];
         }
         ByteBuffer normals = ByteBuffer.allocateDirect(size * size * 2);
         int wrap = size - 1;
-        // Both slopes come from the same periodic height field. The gain keeps the old contrast.
+        // The captured normal map has an RMS spread of 9.6 code values in its slope channels.
         for (int y = 0; y < size; y++) {
             for (int x = 0; x < size; x++) {
                 float dx = height[y * size + ((x - 1) & wrap)] - height[y * size + ((x + 1) & wrap)];
                 float dy = height[((y - 1) & wrap) * size + x] - height[((y + 1) & wrap) * size + x];
-                normals.put((byte) Math.round(127.5f + 116.55f * dx));
-                normals.put((byte) Math.round(127.5f + 116.55f * dy));
+                normals.put((byte) Math.round(127.5f + 212f * dx));
+                normals.put((byte) Math.round(127.5f + 212f * dy));
             }
         }
         normals.flip();
         return normals;
+    }
+
+    // A periodic quadratic spline carries slope across each knot. Transpose for the second axis.
+    private static void expandDetailRows(float[] source, int cells, int size, float[] output) {
+        int rows = source.length / cells, step = size / cells;
+        for (int x = 0; x < size; x++) {
+            int cell = x / step;
+            int left = (cell + cells - 1) % cells, right = (cell + 1) % cells;
+            float t = (x % step) / (float) step;
+            float a = .5f * (1 - t) * (1 - t), c = .5f * t * t;
+            for (int row = 0; row < rows; row++) {
+                int base = row * cells;
+                output[x * rows + row] = a * source[base + left]
+                        + (1 - a - c) * source[base + cell] + c * source[base + right];
+            }
+        }
     }
 
     void setPreset(int newGroup, int newIndex) {
@@ -203,15 +206,9 @@ final class CanyonRenderer {
     void resize(int w, int h) {
         if (image != null && image.width == w && image.height == h) return;
         releaseTargets();
-        int levels = Math.min(mipFramebuffers.length + 1, 32 - Integer.numberOfLeadingZeros(Math.max(w, h)));
-        image = new WaveRenderer.Target(w, h, colourFormat, levels);
-        allocatedMip = levels - 1;
-        glGenFramebuffers(allocatedMip, mipFramebuffers, 0);
-        for (int level = 1; level <= allocatedMip; level++) {
-            glBindFramebuffer(GL_FRAMEBUFFER, mipFramebuffers[level - 1]);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.texture, level);
-        }
+        image = new WaveRenderer.Target(w, h, colourFormat);
         image.bind();
+        glGenRenderbuffers(1, depth, 0);
         glBindRenderbuffer(GL_RENDERBUFFER, depth[0]);
         glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth[0]);
@@ -293,13 +290,13 @@ final class CanyonRenderer {
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (SIZE - joinedRows) * (SIZE - 1));
         glDisable(GL_DEPTH_TEST);
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, DEPTH_ATTACHMENT, 0);
-        int texture = finishFrame(p, dt, destination, skyRed, skyGreen, skyBlue);
+        int texture = finishFrame(p, frame, dt, destination, skyRed, skyGreen, skyBlue, terrainGain);
         glBindVertexArray(0);
         return texture;
     }
 
-    private int finishFrame(float[] p, float dt, WaveRenderer.Target destination,
-                            float skyRed, float skyGreen, float skyBlue) {
+    private int finishFrame(float[] p, long frame, float dt, WaveRenderer.Target destination,
+                            float skyRed, float skyGreen, float skyBlue, float terrainGain) {
         boolean trails = p[34] > 0;
         if (trails) prepareHistory();
         else discardHistory();
@@ -316,8 +313,8 @@ final class CanyonRenderer {
             int coneWidth = focusSamples == 12 ? 512 : 384;
             int maskMip = seedMip(MASK_WIDTH), coneMip = seedMip(coneWidth);
             generateFocusMips(coneMip);
-            filterFocus(maskMip, skyRed, skyGreen, skyBlue, trails);
-            filterColour(coneWidth, coneMip);
+            filterFocus(seedTexture(maskMip), skyRed, skyGreen, skyBlue, trails);
+            filterColour(coneWidth, seedTexture(coneMip));
         }
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, focusMask == null ? image.texture : focusMask.texture);
@@ -339,7 +336,10 @@ final class CanyonRenderer {
         float frames = Math.min(.1f, dt) * 60;
         float retention = trails && latest >= 0 && frames > 0 ? (float) Math.pow(p[34], frames) : 0;
         finish.f("retention", retention);
-        if (trails) finish.f3("skyColour", skyRed, skyGreen, skyBlue);
+        finish.f3("skyColour", skyRed, skyGreen, skyBlue);
+        // Stock shifts a 128-square grain tile each tick. Share the phase across surfaces and refresh rates.
+        int grainSeed = (int) (frame / 16_666_667L) * 0x9e3779b9;
+        finish.f3("grain", grainSeed >>> 25, (grainSeed >>> 16) & 127, terrainGain);
         if (retention > 0) {
             feedback.advance(p[35], p[36], p[37], frames);
             glUniformMatrix2fv(finish.location("feedbackTransform"), 1, false, feedback.matrix, 0);
@@ -351,26 +351,31 @@ final class CanyonRenderer {
 
     private int seedMip(int longEdge) {
         int ratio = Math.max(image.width, image.height) / longEdge;
-        return Math.min(allocatedMip, 31 - Integer.numberOfLeadingZeros(Math.max(1, ratio)));
+        return Math.min(downsampled.length, 31 - Integer.numberOfLeadingZeros(Math.max(1, ratio)));
     }
 
-    private void generateFocusMips(int last) {
-        if (last > 0) {
-            downsample.use();
-            for (int level = 1; level <= last; level++) {
-                // The immutable target mip is outside the range the shader may read.
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, level - 1);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level - 1);
-                glBindFramebuffer(GL_FRAMEBUFFER, mipFramebuffers[level - 1]);
-                glViewport(0, 0, Math.max(1, image.width >> level), Math.max(1, image.height >> level));
-                glDrawArrays(GL_TRIANGLES, 0, 3);
+    private int seedTexture(int level) {
+        return level == 0 ? image.texture : downsampled[level - 1].texture;
+    }
+
+    private void generateFocusMips(int count) {
+        if (count == 0) return;
+        downsample.use();
+        WaveRenderer.Target source = image;
+        for (int i = 0; i < count; i++) {
+            // SwiftShader loses the terrain when multiple framebuffer attachments share its texture.
+            if (downsampled[i] == null) {
+                downsampled[i] = new WaveRenderer.Target(Math.max(1, source.width / 2),
+                        Math.max(1, source.height / 2), colourFormat);
             }
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+            downsampled[i].bind();
+            glBindTexture(GL_TEXTURE_2D, source.texture);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            source = downsampled[i];
         }
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, last);
     }
 
-    private void filterFocus(int mip, float skyRed, float skyGreen, float skyBlue, boolean trails) {
+    private void filterFocus(int seed, float skyRed, float skyGreen, float skyBlue, boolean trails) {
         if (focusMask == null) {
             float scale = Math.min(1f, (float) MASK_WIDTH / Math.max(image.width, image.height));
             int w = Math.max(1, Math.round(image.width * scale));
@@ -380,20 +385,23 @@ final class CanyonRenderer {
         }
         focusFilter.use();
         focusRow.bind();
+        glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, image.texture);
-        focusFilter.i("sourceLevel", mip);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, seed);
+        focusFilter.i("vertical", 0);
         focusFilter.i("focusOnly", trails ? 0 : 1);
         focusFilter.f3("skyColour", skyRed, skyGreen, skyBlue);
         focusFilter.f2("direction", 1f / focusRow.width, 0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         focusMask.bind();
         glBindTexture(GL_TEXTURE_2D, focusRow.texture);
-        focusFilter.i("sourceLevel", -1);
+        focusFilter.i("vertical", 1);
         focusFilter.f2("direction", 0, 1f / focusRow.height);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    private void filterColour(int longEdge, int mip) {
+    private void filterColour(int longEdge, int seed) {
         int sourceEdge = Math.max(image.width, image.height);
         if (cones[0] == null) {
             float scale = Math.min(1f, (float) longEdge / sourceEdge);
@@ -411,8 +419,7 @@ final class CanyonRenderer {
         coneFilter.f2("stockTexel", texelY * image.height / image.width, texelY);
         for (int i = 0; i < cones.length; i++) {
             cones[i].bind();
-            glBindTexture(GL_TEXTURE_2D, i == 0 ? image.texture : cones[i - 1].texture);
-            coneFilter.f("sourceLevel", i == 0 ? mip : 0);
+            glBindTexture(GL_TEXTURE_2D, i == 0 ? seed : cones[i - 1].texture);
             coneFilter.f("stepSize", .5f * (1 << i));
             coneFilter.i("fineSeed", i == 0 && focusSamples == 12 ? 1 : 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -466,11 +473,12 @@ final class CanyonRenderer {
         uploadedHistoryRevision = terrain.historyRevision;
     }
 
-    private void releaseTargets() {
-        glDeleteFramebuffers(mipFramebuffers.length, mipFramebuffers, 0);
-        java.util.Arrays.fill(mipFramebuffers, 0);
+    void releaseTargets() {
+        if (image == null) return;
         WaveRenderer.dispose(image);
         image = null;
+        glDeleteRenderbuffers(1, depth, 0);
+        depth[0] = 0;
         releaseFocusTargets();
         discardHistory();
     }
@@ -485,6 +493,10 @@ final class CanyonRenderer {
     }
 
     private void releaseFocusTargets() {
+        for (int i = 0; i < downsampled.length; i++) {
+            WaveRenderer.dispose(downsampled[i]);
+            downsampled[i] = null;
+        }
         WaveRenderer.dispose(focusRow);
         WaveRenderer.dispose(focusMask);
         focusRow = focusMask = null;
@@ -498,7 +510,6 @@ final class CanyonRenderer {
         palette.release();
         releaseTargets();
         glDeleteBuffers(1, smoothIndices, 0);
-        glDeleteRenderbuffers(1, depth, 0);
         glDeleteTextures(2, textures, 0);
         glDeleteVertexArrays(1, vao, 0);
     }

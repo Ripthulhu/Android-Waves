@@ -1,13 +1,14 @@
 #version 300 es
 precision highp float;
+precision highp int;
 in vec2 vUV;
 uniform highp sampler2D terrainImage, previousFrame, focusMask;
 uniform highp sampler2D cone0, cone1, cone2, cone3;
 uniform float softness, retention, presetMinScale, skyReflection;
 uniform int focusSamples;
 uniform bool nativeResolution;
-uniform bool toDisplay, uSdr;
-uniform vec3 skyColour;
+uniform bool toDisplay;
+uniform vec3 skyColour, grain;
 uniform mat2 feedbackTransform;
 uniform vec4 skyTransform;
 out vec4 pixel;
@@ -81,5 +82,16 @@ void main() {
         float peak = peakContrast(reflection);
         body = max(vec3(0.), body + reflection * (skyWeight / (1. + skyWeight * peak * (255. / 4.))));
     }
-    pixel = toDisplay ? displayColour(body, uSdr) : vec4(body, 1.);
+    // The lens composite adds signed RGB grain at 1/64. Fade it over the sky and bound it inside repeated trails.
+    float strength = grain.z * (1. - retention) * mix(blurWeight, 1., retention)
+                   * smoothstep(0., 8. / 255., peakContrast(body - skyColour)) / 64.;
+    if (strength > 0.) {
+        uvec2 xy = uvec2(gl_FragCoord.xy + grain.xy) & 127u;
+        uint hash = (xy.x + 128u * xy.y) * 747796405u + 2891336453u;
+        hash = ((hash >> ((hash >> 28u) + 4u)) ^ hash) * 277803737u;
+        hash ^= hash >> 22u;
+        vec3 signedNoise = vec3(uvec3(hash, hash >> 8u, hash >> 16u) & 255u) / 127.5 - 1.;
+        body += signedNoise * clamp(min(body, 1. - body), 0., strength);
+    }
+    pixel = toDisplay ? displayColour(body) : vec4(body, 1.);
 }

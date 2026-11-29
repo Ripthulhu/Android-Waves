@@ -2,10 +2,12 @@
 package org.lgxmb.wallpaper;
 
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
@@ -15,15 +17,22 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 
-public final class VisualizerActivity extends Activity {
+public final class VisualizerActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
+    private BatterySaver batterySaver;
     private WaveRenderHost host;
     private SurfaceView surface;
-    private TwoFingerTap tap;
+    private MultiFingerTap tap;
+    private SharedPreferences preferences;
+    private int groupAction = View.NO_ID;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        batterySaver = new BatterySaver(this, this::updatePowerState);
+        if (batterySaver.isOn()) {
+            finish();
+            return;
+        }
         Window window = getWindow();
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) {
             WindowManager.LayoutParams layout = window.getAttributes();
             layout.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -38,37 +47,74 @@ public final class VisualizerActivity extends Activity {
 
         host = new WaveRenderHost(this, getWindowManager().getDefaultDisplay(), WaveScene.Host.FULLSCREEN);
         surface.getHolder().addCallback(host);
-        tap = new TwoFingerTap(ViewConfiguration.get(this).getScaledTouchSlop());
-        surface.setContentDescription(getText(R.string.canyon_title));
-        surface.setOnClickListener(view -> host.onWallpaperTap(false));
+        preferences = WallpaperSettings.preferences(this);
+        tap = new MultiFingerTap(ViewConfiguration.get(this).getScaledTouchSlop());
+        surface.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        surface.setOnClickListener(view -> host.onTap(1));
         surface.setOnTouchListener((view, event) -> {
             int fingers = tap.onTouchEvent(event);
-            if (fingers == 1) view.performClick();
-            else if (fingers == 2) host.onWallpaperTap(true);
+            if (fingers == 1 && view.isClickable()) view.performClick();
+            else if (fingers >= 2) host.onTap(fingers);
             return true;
         });
-        ViewCompat.replaceAccessibilityAction(surface, AccessibilityActionCompat.ACTION_CLICK,
-                getText(R.string.next_canyon_preset), null);
-        ViewCompat.addAccessibilityAction(surface, getText(R.string.next_canyon_group), (view, args) -> {
-            host.onWallpaperTap(true);
+        ViewCompat.addAccessibilityAction(surface, getText(R.string.next_visualizer), (view, args) -> {
+            host.onTap(3);
             return true;
         });
     }
 
     @Override protected void onStart() {
         super.onStart();
-        host.setVisible(true);
+        batterySaver.start();
+        preferences.registerOnSharedPreferenceChangeListener(this);
+        updateGestureActions();
+        updatePowerState();
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        boolean canyon = WallpaperSettings.read(WallpaperSettings.preferences(this)).musicVisualizer == WallpaperSettings.MUSIC_CANYON;
-        surface.setEnabled(canyon);
-        surface.setImportantForAccessibility(canyon ? SurfaceView.IMPORTANT_FOR_ACCESSIBILITY_YES
-                : SurfaceView.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    private void updatePowerState() {
+        if (isFinishing()) return;
+        if (batterySaver.isOn()) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            host.setVisible(false);
+            finish();
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            host.setVisible(true);
+        }
+    }
+
+    @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+        if (key == null || WallpaperSettings.MUSIC_VISUALIZER.equals(key)) updateGestureActions();
+    }
+
+    private void updateGestureActions() {
+        int mode = WallpaperSettings.read(preferences).musicVisualizer;
+        surface.setContentDescription(mode == WallpaperSettings.MUSIC_OFF ? getText(R.string.fullscreen_visualizer)
+                : getResources().getStringArray(R.array.music_visualizers)[mode]);
+        boolean canyon = mode == WallpaperSettings.MUSIC_CANYON;
+        boolean canAdvance = canyon || mode == WallpaperSettings.MUSIC_GAIA;
+        surface.setClickable(canAdvance);
+        if (canAdvance) {
+            ViewCompat.replaceAccessibilityAction(surface, AccessibilityActionCompat.ACTION_CLICK,
+                    getText(canyon ? R.string.next_canyon_preset : R.string.next_gaia_angle), null);
+        } else {
+            ViewCompat.removeAccessibilityAction(surface, AccessibilityActionCompat.ACTION_CLICK.getId());
+        }
+        if (canyon && groupAction == View.NO_ID) {
+            groupAction = ViewCompat.addAccessibilityAction(surface, getText(R.string.next_canyon_group), (view, args) -> {
+                host.onTap(2);
+                return true;
+            });
+        } else if (!canyon && groupAction != View.NO_ID) {
+            ViewCompat.removeAccessibilityAction(surface, groupAction);
+            groupAction = View.NO_ID;
+        }
     }
 
     @Override protected void onStop() {
+        batterySaver.stop();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        preferences.unregisterOnSharedPreferenceChangeListener(this);
         host.setVisible(false);
         tap.reset();
         super.onStop();
@@ -76,11 +122,11 @@ public final class VisualizerActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        host.configurationChanged();
+        if (host != null) host.configurationChanged();
     }
 
     @Override protected void onDestroy() {
-        host.close();
+        if (host != null) host.close();
         super.onDestroy();
     }
 }

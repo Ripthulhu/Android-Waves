@@ -2,10 +2,11 @@
 package org.lgxmb.wallpaper;
 
 import android.content.res.AssetManager;
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.util.concurrent.CompletableFuture;
 
+import static android.opengl.GLES11Ext.GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT;
+import static android.opengl.GLES11Ext.GL_TEXTURE_MAX_ANISOTROPY_EXT;
 import static android.opengl.GLES30.*;
 
 /** Earth visual player. Time is shared by the wallpaper and screensaver. */
@@ -14,40 +15,47 @@ final class GaiaRenderer {
     private final float[] pose = new float[11];
     private WaveRenderer.Program program;
 
+    private final int maxSize;
+    private final CompletableFuture<GaiaMaps> textures;
+    private final float anisotropy;
+    private int nextMap;
+
     GaiaRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
-        try {
-            program = renderer.program(assets, "gaiaVertex.vert", "gaiaFragment.frag");
-            glGenTextures(maps.length, maps, 0);
-            String[] names = {"surface", "clouds", "cities", "water"};
-            for (int i = 0; i < maps.length; i++) {
-                glBindTexture(GL_TEXTURE_2D, maps[i]);
-                uploadMap(WaveRenderer.read(assets, "gaia/" + names[i] + ".ktx"));
-            }
-            program.use();
-            program.i("uSurface", 0);
-            program.i("uClouds", 1);
-            program.i("uCities", 2);
-            program.i("uWater", 3);
-        } catch (Exception failure) {
-            release();
-            throw failure;
-        }
+        int[] limit = new int[1];
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
+        maxSize = limit[0];
+        textures = GaiaMaps.request(assets, maxSize);
+        program = renderer.gaiaProgram();
+        program.use();
+        program.i("uSurface", 0);
+        program.i("uClouds", 1);
+        program.i("uCities", 2);
+        program.i("uWater", 3);
+        float[] maximum = {1f};
+        String extensions = glGetString(GL_EXTENSIONS);
+        if (extensions != null && extensions.contains("GL_EXT_texture_filter_anisotropic"))
+            glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, maximum, 0);
+        anisotropy = Math.min(4f, maximum[0]);
+        glGenTextures(maps.length, maps, 0);
     }
 
-    // The offline encoder writes 2D ETC2 RGB KTX1 with a complete mip chain and no metadata.
-    private static void uploadMap(byte[] bytes) throws IOException {
-        ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        if (data.remaining() < 64 || data.getInt(12) != 0x04030201
-                || data.getInt(28) != GL_COMPRESSED_RGB8_ETC2 || data.getInt(60) != 0)
-            throw new IOException("Invalid Earth texture header");
-        int width = data.getInt(36), height = data.getInt(40), levels = data.getInt(56);
-        data.position(64);
-        for (int level = 0; level < levels; level++) {
-            int size = data.getInt();
-            if (size != ((width + 3) / 4) * ((height + 3) / 4) * 8 || size > data.remaining())
-                throw new IOException("Invalid Earth texture mip level " + level);
-            glCompressedTexImage2D(GL_TEXTURE_2D, level, GL_COMPRESSED_RGB8_ETC2, width, height, 0, size, data);
-            data.position(data.position() + size);
+    boolean ready() { return nextMap == maps.length; }
+
+    void prepare(boolean inheritedFrame) {
+        if (ready()) return;
+        GaiaMaps available = inheritedFrame ? textures.join() : textures.getNow(null);
+        if (available == null) return;
+        do { uploadNext(available.maps[nextMap]); } while (inheritedFrame && !ready());
+    }
+
+    private void uploadNext(GaiaMaps.Map map) {
+        glBindTexture(GL_TEXTURE_2D, maps[nextMap]);
+        int width = map.width(), height = map.height(), gpuLevel = 0;
+        for (ByteBuffer level : map.levels()) {
+            if (width <= maxSize && height <= maxSize) {
+                glCompressedTexImage2D(GL_TEXTURE_2D, gpuLevel++, GL_COMPRESSED_RGB8_ETC2,
+                        width, height, 0, level.remaining(), level);
+            }
             width = Math.max(1, width / 2);
             height = Math.max(1, height / 2);
         }
@@ -55,9 +63,13 @@ final class GaiaRenderer {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (anisotropy > 1f) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, anisotropy);
+        int error = glGetError();
+        if (error != GL_NO_ERROR) throw new IllegalStateException("Earth texture upload failed: " + error);
+        nextMap++;
     }
 
-    void draw(GaiaFlight flight, float timeSeconds, float skyGain, float earthGain, WaveRenderer.Target destination) {
+    void draw(GaiaFlight flight, float skyGain, float earthGain, WaveRenderer.Target destination) {
         GaiaFlight.Shot shot = flight.shot();
         flight.pose(pose);
         destination.bind();
@@ -77,7 +89,13 @@ final class GaiaRenderer {
         program.f3("uCameraUp", pose[6], pose[7], pose[8]);
         program.f2("uSunAngles", (float) Math.toRadians(shot.sunYaw()), (float) Math.toRadians(shot.sunPitch()));
         program.i("uFollowSun", shot.followSun() ? 1 : 0);
-        program.f("uCloudShift", (timeSeconds % 9600f) / 9600f);
+        GaiaPaths.Light light = GaiaPaths.LIGHTS[flight.shotIndex()];
+        GaiaPaths.Stars stars = GaiaPaths.STARS[flight.shotIndex()];
+        program.f3("uStarLight", stars.brightness(), stars.power(), stars.whiteness());
+        glUniform4f(program.location("uEarthLighting"), light.ground(), light.air(), light.seaGlint(), light.landGlint());
+        program.f2("uGlintPower", light.seaPower(), light.landPower());
+        program.f2("uCloudLighting", light.cloudBrightness(), light.cloudBlend());
+        program.f2("uEarthTone", flight.exposure(), light.whiteLevel());
         program.f2("uGain", skyGain, earthGain);
         for (int i = 0; i < maps.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);

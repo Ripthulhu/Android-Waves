@@ -2,110 +2,126 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 precision highp float;
 precision highp int;
+uniform highp sampler2D uEvents;
 uniform vec2 uSize;
-uniform int uKind, uTick;
-uniform float uFraction, uLight, uHaloScale;
-uniform vec3 uHistory[128];
-out vec3 vColour;
-out float vAcross, vRadius, vAlong, vHalo;
+uniform int uKind, uLayer, uFirst, uSpin;
+uniform ivec3 uGrid;
+uniform vec2 uGaps;
+uniform vec3 uCamera, uDepth;
+uniform vec4 uPose;
+uniform vec3 uBirth[5];
+uniform vec4 uExit;
+uniform float uLight, uCenterX, uFade;
+uniform int uWarp;
+uniform vec4 uShape;
+uniform vec3 uCellBlend;
+out vec4 vColour;
+out float vAcross, vRadius, vAlong;
+flat out float vTaper;
 
-float random01(uint n) {
-    n ^= n >> 16u;
-    n *= 2246822519u;
-    n ^= n >> 13u;
-    return float(n >> 8u) / 16777216.;
+float random01(uint counter) {
+    uint n = counter ^ (counter << 13u);
+    return 1. - float((n * (n * n * 15731u + 789221u) + 1376312589u) & 0x7fffffffu) / 2147483648.;
 }
 
-float band(vec3 audio, int family) {
-    float level = family == 0 ? audio.x : (family == 1 ? audio.y : audio.z);
-    return level * (2. - level);
-}
-
-vec3 ink(int family) {
-    if (family == 0) return vec3(1.12,.45,.055);
-    if (family == 1) return vec3(.68,.30,.61);
-    return vec3(.12,.60,.49);
-}
-
-void edge(vec2 point, vec2 normal, float horizontalRadius, float side, float along, vec3 colour) {
-    // Pad in output pixels so even a distant subpixel strip covers its sampling footprint.
-    float radius = horizontalRadius * abs(normal.x);
-    vHalo = min(18. * uHaloScale, 4. * uHaloScale + 1.5 * radius);
-    vAcross = side * (radius + vHalo + 1.);
-    vRadius = radius;
-    vColour = colour * uLight;
-    vAlong = along;
-    vec2 offset = vec2(sign(normal.x)*horizontalRadius,0.) + normal*(vHalo+1.);
-    gl_Position = vec4((point + side * offset) * 2. / uSize, 0., 1.);
+vec3 camera(float x, float z) {
+    vec3 position = vec3(x, 0., z);
+    float wave = dot(position.xz, uShape.zw);
+    if (uWarp == 1) {
+        position.y = uShape.y * sin(uShape.x + wave);
+    } else if (uWarp == 2) {
+        position += uCellBlend * (sign(wave) * mod(abs(wave), uShape.y));
+    }
+    float p = uCamera.x, r = uCamera.y;
+    float depth = position.z * uPose.w;
+    vec2 xy = vec2(position.x*uPose.z, cos(p)*position.y - sin(p)*depth) + uPose.xy;
+    return vec3(mat2(cos(r),sin(r),-sin(r),cos(r)) * xy, sin(p)*position.y + cos(p)*depth);
 }
 
 void main() {
-    int id = gl_InstanceID;
-    float side = (gl_VertexID & 1) == 0 ? -1. : 1.;
-    float focal = .84 * sqrt(uSize.x * uSize.y);
     gl_Position = vec4(2.,2.,0.,1.);
-    if (uKind == 2) {
-        // Each section keeps the colour of the audio that passed the emitter at that depth.
-        int bank = id / 6, strand = id % 6, row = gl_VertexID / 2;
-        int ageTicks = row;
-        int birth = uTick - ageTicks;
-        float z = 16.5 - (float(ageTicks) + uFraction) * .247;
-        float phase = (float(birth & 4095) * float(23 + 4 * bank)) * (6.2831853 / 4096.)
-                    + float(strand) * .50 + float(bank) * .80;
-        float x = (float(bank) - 3.) * .60 + .35 * sin(phase);
-        float y = (bank % 2 == 0 ? -1. : 1.) * (.34 + .014 * float(strand));
-        vec2 p = vec2(x,y) * focal / z;
-        vec2 tangent = vec2(.35*cos(phase) * float(23 + 4*bank) * (6.2831853/4096.) * z
-                             - .247*x, -.247*y);
-        vec2 normal = normalize(vec2(-tangent.y, tangent.x));
-        float radius = (.0028 + .00065 * float(strand)) * focal / z;
-        int family = bank % 3;
-        float response = band(uHistory[birth & 127],family);
-        float strength = (.012 + .21 * response)
-                       * smoothstep(.55,2.5,z) * (1. - smoothstep(11.,16.5,z));
-        edge(p,normal,radius,side,.5,ink(family) * strength);
-        return;
+    int lanes = uGrid.x * uGrid.y * uGrid.z;
+    int serial = uFirst + gl_InstanceID / lanes;
+    int slot = serial & 511;
+    int lane = gl_InstanceID % lanes;
+    ivec2 loc = ivec2(3 * slot, uLayer);
+    vec4 birth = texelFetch(uEvents,loc,0);
+    vec4 shape = texelFetch(uEvents,loc+ivec2(1,0),0);
+    uint tag = uint(birth.x);
+    int preset = int(tag >> 16u);
+    uint seed = uKind == 1 ? 1u + uint(birth.z) + (uint(shape.w) << 16u) : 1u + uint(serial) * uint(3*uGrid.x);
+    vec4 grid = texelFetch(uEvents,loc+ivec2(2,0),0);
+    vTaper = uKind == 2 ? 0. : grid.w;
+    float age = mod(uDepth.y - grid.x, 16.);
+    float z = uDepth.x - age;
+    float width = shape.x, spread = shape.y;
+    float x, x2, z2;
+    if (uKind == 0) {
+        float direction = uSpin != 0 ? sin(birth.z + 6.2831853*float(lane)/float(uGrid.x)) : 2.*random01(seed + 3u*uint(lane))-1.;
+        x = uCenterX + .5 * spread * direction;
+        x2 = x;
+        z -= .5 * birth.w;
+        z2 = z + birth.w;
+    } else if (uKind == 1) {
+        int row = lane / (uGrid.x * uGrid.y);
+        int column = (lane / uGrid.y) % uGrid.x;
+        float columns = max(grid.y, 1.);
+        if (float(column) >= columns) return;
+        if (random01(seed + 2u + uint(row * (1+int(columns)) + column)) > shape.z) return;
+        float span = columns*width*width + (columns-1.)*grid.z + float(uGrid.y-1)*uGaps.x;
+        float cell = span / columns;
+        float mini = (cell-grid.z) / float(uGrid.y);
+        width = max(0., mini-uGaps.x);
+        x = -.5*span + (random01(seed)-.5)*spread + float(column)*cell
+          + float(lane % uGrid.y)*mini + .5*(grid.z+width);
+        x2 = x;
+        z += float(row) * birth.w / float(uGrid.z);
+        z2 = z + max(0., birth.w / float(uGrid.z) - uGaps.y);
+    } else {
+        ivec2 next = ivec2(3*((slot + 1)&511),uLayer);
+        vec4 nextBirth = texelFetch(uEvents,next,0);
+        vec4 nextShape = texelFetch(uEvents,next+ivec2(1,0),0);
+        float lanePhase = 6.2831853*float(lane)/float(uGrid.x);
+        x = .5*spread*sin(birth.z+lanePhase*shape.w);
+        x2 = .5*nextShape.y*sin(nextBirth.z+lanePhase*nextShape.w);
+        z2 = uDepth.x - mod(uDepth.y - texelFetch(uEvents,next+ivec2(2,0),0).x, 16.);
     }
-
-    bool ray = uKind == 0;
-    int emitter = id / 18, slot = id % 18, column = 0, count = 1;
-    if (!ray) {
-        int lane = id % 27;
-        int group = lane < 16 ? 0 : (lane < 21 ? 1 : (lane < 24 ? 2 : 3));
-        const int starts[4] = int[4](0,16,21,24);
-        const int counts[4] = int[4](16,5,3,3);
-        emitter = id / (14 * 27) * 4 + group;
-        slot = (id / 27) % 14;
-        column = lane - starts[group];
-        count = counts[group];
+    if (width <= 0. && uKind != 2) return;
+    vec3 a = camera(x,z), b = camera(x2,z2);
+    // Clip the centreline before projecting either endpoint; near-plane crossings stay finite.
+    const float near = .001;
+    if (max(a.z,b.z) <= near) return;
+    float start = a.z < near ? (near-a.z)/(b.z-a.z) : 0.;
+    float end = b.z < near ? (near-a.z)/(b.z-a.z) : 1.;
+    vec3 startEye = mix(a,b,start);
+    vec3 endEye = mix(a,b,end);
+    float focal = .5 * min(uSize.x,uSize.y) / tan(.5*uCamera.z);
+    vec2 p0 = startEye.xy * focal / max(near,startEye.z);
+    vec2 p1 = endEye.xy * focal / max(near,endEye.z);
+    vec2 delta = p1-p0;
+    if (dot(delta,delta) < .00001) return;
+    vec2 normal = normalize(vec2(-delta.y,delta.x));
+    float along = float(gl_VertexID >> 1), side = float((gl_VertexID & 1)*2-1);
+    float original = mix(start,end,along);
+    float eyeZ = max(near,mix(startEye.z,endEye.z,along));
+    vec2 widthVector = .5*width*uPose.z*focal/eyeZ * vec2(cos(uCamera.y),sin(uCamera.y));
+    if (uWarp != 0) {
+        float px = mix(x,x2,original), pz = mix(z,z2,original);
+        vec3 left = camera(px - .5*width,pz), right = camera(px + .5*width,pz);
+        if (min(left.z,right.z) > near) widthVector = .5*focal*(right.xy/right.z - left.xy/left.z);
     }
-    int family = emitter % 6 < 3 ? 0 : (emitter % 6 < 5 ? 1 : 2);
-    int period = ray ? 7 + emitter % 5 : 8 + (emitter * 5) % 11;
-    int offset = (emitter * 17 + (ray ? 3 : 5)) % period;
-    int birth = uTick - ((uTick + offset) % period) - slot * period;
-    float age = (float(uTick - birth) + uFraction) / 24.;
-    uint packet = uint(birth / period) * 97u + uint(emitter * 151 + (ray ? 37 : 13));
-    float scatter = random01(packet);
-    float gate = random01(packet + 5017u);
-    if (!ray && gate < .56) return;
-    float response = band(uHistory[birth & 127],family);
-    float z = 16.5 - age * (3.8 + .32 * float(emitter % 4));
-    float len = ray ? .80 + 2.8 * response : .32 + .86 * response;
-    float farZ = min(16.5, z + len * .5), nearZ = max(.42, z - len * .5);
-    if (farZ <= nearZ) return;
-
-    float spread = ray ? 5.3 : 4.4;
-    float x = (scatter * 2. - 1.) * spread;
-    float y = (emitter % 2 == 0 ? -1. : 1.) * (.36 + .08 * float(emitter % 3));
-    float laneWidth = ray ? .0075 : (count == 16 ? .031 : .075);
-    if (!ray) x += (float(column) - .5 * float(count - 1)) * laneWidth * 3.05;
-    vec2 axis = normalize(vec2(x,y));
-    vec2 normal = vec2(-axis.y, axis.x);
-    float along = float(gl_VertexID >> 1);
-    float depth = mix(nearZ,farZ,along);
-    float radius = laneWidth * (ray ? 1. : .52) * focal / depth;
-    float strength = (ray ? .032 + .94 * response * (.22 + .78 * gate * gate)
-                          : .030 + .23 * response)
-                   * smoothstep(.45,2.2,depth) * (1. - smoothstep(13.5,16.5,depth));
-    edge(vec2(x,y) * focal / depth,normal,radius,side,along,ink(family) * strength);
+    float radius = abs(dot(normal,widthVector));
+    float line = uKind == 2 ? min(uSize.x, uSize.y) / 1080. : 0.;
+    float across = side * (radius + .5 * line + 1.);
+    // Keep stroke coverage in pixel space while colour and taper follow the strip in 3D.
+    vRadius = radius * eyeZ;
+    vAcross = across * eyeZ;
+    vAlong = original;
+    float localZ = max(0.,mix(z,z2,original));
+    float exitWeight = clamp(1. - localZ/max(.0001,uExit.w),0.,1.);
+    float fade = localZ / max(.0001,uFade);
+    float energy = mix(birth.y * clamp(1.-fade,0.,1.), uDepth.z, exitWeight) * clamp(uFade-fade,0.,1.);
+    vColour = vec4(mix(uBirth[preset],uExit.rgb,exitWeight) * uLight, clamp(energy,0.,1.));
+    vec2 clip = 2.*(mix(p0,p1,along) + normal * across)/uSize;
+    gl_Position = vec4(clip * eyeZ, 0., eyeZ);
 }

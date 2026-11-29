@@ -2,6 +2,7 @@ package org.lgxmb.wallpaper;
 
 import static org.lgxmb.wallpaper.WaveScene.Host.DREAM;
 import static org.lgxmb.wallpaper.WaveScene.Host.FULLSCREEN;
+import static org.lgxmb.wallpaper.WaveScene.Host.PREVIEW;
 import static org.lgxmb.wallpaper.WaveScene.Host.WALLPAPER;
 
 import android.content.SharedPreferences;
@@ -26,14 +27,20 @@ public final class WaveSceneCheck {
         sparkleToggle(reference);
         shakeSpeed(reference);
         compareFrameRates(reference);
-        longGaiaOrbit(reference);
+        gaiaFrameRates(reference);
         gaiaCuts();
         gaiaDeck();
+        gaiaTaps(reference);
         musicModes(reference);
+        rapidVisualizerChanges(reference);
+        batterySaver(reference);
         for (int mode : WallpaperSettings.MUSIC_MODES) {
             if (mode >= WallpaperSettings.MUSIC_FILAMENTS) musicEffectHandoff(reference, mode);
         }
+        audioBetweenFrames(reference);
+        singleCaptureNote(reference);
         canyonTaps();
+        visualizerCycle();
         canyonTilt(reference);
         System.out.println("Shared scene handoff checks passed");
     }
@@ -105,6 +112,39 @@ public final class WaveSceneCheck {
         return ticks.getInt(scene.wave);
     }
 
+    private static void batterySaver(JSONObject reference) throws Exception {
+        WaveScene scene = new WaveScene();
+        Object dream = new Object(), wallpaper = new Object();
+        scene.pauseForBatterySaver(); // Android may request a still before the renderer has loaded.
+        scene.initialize(reference);
+        scene.configure(settings(Map.of()));
+        scene.activate(dream, DREAM);
+        scene.setVisualizer(dream, WallpaperSettings.MUSIC_WAVE);
+        long time = 1_000_000_000L;
+        for (int i = 0; i < 36; i++) scene.advance(dream, time += FRAME);
+        check(scene.wave.musicBlend == 1, "Start the pause test on Purple Wave");
+        scene.setVisualizer(dream, WallpaperSettings.MUSIC_GAIA);
+        scene.advance(dream, time += FRAME);
+        Runnable ready = () -> {}, redraw = () -> {};
+        scene.wallpaperAttached(wallpaper, redraw);
+        scene.beginWallpaperHandoff(dream, ready);
+        long before = scene.presentationRevision();
+        int ticks = ticks(scene);
+        scene.pauseForBatterySaver();
+        long frozen = scene.presentationRevision();
+        check(!scene.hasMusicVisualizer() && scene.wave.musicBlend == 0 && scene.visualizerDelta == 0,
+                "Battery Saver must immediately hide both sides of a music crossfade");
+        scene.pauseForBatterySaver();
+        check(frozen == scene.presentationRevision() && scene.wallpaperPresented(wallpaper, before) == redraw
+                        && scene.wallpaperPresented(wallpaper, frozen) == ready,
+                "Only the still wave can complete the handoff");
+        scene.advance(dream, time += 3_600_000_000_000L);
+        check(ticks(scene) == ticks && scene.visualizerDelta == 0, "Resume without simulating the paused hour");
+        scene.setVisualizer(dream, WallpaperSettings.MUSIC_GAIA);
+        scene.advance(dream, time + FRAME);
+        check(scene.musicWeights[WallpaperSettings.MUSIC_GAIA] > 0, "Music may start again after Battery Saver");
+    }
+
     private static void compareFrameRates(JSONObject reference) throws Exception {
         WaveScene fast = new WaveScene(), slow = new WaveScene(), highRefresh = new WaveScene();
         Object host = new Object();
@@ -147,7 +187,7 @@ public final class WaveSceneCheck {
                 "Rendering at 120 fps changed the emitter or particle motion");
     }
 
-    private static void longGaiaOrbit(JSONObject reference) throws Exception {
+    private static void gaiaFrameRates(JSONObject reference) throws Exception {
         for (int hz : new int[]{60, 120}) {
             WaveScene scene = new WaveScene();
             scene.initialize(reference);
@@ -157,11 +197,16 @@ public final class WaveSceneCheck {
             scene.setVisualizer(host, WallpaperSettings.MUSIC_GAIA);
             long start = 1_000_000_000L;
             scene.advance(host, start);
-            scene.gaiaTime = 8192;
-            for (int frame = 1; frame <= 60 * hz; frame++) {
+            GaiaFlight.Shot shot = scene.gaiaFlight.shot();
+            double firstKeyframe = (double) shot.duration() / (shot.poses().length - 1) / shot.rate();
+            for (int frame = 1; frame < firstKeyframe * hz; frame++) {
                 scene.advance(host, start + Math.round(frame * 1_000_000_000d / hz));
             }
-            check(Math.abs(scene.gaiaTime - 8252) < .001, "Gaia's orbit drifted during a long session at " + hz + " fps");
+            scene.advance(host, start + Math.round(firstKeyframe * 1_000_000_000d));
+            float[] pose = new float[11];
+            scene.gaiaFlight.pose(pose);
+            for (int i = 0; i < pose.length; i++)
+                check(Math.abs(pose[i] - shot.poses()[1][i]) < .0001, "Gaia camera drifted at " + hz + " fps");
         }
     }
 
@@ -181,11 +226,15 @@ public final class WaveSceneCheck {
 
     private static void gaiaDeck() {
         GaiaFlight flight = new GaiaFlight();
+        check(GaiaPaths.clampExposure(24, .37f) == .4f && GaiaPaths.clampExposure(19, 1.16f) == .24f
+                        && GaiaPaths.clampExposure(20, 1.16f) == .84f,
+                "Camera cuts should use the incoming shot's exposure limits");
         HashSet<GaiaFlight.Shot> shots = new HashSet<>();
         float[] pose = new float[11];
         double time = 0;
         for (int i = 0; i < 30; i++) {
             GaiaFlight.Shot shot = flight.shot();
+            float startExposure = flight.exposure(), target = GaiaPaths.LIGHTS[flight.shotIndex()].exposure();
             check(shots.add(shot), "Gaia repeated a shot before finishing the deck");
             double length = (double) shot.duration() / shot.rate();
             time += length;
@@ -193,12 +242,69 @@ public final class WaveSceneCheck {
                 flight.pose(pose);
                 check(pose[9] > 1 && pose[10] > 0 && pose[10] < 90, "Invalid Gaia distance or lens");
                 flight.advance(length / 16);
+                if (sample == 0) {
+                    double expected = target + (startExposure - target) * Math.pow(.99, 60 * length / 16);
+                    check(Math.abs(flight.exposure() - expected) < .00001, "Gaia exposure should settle in real time");
+                }
             }
             // Float input rates can put the last sample a few ulps before the cut.
             flight.advance(1e-6);
             check(flight.shot() != shot, "Consecutive Gaia shots should be distinct");
+            check(Math.abs(flight.exposure() - GaiaPaths.clampExposure(flight.shotIndex(), target)) < .00005,
+                    "A Gaia cut should carry exposure over from the outgoing shot");
         }
         check(Math.abs(time - 4166.67) < .05, "Gaia's deck should take about 69 minutes 27 seconds");
+    }
+
+    private static void gaiaTaps(JSONObject reference) throws Exception {
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        Object home = new Object(), other = new Object(), dream = new Object();
+        scene.activate(home, WALLPAPER);
+        check(!scene.tapVisualizer(home, 1), "A tap on idle waves must leave Gaia alone");
+        scene.setVisualizer(home, WallpaperSettings.MUSIC_GAIA);
+        scene.activate(dream, DREAM);
+        check(!scene.tapVisualizer(home, 1) && !scene.tapVisualizer(dream, 1),
+                "Neither the covered wallpaper nor the screen saver can skip a Gaia shot");
+        scene.deactivate(dream);
+        check(!scene.tapVisualizer(other, 1) && !scene.tapVisualizer(home, 2),
+                "Only a single tap from the active host can change the Gaia camera");
+
+        long time = 1_000_000_000L;
+        scene.advance(home, time);
+        for (int i = 0; i < 36; i++) scene.advance(home, time += FRAME);
+        GaiaFlight flight = scene.gaiaFlight;
+        HashSet<GaiaFlight.Shot> seen = new HashSet<>();
+        for (int i = 0; i < GaiaPaths.SHOTS.length; i++) {
+            GaiaFlight.Shot outgoing = flight.shot(), last = outgoing;
+            check(seen.add(outgoing), "Manual camera changes must work through the shuffled deck");
+            float[] before = new float[11], after = new float[11];
+            flight.pose(before);
+            check(scene.tapVisualizer(home, 1), "Single tap should advance Gaia");
+            flight.pose(after);
+            check(flight.shot() == outgoing && Arrays.equals(before, after) && flight.visibility() == 1,
+                    "A tap must begin the fade from the current camera pose");
+            int cuts = 0;
+            for (int frame = 1; frame <= 84; frame++) {
+                float previous = flight.visibility();
+                scene.advance(home, time += FRAME);
+                if (frame == 18) {
+                    check(flight.shot() == outgoing && flight.visibility() > 0 && flight.visibility() < 1,
+                            "Outgoing camera should fade promptly");
+                    scene.tapVisualizer(home, 1);
+                }
+                if (flight.shot() != last) {
+                    cuts++;
+                    last = flight.shot();
+                    check(Math.max(previous, flight.visibility()) < .04f, "The angle should change in darkness");
+                }
+                if (frame == 30) check(flight.shot() == outgoing && flight.visibility() > 0,
+                        "The outgoing camera must still be visible half a second after the tap");
+                if (frame == 57) check(flight.shot() != outgoing && flight.visibility() > .25f && flight.visibility() < .75f,
+                        "The incoming camera should be halfway through its fade");
+            }
+            check(cuts == 1 && flight.visibility() == 1, "Repeated taps during fade-out should make one cut");
+        }
     }
 
     private static void shakeSpeed(JSONObject reference) throws Exception {
@@ -401,22 +507,24 @@ public final class WaveSceneCheck {
         for (int n = 0; n < 5; n++) scene.advance(dream, time += FRAME);
         float sum = 0;
         for (float weight : scene.musicWeights) sum += weight;
-        check(Math.abs(sum - 1) < .00001f && scene.gaiaTime > 0 && scene.waveWeight() > 0,
-                "All visible scenes must continue moving without a brightness dip");
+        check(Math.abs(sum - 1) < .00001f && scene.musicWeights[WallpaperSettings.MUSIC_GAIA] == 0 && scene.waveWeight() > 0,
+                "Finish the current two-layer fade before starting Gaia");
         midway = scene.musicWeights.clone();
         scene.deactivate(dream);
         scene.advance(home, time += FRAME);
         check(Arrays.equals(midway, scene.musicWeights), "Screen saver exit must preserve all scene weights");
-        for (int n = 0; n < 31; n++) scene.advance(home, time += FRAME);
+        for (int n = 0; n < 50; n++) scene.advance(home, time += FRAME);
         float[] frozen = scene.wave.controls.clone();
         scene.advance(home, time += FRAME);
         check(scene.waveWeight() == 0 && scene.musicWeights[WallpaperSettings.MUSIC_GAIA] == 1
                         && Arrays.equals(frozen, scene.wave.controls), "An opaque Gaia should suspend the wave");
         scene.setVisualizer(home, WallpaperSettings.MUSIC_OFF);
-        double orbit = scene.gaiaTime;
+        float[] before = new float[11], after = new float[11];
+        scene.gaiaFlight.pose(before);
         scene.advance(home, time += FRAME);
+        scene.gaiaFlight.pose(after);
         check(scene.hasMusicVisualizer(), "The output mode must follow the visible fade after playback stops");
-        check(scene.gaiaTime > orbit && scene.waveWeight() > 0 && scene.waveWeight() < .01f,
+        check(!Arrays.equals(before, after) && scene.waveWeight() > 0 && scene.waveWeight() < .01f,
                 "Music stop must fade out the moving orbit");
         for (int n = 0; n < 35; n++) scene.advance(home, time += FRAME);
         check(!scene.hasMusicVisualizer(), "The completed fade must return to the wallpaper output mode");
@@ -424,15 +532,44 @@ public final class WaveSceneCheck {
                 "Stopping music must restore the moving home wave");
     }
 
-    private static void musicEffectHandoff(JSONObject reference, int mode) throws Exception {
+    private static void rapidVisualizerChanges(JSONObject reference) throws Exception {
         WaveScene scene = new WaveScene();
         scene.initialize(reference);
         scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 0)));
+        Object home = new Object();
+        scene.activate(home, WALLPAPER);
+        long time = 1_000_000_000L;
+        scene.advance(home, time);
+        for (int mode = WallpaperSettings.MUSIC_CANYON; mode <= WallpaperSettings.MUSIC_FIBRE; mode++) {
+            float[] before = scene.musicWeights.clone();
+            scene.setVisualizer(home, mode);
+            check(Arrays.equals(before, scene.musicWeights), "Selecting a scene must leave the current image intact");
+            for (int frame = 0; frame < 6; frame++) {
+                scene.advance(home, time += FRAME);
+                int live = 0;
+                float sum = 0;
+                for (float weight : scene.musicWeights) {
+                    if (weight > 0) live++;
+                    sum += weight;
+                }
+                check(live <= 2 && Math.abs(sum - 1) < .00001f, "Keep two live layers and full coverage");
+            }
+        }
+        for (int frame = 0; frame < 60; frame++) scene.advance(home, time += FRAME);
+        check(scene.musicWeights[WallpaperSettings.MUSIC_FIBRE] == 1, "The latest selection wins");
+    }
+
+    private static void musicEffectHandoff(JSONObject reference, int mode) throws Exception {
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        int variation = Math.max(0, WallpaperSettings.variantCount(mode) - 1);
+        scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 0, WallpaperSettings.variantKey(mode), variation)));
         Object home = new Object(), dream = new Object();
         scene.activate(home, WALLPAPER);
         long time = 1_000_000_000L;
-        float[] spectrum = new float[128];
+        float[] spectrum = new float[MusicBands.SNAPSHOT_SIZE];
         spectrum[67] = 1f;
+        spectrum[MusicBands.CANYON_LEVELS] = .35f;
         scene.setVisualizer(home, mode);
         for (int frame = 0; frame < 36; frame++) {
             scene.advance(home, time += FRAME, null, 0, spectrum);
@@ -445,6 +582,8 @@ public final class WaveSceneCheck {
         scene.activate(dream, DREAM);
         scene.advance(home, time += FRAME);
         scene.advance(dream, time += FRAME);
+        check(scene.musicVariant(mode) == variation && scene.musicBands.input(MusicBands.K, 0) == .35f,
+                "The first screensaver frame must keep the variation and detector state");
         check(scene.musicTime == phase && scene.musicBands.bass == bass,
                 "The first screensaver frame must keep the current phase and audio response");
 
@@ -457,38 +596,144 @@ public final class WaveSceneCheck {
                 "The music scene must fade back to the regular waves");
     }
 
+    private static void audioBetweenFrames(JSONObject reference) throws Exception {
+        float[][] turns = new float[3][];
+        for (int run = 0; run < turns.length; run++) {
+            WaveScene scene = new WaveScene();
+            scene.initialize(reference);
+            scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 0)));
+            Object home = new Object();
+            scene.activate(home, WALLPAPER);
+            scene.setVisualizer(home, WallpaperSettings.MUSIC_ALLSEEING);
+            MusicSnapshots history = new MusicSnapshots();
+            float[] spectrum = new float[MusicBands.SNAPSHOT_SIZE];
+            long start = 1_000_000_000L;
+            scene.advance(home, start, null, 0, spectrum, history);
+            for (int tick = 1; tick <= 90; tick++) {
+                long now = start + tick * 16_666_667L;
+                spectrum[MusicBands.CANYON_LEVELS + 1] = run != 2 && tick % 6 == 1 ? 1 : 0;
+                history.record(now - 1_000, spectrum);
+                if (run == 0 || tick % 2 == 0) scene.advance(home, now, null, 0, spectrum, history);
+            }
+            turns[run] = scene.patternMotion.turns;
+            history.read(start + 2_000_000_000L, 0, spectrum);
+            for (float value : spectrum) check(value == 0, "Stale playback must return silence");
+        }
+        check(Math.abs(turns[0][0] - turns[1][0]) < 1e-5f,
+                "A note between two 30 fps frames must turn the rings exactly as it does at 60 fps");
+        check(Math.abs(turns[1][0] - turns[2][0]) > .01f, "The intervening notes must actually influence the rings");
+    }
+
+    private static void singleCaptureNote(JSONObject reference) throws Exception {
+        long start = 1_000_000_000L;
+        float[] spectrum = new float[MusicBands.SNAPSHOT_SIZE];
+        int band = MusicBands.CANYON_LEVELS + 1;
+        // One captured note at 384 ms, silence again at 400. The ring must see it on tick 24 only.
+        float[] expected = new float[61];
+        MusicBands bands = new MusicBands();
+        PatternMotion nativeRate = new PatternMotion();
+        for (int tick = 1; tick <= 60; tick++) {
+            spectrum[band] = tick == 24 ? 1 : 0;
+            bands.advance(1f/60, spectrum);
+            nativeRate.advanceAllseeing(1f/60, bands);
+            expected[tick] = nativeRate.turns[0];
+        }
+        for (int fps : new int[]{30,60,120}) {
+            WaveScene scene = new WaveScene();
+            scene.initialize(reference);
+            scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 0)));
+            Object home = new Object();
+            scene.activate(home, WALLPAPER);
+            scene.setVisualizer(home, WallpaperSettings.MUSIC_ALLSEEING);
+            MusicSnapshots history = new MusicSnapshots();
+            scene.advance(home, start, null, 0, spectrum, history);
+            int captureMs = 0;
+            for (int frame = 1; frame <= fps; frame++) {
+                long elapsedNs = Math.round(frame * 1_000_000_000.0 / fps);
+                while (captureMs * 1_000_000L <= elapsedNs) {
+                    spectrum[band] = captureMs == 384 ? 1 : 0;
+                    history.record(start + captureMs * 1_000_000L, spectrum);
+                    captureMs += 16;
+                }
+                scene.advance(home, start + elapsedNs, null, 0, spectrum, history);
+                if (frame * 60 % fps == 0) {
+                    int tick = frame * 60 / fps;
+                    check(Math.abs(scene.patternMotion.turns[0] - expected[tick]) < 1e-6f,
+                            "Short note dropped or repeated at " + fps + " fps on tick " + tick);
+                }
+            }
+            Object dream = new Object();
+            scene.activate(dream, DREAM);
+            long resumed = start + 1_100_000_000L;
+            spectrum[band] = 1;
+            history.record(resumed - 16_000_000L, spectrum);
+            spectrum[band] = 0;
+            history.record(resumed, spectrum);
+            scene.advance(dream, resumed, null, 0, spectrum, history);
+            scene.advance(dream, resumed + FRAME, null, 0, spectrum, history);
+            check(Math.abs(scene.patternMotion.turns[0] - (expected[60] - .4f * .016f)) < 1e-6f,
+                    "The screensaver replayed a note captured during the handoff");
+        }
+    }
+
     private static void canyonTaps() {
         WaveScene scene = new WaveScene();
         Object home = new Object(), other = new Object(), dream = new Object();
         scene.activate(home, WALLPAPER);
         scene.activate(other, WALLPAPER);
         scene.setVisualizer(home, WallpaperSettings.MUSIC_CANYON);
-        check(!scene.tapCanyon(home, true), "Canyon hasn't drawn its first frame yet");
+        check(!scene.tapVisualizer(home, 2), "Canyon hasn't drawn its first frame yet");
         scene.canyonTerrain = new CanyonTerrain();
-        scene.canyonTerrain.flight.sample(new float[][]{{0}, {1}, {2}, {3}}, 0, 0, 0);
-        check(!scene.tapCanyon(other, true), "Only the visible scene owner handles the tap");
-        check(scene.tapCanyon(home, false), "A home-screen tap should advance the live Canyon preset");
-        check(scene.tapCanyon(home, true), "A two-finger tap should change the live group");
+        scene.canyonTerrain.flight.sample(new float[4][CanyonPresets.SIZE], 0, 0, 0);
+        check(!scene.tapVisualizer(other, 2), "Only the visible scene owner handles the tap");
+        check(scene.tapVisualizer(home, 1), "A home-screen tap should advance the live Canyon preset");
+        check(scene.tapVisualizer(home, 2), "A two-finger tap should change the live group");
         Object player = new Object();
         scene.setOffsets(home, 0f, 0f, .5f, 0f);
         float pan = scene.scroll.pan(4, true, .3f);
         scene.activate(player, FULLSCREEN);
         scene.activate(home, WALLPAPER);
         scene.setVisualizer(home, WallpaperSettings.MUSIC_OFF);
-        check(scene.tapCanyon(player, false) && !scene.tapCanyon(home, false),
+        check(scene.tapVisualizer(player, 1) && !scene.tapVisualizer(home, 1),
                 "The full-screen player must control the current flight while Home is still visible");
         scene.setOffsets(player, .5f, 0f, 0f, 0f);
         scene.scroll.advance(.1f);
         check(scene.scroll.pan(4, true, .3f) == pan, "Full screen must retain the home page offset");
         scene.activate(dream, DREAM);
-        check(!scene.tapCanyon(player, true) && !scene.tapCanyon(dream, false),
+        check(!scene.tapVisualizer(player, 2) && !scene.tapVisualizer(dream, 1),
                 "Exiting the screen saver should keep its preset");
         scene.deactivate(dream);
         check(scene.isOwner(player), "Waking must return control to the visible full-screen player");
         scene.deactivate(player);
         check(scene.isOwner(home), "Closing full screen must return control to the wallpaper");
         scene.setVisualizer(home, WallpaperSettings.MUSIC_OFF);
-        check(!scene.tapCanyon(home, true), "A tap after music stops must leave Canyon alone");
+        check(!scene.tapVisualizer(home, 2), "A tap after music stops must leave Canyon alone");
+    }
+
+    private static void visualizerCycle() {
+        WaveScene scene = new WaveScene();
+        Object home = new Object(), player = new Object(), dream = new Object(), preview = new Object();
+        scene.activate(home, WALLPAPER);
+        check(!scene.canCycleVisualizer(home, WALLPAPER, scene.visualizer), "An idle wallpaper must ignore the gesture");
+        int playing = MusicPlayback.playbackMode(WallpaperSettings.MUSIC_CANYON, scene.visualizer, true, 1000);
+        check(scene.canCycleVisualizer(home, WALLPAPER, playing),
+                "Home must still cycle when music is playing but a failed renderer left only waves visible");
+        scene.setVisualizer(home, WallpaperSettings.MUSIC_GAIA);
+        check(scene.canCycleVisualizer(home, WALLPAPER, scene.visualizer), "A playing visualizer on Home can cycle");
+        scene.activate(player, FULLSCREEN);
+        check(!scene.canCycleVisualizer(home, WALLPAPER, scene.visualizer), "A covered wallpaper cannot switch the visualizer");
+        scene.setVisualizer(player, WallpaperSettings.MUSIC_OFF);
+        check(scene.canCycleVisualizer(player, FULLSCREEN, scene.visualizer), "Full screen can start cycling from Off");
+        scene.activate(dream, DREAM);
+        scene.setVisualizer(dream, WallpaperSettings.MUSIC_GAIA);
+        check(!scene.canCycleVisualizer(dream, DREAM, scene.visualizer) && !scene.canCycleVisualizer(player, FULLSCREEN, scene.visualizer),
+                "A screen saver taking over must block visualizer gestures on both surfaces");
+        scene.deactivate(dream);
+        scene.deactivate(player);
+        scene.deactivate(home);
+        scene.activate(preview, PREVIEW);
+        scene.setVisualizer(preview, WallpaperSettings.MUSIC_GAIA);
+        check(!scene.canCycleVisualizer(preview, PREVIEW, scene.visualizer), "A wallpaper preview cannot change the selection");
     }
 
     private static void sparkleToggle(JSONObject reference) throws Exception {
@@ -548,7 +793,7 @@ public final class WaveSceneCheck {
         scene.advance(dream, time += FRAME);
         float[] controls = scene.wave.controls.clone();
         float[] particles = scene.particles.instances.clone();
-        long stamp = scene.frameStamp();
+        long stamp = scene.presentationRevision();
         Runnable redraw = scene.beginWallpaperHandoff(dream, ready);
         check(redraw != null && redraw != ready,
                 "An attached wallpaper must redraw before exit");
@@ -556,15 +801,15 @@ public final class WaveSceneCheck {
         check(redraws[0] == 1 && completions[0] == 0,
                 "A hidden wallpaper must be asked for one frame without completing early");
         scene.advance(dream, time += FRAME);
-        check(scene.frameStamp() == stamp && Arrays.equals(controls, scene.wave.controls)
+        check(scene.presentationRevision() == stamp && Arrays.equals(controls, scene.wave.controls)
                         && Arrays.equals(particles, scene.particles.instances),
                 "The final dream state must stay frozen while waiting");
         check(scene.wallpaperPresented(dream, stamp) == null
                         && scene.wallpaperPresented(preview, stamp) == null
                         && scene.wallpaperPresented(new Object(), stamp) == null,
                 "A dream, preview or unregistered wallpaper cannot finish the handoff");
-        check(scene.wallpaperPresented(wallpaper, stamp - FRAME) == null,
-                "A cached old wallpaper frame must not finish the handoff");
+        scene.wallpaperPresented(wallpaper, stamp - 1).run();
+        check(redraws[0] == 2 && completions[0] == 0, "A stale frame should request a fresh wallpaper buffer");
         Runnable completed = scene.wallpaperPresented(wallpaper, stamp);
         check(completed == ready, "A matching hidden wallpaper frame must finish the handoff");
         scene.activate(wallpaper, WALLPAPER);
@@ -585,14 +830,14 @@ public final class WaveSceneCheck {
         check(!Arrays.equals(controls, scene.wave.controls), "Wallpaper animation must resume after exit");
         scene.activate(dream, DREAM);
         scene.advance(dream, time += FRAME);
-        stamp = scene.frameStamp();
+        stamp = scene.presentationRevision();
         check(scene.beginWallpaperHandoff(dream, ready) != ready, "A later exit must support a new handoff");
         scene.deactivate(dream);
         check(scene.wallpaperPresented(wallpaper, stamp) == null,
                 "Losing dream ownership must cancel its pending completion");
         scene.activate(dream, DREAM);
         scene.advance(dream, time += FRAME);
-        stamp = scene.frameStamp();
+        stamp = scene.presentationRevision();
         check(scene.beginWallpaperHandoff(dream, ready) != ready, "A timeout needs a pending handoff");
         controls = scene.wave.controls.clone();
         time += 500_000_000L;

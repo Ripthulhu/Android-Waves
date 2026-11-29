@@ -36,6 +36,10 @@ final class CanyonFlight {
         if (t > 0 && t < 1) {
             float weight = t * t * (3 - 2 * t);
             for (int i = 0; i < mixed.length; i++) mixed[i] = a[i] + (b[i] - a[i]) * weight;
+            // Take the short turn even when the headings straddle -π and π.
+            int yaw = CanyonPresets.YAW;
+            double turn = Math.IEEEremainder((double) b[yaw] - a[yaw], 2 * Math.PI);
+            mixed[yaw] = (float) (a[yaw] + turn * weight);
             current = mixed;
         }
         return current;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.lgxmb.wallpaper;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assume.assumeFalse;
+
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -9,17 +12,60 @@ import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Handler;
+import android.os.SystemClock;
 import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public final class SurfaceRedrawTest {
+    @Test public void unsupportedWideOutputFallsBackToSrgb() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        assumeFalse(display.isWideColorGamut() || WaveRenderHost.supportsHdr10(display));
+        String file = "output-fallback-test";
+        SharedPreferences prefs = app.getSharedPreferences(file, Context.MODE_PRIVATE);
+        prefs.edit().clear().putInt(WallpaperSettings.HDR, WallpaperSettings.HDR_ALWAYS).commit();
+        Context context = new ContextWrapper(app) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) { return prefs; }
+        };
+        try (ImageReader reader = ImageReader.newInstance(480, 240, PixelFormat.RGBA_8888, 3)) {
+            WaveRenderHost host = new WaveRenderHost(context, display, WaveScene.Host.PREVIEW);
+            try {
+                // Report wide support on the test display while its EGL window still rejects these formats.
+                Field hdr = hostField("displayHdr"), p3 = hostField("displayP3");
+                FutureTask<Void> reportWide = new FutureTask<>(() -> {
+                    hdr.setBoolean(host, true);
+                    p3.setBoolean(host, true);
+                    return null;
+                });
+                ((Handler) hostField("handler").get(host)).post(reportWide);
+                reportWide.get(5, TimeUnit.SECONDS);
+                SurfaceHolder holder = holder(reader.getSurface());
+                host.surfaceCreated(holder);
+                host.surfaceChanged(holder, PixelFormat.RGBA_8888, 480, 240);
+                CountDownLatch finished = new CountDownLatch(1);
+                host.surfaceRedrawNeededAsync(holder, finished::countDown);
+                if (!finished.await(20, TimeUnit.SECONDS)) throw new AssertionError("Missing redraw after fallback");
+                expectFrame(reader);
+                assertEquals(WaveRenderer.Output.SRGB, hostField("output").get(host));
+                assertEquals(WallpaperSettings.HDR_ALWAYS, WallpaperSettings.read(prefs).hdrMode);
+            } finally {
+                host.close();
+            }
+        } finally {
+            app.deleteSharedPreferences(file);
+        }
+    }
+
     @Test public void hiddenRedrawSubmitsBeforeCompletionAndRecoversFromAStall() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context app = instrumentation.getTargetContext();
@@ -53,7 +99,7 @@ public final class SurfaceRedrawTest {
 
             CountDownLatch finished = new CountDownLatch(1);
             host.surfaceRedrawNeededAsync(holder, finished::countDown);
-            if (!finished.await(2, TimeUnit.SECONDS)) throw new AssertionError("Missing redraw completion");
+            if (!finished.await(20, TimeUnit.SECONDS)) throw new AssertionError("Missing full redraw completion");
             expectFrame(reader);
 
             // Hold the render queue after its next swap. A legacy redraw must return on timeout
@@ -82,7 +128,7 @@ public final class SurfaceRedrawTest {
 
             host.surfaceDestroyed(holder);
             host.surfaceRedrawNeeded(holder);
-            host.close();
+            closeWhileSceneIsBusy(host);
             CountDownLatch closed = new CountDownLatch(1);
             host.surfaceRedrawNeededAsync(holder, closed::countDown);
             if (closed.getCount() != 0) throw new AssertionError("Redraw after close didn't complete");
@@ -90,6 +136,38 @@ public final class SurfaceRedrawTest {
         } finally {
             host.close();
         }
+    }
+
+    private static void closeWhileSceneIsBusy(WaveRenderHost host) throws Exception {
+        Object scene = hostField("scene").get(host);
+        CountDownLatch locked = new CountDownLatch(1), release = new CountDownLatch(1);
+        Thread render = new Thread(() -> {
+            synchronized (scene) {
+                locked.countDown();
+                try {
+                    release.await(4, TimeUnit.SECONDS);
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        render.start();
+        try {
+            if (!locked.await(2, TimeUnit.SECONDS)) throw new AssertionError("Could not hold scene lock");
+            long start = SystemClock.uptimeMillis();
+            host.close();
+            if (SystemClock.uptimeMillis() - start >= 1000)
+                throw new AssertionError("Closing the wallpaper waited for the scene lock");
+        } finally {
+            release.countDown();
+            render.join();
+        }
+    }
+
+    private static Field hostField(String name) throws ReflectiveOperationException {
+        Field field = WaveRenderHost.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
     }
 
     private static SurfaceHolder holder(Surface surface) {
@@ -104,6 +182,9 @@ public final class SurfaceRedrawTest {
         try (Image image = reader.acquireNextImage()) {
             if (image == null || image.getWidth() != 480 || image.getHeight() != 240)
                 throw new AssertionError("Redraw completed before the buffer was submitted");
+            ByteBuffer pixels = image.getPlanes()[0].getBuffer();
+            if ((pixels.get(0) | pixels.get(1) | pixels.get(2)) == 0)
+                throw new AssertionError("Redraw submitted an empty backdrop");
         }
     }
 

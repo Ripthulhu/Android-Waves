@@ -2,13 +2,13 @@
 precision highp float;
 uniform highp sampler2D source;
 uniform vec2 stockTexel;
-uniform float stepSize, sourceLevel;
+uniform float stepSize;
 uniform bool fineSeed;
 in vec2 vUV;
 out vec4 pixel;
 
 vec3 colourAt(vec2 offset) {
-    return textureLod(source, vUV + offset * stockTexel, sourceLevel).rgb;
+    return texture(source, vUV + offset * stockTexel).rgb;
 }
 
 vec3 spread(vec2 axis) {

@@ -14,6 +14,7 @@ final class CanyonPalette {
     private final FloatBuffer pixels = ByteBuffer.allocateDirect(WIDTH * 4 * Float.BYTES)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private float red = Float.NaN, green, blue, scale, bias, fade;
+    private final float[] grazingRgb = new float[3];
 
     CanyonPalette() {
         glGenTextures(1, texture, 0);
@@ -27,21 +28,30 @@ final class CanyonPalette {
     void bind(float[] preset) {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, texture[0]);
+        int edge = CanyonPresets.GRAZING_RGB;
         if (red == preset[8] && green == preset[9] && blue == preset[10] &&
-                scale == preset[11] && bias == preset[12] && fade == preset[45]) return;
+                scale == preset[11] && bias == preset[12] && fade == preset[45] &&
+                grazingRgb[0] == preset[edge] && grazingRgb[1] == preset[edge + 1] &&
+                grazingRgb[2] == preset[edge + 2]) return;
         red = preset[8]; green = preset[9]; blue = preset[10];
         scale = preset[11]; bias = preset[12]; fade = preset[45];
+        System.arraycopy(preset, edge, grazingRgb, 0, 3);
         pixels.clear();
         for (int x = 0; x < WIDTH; x++) {
             double grazing = 1. - x / (WIDTH - 1.);
             for (int channel = 0; channel < 3; channel++) {
-                double reflection = Math.pow(grazing, preset[8 + channel]);
-                pixels.put((float) ((reflection * preset[11] + preset[12]) * preset[45]));
+                pixels.put(reflection(preset, channel, grazing));
             }
             pixels.put(1f);
         }
         pixels.flip();
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, pixels);
+    }
+
+    static float reflection(float[] preset, int channel, double grazing) {
+        // At the last texel, pow(0, exponent) jumps when the exponent reaches zero.
+        double value = grazing == 0 ? preset[CanyonPresets.GRAZING_RGB + channel] : Math.pow(grazing, preset[8 + channel]);
+        return (float) ((value * preset[11] + preset[12]) * preset[45]);
     }
 
     void release() {

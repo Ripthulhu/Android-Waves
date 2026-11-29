@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.lgxmb.wallpaper;
 
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.SurfaceTexture;
 import android.os.Handler;
@@ -8,11 +9,12 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.service.dreams.DreamService;
-import android.view.TextureView;
-import android.view.Surface;
-import android.view.View;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
 
 /** Android owns the idle/charging policy; the shared renderer owns the scene. */
 public final class WaveDreamService extends DreamService {
@@ -32,6 +34,8 @@ public final class WaveDreamService extends DreamService {
         setFullscreen(true);
         // Dim the rendered layers independently instead of dimming every sparkle with the screen.
         setScreenBright(true);
+        Display display = getWindow().getWindowManager().getDefaultDisplay();
+        if (display.isWideColorGamut()) getWindow().setColorMode(ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT);
         surface = new TextureView(this) {
             @Override protected void onWindowVisibilityChanged(int visibility) {
                 super.onWindowVisibilityChanged(visibility);
@@ -39,7 +43,7 @@ public final class WaveDreamService extends DreamService {
                 if (host != null) host.setVisible(dreaming && windowVisible);
             }
         };
-        host = new WaveRenderHost(this, getWindow().getWindowManager().getDefaultDisplay(), WaveScene.Host.DREAM);
+        host = new WaveRenderHost(this, display, WaveScene.Host.DREAM);
         surface.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
                 renderSurface = new Surface(texture);

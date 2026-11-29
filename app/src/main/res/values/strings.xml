@@ -10,9 +10,12 @@
     <string name="setup_wallpaper">Set your wallpaper</string>
     <string name="setup_wallpaper_help">Open the Android preview and tap Set wallpaper.</string>
     <string name="setup_canyon">Recommended for music</string>
-    <string name="setup_canyon_help">Start with Canyon’s Voyage 01 preset. When music is playing and Canyon is on screen, tap an empty spot on your Home screen.</string>
-    <string name="setup_canyon_gestures">Tap with one finger for the next preset.\nTap with two fingers to switch preset groups.</string>
-    <string name="setup_canyon_audio_help">Allow audio access in Music settings so the terrain can respond.</string>
+    <string name="setup_canyon_help">Start with Canyon’s Voyage 01 preset. Allow audio access in Music settings so the terrain can respond.</string>
+    <string name="visualizer_gestures">Visualizer gestures</string>
+    <string name="visualizer_gestures_where">Tap in full screen or on an empty spot on your Home screen while a visualizer is playing. For a multi-finger tap, touch with your fingers together.</string>
+    <string name="visualizer_gesture_one"><b>1 finger</b> · Next Canyon preset or Gaia camera angle</string>
+    <string name="visualizer_gesture_two"><b>2 fingers</b> · Next Canyon group</string>
+    <string name="visualizer_gesture_three"><b>3 fingers</b> · Switch visualizers</string>
     <string name="setup_screen_saver">Add a screen saver (optional)</string>
     <string name="setup_screen_saver_help">In Android’s screen saver settings, choose XMB Waves and select when it should run.</string>
     <string name="setup_continue">Continue to screen saver</string>
@@ -21,9 +24,7 @@
     <string name="setup_done">Done</string>
     <string name="setup_guide">Setup guide</string>
     <string name="whats_new">What’s new in Waves</string>
-    <string name="update_music_help">Choose from nine visualizers in Music settings. Your scene fades in on the wallpaper or screen saver when you play music.</string>
-    <string name="update_canyon">Control Canyon from Home</string>
-    <string name="update_canyon_home">While Canyon is playing, tap an empty spot on your Home screen.</string>
+    <string name="update_music_help">Choose a visualizer in Music settings. Your scene fades in on the wallpaper or screen saver when you play music.</string>
     <string name="open_music_settings">Open Music settings</string>
     <string name="navigate_back">Go back</string>
     <string name="overview_help">Animated waves and sparkles for your wallpaper and screen saver.</string>
@@ -41,14 +42,20 @@
     <string name="visualizer_tile_help">Swipe down to open Quick Settings, then tap Visualizer to watch your scene full screen.</string>
     <string name="visualizer_tile_manual">Edit Quick Settings and add Visualizer from XMB Waves.</string>
     <string name="visualizer_tile_added">Visualizer is in Quick Settings.</string>
+    <string name="battery_saver_on">Battery Saver is on</string>
     <string name="next_canyon_preset">Next Canyon preset</string>
     <string name="next_canyon_group">Next Canyon group</string>
+    <string name="next_gaia_angle">Next camera angle</string>
+    <string name="next_visualizer">Next visualizer</string>
     <string name="music_visualizer_help">Choose what to show while music plays on this device.</string>
     <string name="music_off_help">Keep your usual waves and colours.</string>
     <string name="music_wave_help">Show purple waves that move at their own pace.</string>
     <string name="music_canyon_help">Fly through a landscape shaped by the music.</string>
-    <string name="music_gaia_help">Watch Earth turn against a star field.</string>
+    <string name="music_gaia_help">Watch Earth from orbit.</string>
     <string name="music_filaments_help">Watch threads of light bend and shimmer with the music.</string>
+    <string name="music_fibre_help">Layers of fine strands ripple and change colour with the music.</string>
+    <string name="music_variant">Variation</string>
+    <string name="music_variant_name">%1$s %2$d</string>
     <string name="music_alien_help">Drifting cells swell and change colour with the music.</string>
     <string name="music_allseeing_help">Rings of shapes turn and pulse around a common centre.</string>
     <string name="music_conscious_help">Three flocks chase a moving point and change formation with the music.</string>
@@ -56,7 +63,7 @@
     <string name="music_odyssey_help">Fly through rays and ribbons that light up as notes play.</string>
     <string-array name="music_visualizers">
         <item>Off</item><item>Purple wave</item><item>Canyon</item><item>Gaia</item><item>Filaments</item>
-        <item>Alien Contact</item><item>Allseeing</item><item>Conscious Thought</item><item>Modular</item><item>Odyssey</item>
+        <item>Alien Contact</item><item>Allseeing</item><item>Conscious Thought</item><item>Modular</item><item>Odyssey</item><item>Fibre</item>
     </string-array>
     <string name="canyon_browser">Browse Canyon scenes</string>
     <string name="canyon_smooth_terrain">Smooth ridgelines</string>

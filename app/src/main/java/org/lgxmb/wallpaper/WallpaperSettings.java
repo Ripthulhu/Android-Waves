@@ -29,9 +29,9 @@ public final class WallpaperSettings {
     public static final String CANYON_FOCUS_SAMPLES = "canyonFocusSamples";
     public static final int MUSIC_OFF = 0, MUSIC_WAVE = 1, MUSIC_CANYON = 2, MUSIC_GAIA = 3, MUSIC_FILAMENTS = 4;
     public static final int MUSIC_ALIEN_CONTACT = 5, MUSIC_ALLSEEING = 6, MUSIC_CONSCIOUS_THOUGHT = 7,
-            MUSIC_MODULAR = 8, MUSIC_ODYSSEY = 9;
+            MUSIC_MODULAR = 8, MUSIC_ODYSSEY = 9, MUSIC_FIBRE = 10;
     static final int[] MUSIC_MODES = {MUSIC_OFF, MUSIC_WAVE, MUSIC_CANYON, MUSIC_GAIA, MUSIC_FILAMENTS,
-            MUSIC_ALIEN_CONTACT, MUSIC_ALLSEEING, MUSIC_CONSCIOUS_THOUGHT, MUSIC_MODULAR, MUSIC_ODYSSEY};
+            MUSIC_ALIEN_CONTACT, MUSIC_ALLSEEING, MUSIC_CONSCIOUS_THOUGHT, MUSIC_MODULAR, MUSIC_ODYSSEY, MUSIC_FIBRE};
     public static final String BRIGHTNESS = "brightnessPercent";
     public static final String FXAA = "fxaa";
     public static final String HDR = "hdr";
@@ -50,6 +50,7 @@ public final class WallpaperSettings {
     public final int waveSpeedPercent, wavePositionPercent, scrollStrengthPercent, panDistancePercent, colourMonth, timeMode, brightnessPercent;
     public final int motionStrengthPercent;
     public final int musicVisualizer, canyonGroup, canyonPreset;
+    private final int[] musicVariants = new int[MUSIC_MODES.length];
     public final boolean canyonSmoothTerrain;
     public final int canyonFocusSamples;
     public final int lastMonth, customPrimary, customSecondary, customTertiary;
@@ -81,6 +82,10 @@ public final class WallpaperSettings {
         customTertiary = number(values, CUSTOM_TERTIARY, SystemPalette.FALLBACK_TERTIARY) | 0xff000000;
         timeMode = range(values, TIME_MODE, 0, 0, 2);
         musicVisualizer = choice(values, MUSIC_VISUALIZER, MUSIC_CANYON, MUSIC_MODES);
+        for (int mode : MUSIC_MODES) {
+            int count = variantCount(mode);
+            if (count > 0) musicVariants[mode] = range(values, variantKey(mode), 0, 0, count - 1);
+        }
         canyonGroup = range(values, CANYON_GROUP, CanyonPresets.VOYAGE, 0, CanyonPresets.GROUP_NAMES.length - 1);
         canyonPreset = range(values, CANYON_PRESET, 0, 0, CanyonPresets.count(canyonGroup) - 1);
         canyonSmoothTerrain = flag(values, CANYON_SMOOTH_TERRAIN, false);
@@ -106,8 +111,31 @@ public final class WallpaperSettings {
     }
 
     static boolean usesSpectrum(int mode) {
-        return mode == MUSIC_CANYON || (mode >= MUSIC_FILAMENTS && mode <= MUSIC_ODYSSEY);
+        return mode == MUSIC_CANYON || (mode >= MUSIC_FILAMENTS && mode <= MUSIC_FIBRE);
     }
+
+    static int nextVisualizer(int current, boolean[] unavailable) {
+        int index = 0;
+        while (index < MUSIC_MODES.length && MUSIC_MODES[index] != current) index++;
+        for (int count = 1; count < MUSIC_MODES.length; count++) {
+            if (++index >= MUSIC_MODES.length) index = 1;
+            int next = MUSIC_MODES[index];
+            if (!unavailable[next]) return next;
+        }
+        return current;
+    }
+
+    static int variantCount(int mode) {
+        return switch (mode) {
+            case MUSIC_ALLSEEING, MUSIC_ALIEN_CONTACT, MUSIC_ODYSSEY -> 5;
+            case MUSIC_FIBRE, MUSIC_MODULAR, MUSIC_CONSCIOUS_THOUGHT -> 6;
+            default -> 0;
+        };
+    }
+
+    static String variantKey(int mode) { return "musicVariant" + mode; }
+
+    int musicVariant(int mode) { return musicVariants[mode]; }
 
     private static int number(Map<String, ?> values, String key, int fallback) {
         Object value = values.get(key);

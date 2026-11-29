@@ -2,13 +2,27 @@
 package org.lgxmb.wallpaper;
 
 import android.content.res.AssetManager;
+import java.util.Arrays;
 import static android.opengl.GLES30.*;
+import static org.lgxmb.wallpaper.OdysseyData.*;
 
 final class OdysseyRenderer implements MusicEffect {
-    private final WaveRenderer.Program strips;
+    private final WaveRenderer.Program strips, shade;
+    private final int[] texture = new int[2];
+    private final int[] uploaded = new int[EMITTERS.length];
+    private final float[] birthColours = new float[15];
+    private OdysseyMotion previous;
 
     OdysseyRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
         strips = renderer.program(assets, "odysseyStrip.vert", "odysseyStrip.frag");
+        shade = renderer.program(assets, "odysseyShade.vert", "odysseyShade.frag");
+        glGenTextures(2, texture, 0);
+        glBindTexture(GL_TEXTURE_2D, texture[1]);
+        FibreRenderer.uploadField();
+        glBindTexture(GL_TEXTURE_2D, texture[0]);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, 3 * OdysseyMotion.SLOTS, EMITTERS.length);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
 
     @Override public void draw(WaveScene scene, float background, float light, int displayShortSide,
@@ -18,27 +32,102 @@ final class OdysseyRenderer implements MusicEffect {
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glDisable(GL_SCISSOR_TEST);
-        glClearColor(.038f * background, .020f * background, .022f * background, 1);
+        int preset = scene.musicVariant(WallpaperSettings.MUSIC_ODYSSEY);
+        int sky = BACKGROUNDS[preset];
+        float scale = background / 255f;
+        glClearColor((sky >> 16) * scale, (sky >> 8 & 255) * scale, (sky & 255) * scale, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         OdysseyMotion motion = scene.odysseyMotion;
-        if (light <= 0 || motion == null) return;
+        if (motion == null || (background <= 0 && light <= 0)) return;
+        if (motion != previous) {
+            Arrays.fill(uploaded, 0);
+            previous = motion;
+        }
+
         strips.use();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture[0]);
+        strips.i("uEvents", 0);
         strips.f2("uSize", target.width, target.height);
-        strips.f("uHaloScale", Math.min(target.width, target.height) / 720f);
-        strips.i("uTick", motion.tick);
-        strips.f("uFraction", (float) motion.fraction);
         strips.f("uLight", light);
-        glUniform3fv(strips.location("uHistory[0]"), OdysseyMotion.SAMPLES, motion.history, 0);
+        strips.f("uOpacity", MusicEffect.foregroundOpacity(background, light));
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
-        glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-        strips.i("uKind", 0);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 13 * 18);
-        strips.i("uKind", 1);
-        // Each bank has four emitters with 16, 5, 3 and 3 pulse lanes.
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 6 * 14 * 27);
-        strips.i("uKind", 2);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 2 * 65, 40);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        for (int layer : DRAW_ORDER) {
+            if (layer == SHADE) {
+                shade.use();
+                shade.f2("uSize", target.width, target.height);
+                shade.f("uRadius", SHADE_RADIUS[preset]);
+                shade.i("uRound", preset == 4 ? 1 : 0);
+                shade.f("uPhase", (float) ((motion.tick + motion.fraction) * .016 * .3 % 2));
+                glBindTexture(GL_TEXTURE_2D, texture[1]);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 256);
+                strips.use();
+                glBindTexture(GL_TEXTURE_2D, texture[0]);
+                continue;
+            }
+            Emitter emitter = EMITTERS[layer];
+            OdysseyMotion.EmitterState state = motion.emitters[layer];
+            if (state.count == 0 || light <= 0) continue;
+            int pending = Math.min(state.count, state.serial - uploaded[layer]);
+            if (pending > 0) {
+                int first = (state.serial - pending) & (OdysseyMotion.SLOTS - 1);
+                int count = Math.min(pending, OdysseyMotion.SLOTS - first);
+                upload(motion, layer, first, count);
+                if (count < pending) upload(motion, layer, 0, pending - count);
+                uploaded[layer] = state.serial;
+            }
+            Grid grid = GRIDS[emitter.grid()];
+            Pose pose = POSES[VIEWS[emitter.views()][preset]];
+            for (int p = 0; p < 5; p++) {
+                Material material = MATERIALS[PALETTES[emitter.palette()][p]];
+                colour(birthColours, 3*p, material.birth());
+            }
+            glUniform3fv(strips.location("uBirth[0]"), 5, birthColours, 0);
+            Material material = MATERIALS[PALETTES[emitter.palette()][preset]];
+            int exit = material.exit();
+            glUniform4f(strips.location("uExit"), (exit >> 16) / 255f, (exit >> 8 & 255) / 255f,
+                    (exit & 255) / 255f, material.distance());
+            strips.i("uLayer", layer);
+            strips.i("uFirst", state.serial - state.count);
+            strips.i("uKind", emitter.kind());
+            glUniform3i(strips.location("uGrid"), state.maxColumns, grid.mini(), grid.rows());
+            strips.f2("uGaps", grid.gapMini(), grid.gapZ());
+            float roll = pose.roll();
+            if (preset == 4) roll += (float) ((scene.musicTime * 60 * .0005) % (2 * Math.PI));
+            strips.f3("uCamera", pose.pitch(), roll, emitter.fov());
+            glUniform4f(strips.location("uPose"), pose.x(), pose.y(), pose.scaleX(), pose.scaleZ());
+            float[] v = state.values;
+            strips.f("uFade", v[FADE]);
+            int warp = v[AMPLITUDE] > 0 ? emitter.shader() : 0;
+            strips.i("uWarp", warp);
+            if (warp != 0) {
+                double offset = emitter.clones() * motion.fraction - (emitter.clones() - emitter.cloneIndex() - 1);
+                float phase = (float) (state.wavePhase + offset * .0166 * v[RATE]);
+                glUniform4f(strips.location("uShape"), phase, v[AMPLITUDE], v[FREQ_X], v[FREQ_Z]);
+                if (warp == 2) strips.f3("uCellBlend", v[BLEND_X], v[BLEND_Y], v[RATE]);
+            }
+            strips.f3("uDepth", emitter.depth(), (float) ((state.distance + motion.fraction*.0166*state.values[SCROLL]) % 16), state.values[EXIT_ALPHA]);
+            strips.f("uCenterX", emitter.centerX());
+            strips.i("uSpin", emitter.spins() ? 1 : 0);
+            int cohorts = emitter.kind() == RIBBON ? state.count - 1 : state.count;
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, cohorts * state.maxColumns * grid.mini() * grid.rows());
+        }
+        motion.events.position(0);
         glDisable(GL_BLEND);
     }
+
+    private void upload(OdysseyMotion motion, int layer, int slot, int count) {
+        motion.events.position((layer * OdysseyMotion.SLOTS + slot) * OdysseyMotion.STRIDE);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 3*slot, layer, 3*count, 1, GL_RGBA, GL_FLOAT, motion.events);
+    }
+
+    private static void colour(float[] array, int offset, int rgb) {
+        array[offset] = (rgb >> 16) / 255f;
+        array[offset + 1] = (rgb >> 8 & 255) / 255f;
+        array[offset + 2] = (rgb & 255) / 255f;
+    }
+
+    @Override public void release() { glDeleteTextures(2, texture, 0); }
 }

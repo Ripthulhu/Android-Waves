@@ -2,84 +2,63 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 precision highp float;
 precision highp int;
+uniform highp sampler2D uLayout;
 uniform vec2 uSize;
-uniform float uTime;
-uniform vec3 uAudio;
-uniform float uPatchAge[12];
-uniform int uMarks, uSegments;
+uniform vec4 uInk;
+uniform vec3 uChannels;
+uniform vec4 uEntry[32];
+uniform ivec2 uEnds[64];
+uniform vec2 uTips[64];
+uniform int uFirst, uMarks;
 out vec2 vLocal;
 flat out float vHalfLength, vRadius;
 flat out vec4 vInk;
 
-float signal(int channel) {
-    return channel == 0 ? uAudio.x : channel == 1 ? uAudio.y : uAudio.z;
-}
-
-vec2 centre(int group, vec2 extent) {
-    float i = float(group);
-    float x = fract(.26 + i * .618034);
-    float y = (mod(3. * i + floor(i / 7.), 7.) + .5) / 7.;
-    // Permanent patches form the anchors. Other groups enter on their own channel.
-    if (group >= 7) {
-        float gate = .5 + .5 * sin(.60 * uTime + 2.40 * i);
-        float entry = smoothstep(.12, .50, signal(group % 3) * (.38 + .62 * gate));
-        x += (1. - entry) * ((group & 1) == 0 ? 1.4 : -1.4);
-        y += .054 * sin(3.17 * i);
-    }
-    return (vec2(x,y) * 2. - 1.) * extent * vec2(.9, .92);
-}
-
-float reach(int group, int row, bool right) {
-    float seed = float(3 * group + row);
-    float rest = 12. + 12. * fract(seed * .71);
-    float open = 36. + 96. * fract(seed * .37 + (right ? .63 : .24));
-    return mix(rest, open, signal((group + row + (right ? 1 : 0)) % 3));
-}
-
-vec3 ink(int group) {
-    if (group < 7) return vec3(.97,.15,.25);
-    // Each layer uses a single flat ink, including where its bars overlap.
-    float depth = float(group % 4) * .135;
-    return mix(vec3(.56,.20,.36), vec3(.99,.86,.87), .31 + depth);
+void bar(int index, out vec2 centre, out vec2 widths) {
+    vec4 home = texelFetch(uLayout,ivec2(0,index),0);
+    vec4 played = texelFetch(uLayout,ivec2(1,index),0);
+    vec2 outside = texelFetch(uLayout,ivec2(2,index),0).xy;
+    int ch = int(played.z);
+    widths = mix(home.zw,played.xy,ch < 3 ? uChannels[clamp(ch,0,2)] : 0.);
+    int group = int(played.w);
+    centre = home.xy + outside*(1.-uEntry[group / 4][group % 4]);
 }
 
 void main() {
-    int id = gl_InstanceID;
-    float pixel = 1080. / min(uSize.x, uSize.y);
-    vec2 extent = uSize * (.5 * pixel);
+    float pixel = 1080. / min(uSize.x,uSize.y) / 1.16;
     float side = (gl_VertexID & 1) == 0 ? -1. : 1.;
     vec2 p;
     vRadius = 6.5;
     if (uMarks != 0) {
-        int group = id / 3, row = id % 3;
-        float left = reach(group,row,false), right = reach(group,row,true);
-        vHalfLength = .5 * (right + left);
-        vec2 corner = vec2((gl_VertexID & 2) == 0 ? -1. : 1., side);
-        vLocal = corner * (vec2(vHalfLength, 0.) + vRadius + pixel);
-        p = centre(group,extent) + vec2(.5 * (right-left), 16. * float(row-1)) + vLocal;
-        vInk = vec4(ink(group), 1.);
+        vec2 centre, widths;
+        bar(uFirst+gl_InstanceID,centre,widths);
+        vHalfLength = .5*(widths.x+widths.y);
+        vLocal = vec2((gl_VertexID & 2) == 0 ? -1. : 1.,side)*(vec2(vHalfLength,0.)+vRadius+pixel);
+        p = centre + vec2(.5*(widths.y-widths.x),0.) + vLocal;
     } else {
-        int from = id % 7, to = (from + 2 + id / 7) % 7;
-        int row = id % 3;
-        vec2 start = centre(from,extent) + vec2(0., 16. * float(row - 1));
-        vec2 end = centre(to,extent) + vec2(0., 16. * float(1 - row));
-        float signX = end.x >= start.x ? 1. : -1.;
-        start.x += signX * reach(from,row,signX > 0.);
-        end.x -= signX * reach(to,2-row,signX < 0.);
-        float age = uPatchAge[id], travel = (id % 3 == 0) ? .25 : 1./3.;
-        float leading = min(1., age / travel);
-        float trailing = clamp((age - travel - .30) * 3., 0., 1.);
-        float t = mix(trailing,leading,float(gl_VertexID / 2) / float(uSegments));
-        // A Hermite connection with horizontal tangents at both bar ends.
-        vec2 delta = end-start;
-        p = start + delta * vec2(t, t*t*(3.-2.*t));
-        vec2 tangent = vec2(delta.x, delta.y * 6.*t*(1.-t));
-        vec2 normal = vec2(-tangent.y,tangent.x) / max(length(tangent), .001);
-        float offset = side * (vRadius + pixel);
-        p += normal * offset;
-        vLocal = vec2(0., offset);
+        ivec2 ends = uEnds[gl_InstanceID];
+        vec2 a,b,wa,wb;
+        bar(ends.x,a,wa);
+        bar(ends.y,b,wb);
+        float direction = b.x >= a.x ? 1. : -1.;
+        a.x += direction*(direction > 0. ? wa.y : wa.x);
+        b.x -= direction*(direction > 0. ? wb.x : wb.y);
+        vec2 tip = uTips[gl_InstanceID];
+        float t = mix(tip.x,tip.y,float(gl_VertexID/2)/63.);
+        float t2 = t*t, t3=t2*t;
+        vec2 delta = b-a;
+        vec2 tangent = vec2(1.5*delta.x,0.);
+        p = a + delta*(3.*t2-2.*t3) + tangent*(2.*t3-3.*t2+t);
+        vec2 d = delta*(6.*t-6.*t2) + tangent*(6.*t2-6.*t+1.);
+        float offset = side*(vRadius+pixel);
+        p += offset*vec2(-d.y,d.x)/max(length(d),.001);
+        vLocal = vec2(0.,offset);
         vHalfLength = 0.;
-        vInk = vec4(ink(from), 1.);
     }
-    gl_Position = vec4(p / extent, 0., 1.);
+    // Source canvas has positive Y down; rotate the complete layout in portrait.
+    vec2 size = vec2(max(uSize.x,uSize.y),min(uSize.x,uSize.y));
+    vec2 clip = (1.16*p + vec2(0.,260.))*vec2(1.,-1.)/(size*(540./size.y));
+    if (uSize.y > uSize.x) clip = vec2(-clip.y,clip.x);
+    gl_Position = vec4(clip,0.,1.);
+    vInk = uInk;
 }

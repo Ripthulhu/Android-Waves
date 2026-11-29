@@ -5,6 +5,7 @@ import java.util.Random;
 
 /** Camera and shot clock shared by both wallpaper surfaces and the screensaver. */
 final class GaiaFlight {
+    private static final double TAP_FADE_SECONDS = .65;
     // The rate converts elapsed seconds into units on the shot's camera clock.
     record Shot(float duration, float rate, float sunYaw, float sunPitch, boolean followSun, float[][] poses) {}
 
@@ -12,32 +13,60 @@ final class GaiaFlight {
     private final Random random = new Random();
     private int cursor;
     private double phase;
+    private float initialExposure;
+    private double tappedEnd = Double.POSITIVE_INFINITY;
+    private boolean tappedStart;
     private boolean hasCut;
 
     GaiaFlight() {
         for (int i = 0; i < order.length; i++) order[i] = i;
         shuffle(-1);
+        initialExposure = GaiaPaths.LIGHTS[shotIndex()].exposure();
     }
 
-    Shot shot() { return GaiaPaths.SHOTS[order[cursor]]; }
+    int shotIndex() { return order[cursor]; }
+
+    Shot shot() { return GaiaPaths.SHOTS[shotIndex()]; }
+
+    void nextAngle() {
+        // Keep flying the current path until it fades out, including on repeated taps.
+        tappedEnd = Math.min(tappedEnd, phase + TAP_FADE_SECONDS * shot().rate);
+    }
 
     void advance(double elapsed) {
         phase += elapsed * shot().rate;
-        while (phase >= shot().duration) {
-            double overrun = (phase - shot().duration) / shot().rate;
+        while (phase >= Math.min(shot().duration, tappedEnd)) {
+            double cut = Math.min(shot().duration, tappedEnd);
+            double overrun = (phase - cut) / shot().rate;
+            float outgoingExposure = exposureAt(cut);
+            tappedStart = Double.isFinite(tappedEnd);
+            tappedEnd = Double.POSITIVE_INFINITY;
             int previous = order[cursor];
             if (++cursor == order.length) shuffle(previous);
+            initialExposure = GaiaPaths.clampExposure(shotIndex(), outgoingExposure);
             phase = overrun * shot().rate;
             hasCut = true;
         }
     }
 
+    float exposure() { return exposureAt(phase); }
+
+    private float exposureAt(double shotPhase) {
+        float target = GaiaPaths.LIGHTS[shotIndex()].exposure();
+        if (initialExposure == target) return target;
+        // The stock camera closes 1% of the remaining exposure gap per 60 Hz frame.
+        double frames = shotPhase * 60 / shot().rate;
+        return (float) (target + (initialExposure - target) * Math.pow(.99, frames));
+    }
+
     float visibility() {
-        float distance = (float) (shot().duration - phase);
-        // The wallpaper already crossfades into Gaia on music start.
-        if (hasCut) distance = Math.min(distance, (float) phase);
-        // The lens cut happens inside the blackout. The fade runs on the shot clock.
-        float x = Math.max(0, Math.min(1, (distance - .4f) / 1.6f));
+        double distance = shot().duration - phase;
+        // Automatic cuts use the shot clock. Tap fades use elapsed seconds on either lens.
+        if (hasCut && !tappedStart) distance = Math.min(distance, phase);
+        double tapLength = TAP_FADE_SECONDS * shot().rate;
+        double tapFade = (tappedEnd - phase) / tapLength;
+        if (tappedStart) tapFade = Math.min(tapFade, phase / tapLength);
+        float x = (float) Math.max(0, Math.min(1, Math.min((distance - .4) / 1.6, tapFade)));
         return x * x * (3 - 2 * x);
     }
 

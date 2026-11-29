@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 uniform float uWideGamut;
+uniform int uOutput;
+uniform bool uEightBitOutput;
+const int HDR10 = 0, SRGB = 1, DISPLAY_P3 = 2;
 
-vec3 encodePq(vec3 rgb) {
-    // The PS3-style materials and palettes produce display-referred sRGB, including over-white highlights.
-    vec3 linear = mix(pow((rgb + .055) / 1.055, vec3(2.4)), rgb / 12.92,
-                      lessThanEqual(rgb, vec3(.04045)));
+vec3 linearSrgb(vec3 rgb) {
+    return mix(pow((rgb + .055) / 1.055, vec3(2.4)), rgb / 12.92, lessThanEqual(rgb, vec3(.04045)));
+}
+
+vec3 encodePq(vec3 linear) {
     // Interpolate the primaries once in the conversion to BT.2020.
     float gamut = .5 * uWideGamut;
     vec3 bt2020 = vec3(dot(linear, mix(vec3(.627404, .329283, .043313), vec3(.753833, .198597, .047570), gamut)),
@@ -24,10 +28,42 @@ vec3 encodePq(vec3 rgb) {
     return mix(code, vec3(0.), equal(luminance, vec3(0.)));
 }
 
-vec4 displayColour(vec3 rgb, bool sdr) {
+vec3 displayP3(vec3 linear) {
+    vec3 p3 = vec3(dot(linear, vec3(.82246197, .17753803, 0.)),
+                  dot(linear, vec3(.03319420, .96680580, 0.)),
+                  dot(linear, vec3(.01708263, .07239744, .91051993)));
+    if (uWideGamut > 0.) {
+        p3 = mix(p3, linear, .5 * uWideGamut);
+        float sourceLuma = dot(linear, vec3(.212639, .715169, .072192));
+        p3 *= sourceLuma / max(dot(p3, vec3(.228975, .691739, .079287)), 1e-8);
+    }
+    return p3;
+}
+
+vec3 encodeSdr(vec3 linear) {
+    float peak = max(linear.r, max(linear.g, linear.b));
+    // Roll off the last five percent of linear light with one gain for all channels.
+    const float room = .05;
+    if (peak > 1. - room) {
+        float excess = peak - (1. - room);
+        linear *= (1. - room + room * excess / (room + excess)) / peak;
+    }
+    return mix(1.055 * pow(linear, vec3(1. / 2.4)) - .055, linear * 12.92,
+               lessThanEqual(linear, vec3(.0031308)));
+}
+
+vec4 displayColour(vec3 rgb) {
     vec3 scene = max(rgb, 0.);
-    vec3 encoded = sdr ? min(scene, 1.) : encodePq(scene);
-    float levels = sdr ? 255. : 1023.;
+    vec3 encoded;
+    if (uOutput == HDR10) {
+        encoded = encodePq(linearSrgb(scene));
+    } else if (uOutput == DISPLAY_P3) {
+        encoded = encodeSdr(displayP3(linearSrgb(scene)));
+    } else {
+        // Skip the round trip through linear light below the start of the SDR shoulder.
+        encoded = max(scene.r, max(scene.g, scene.b)) <= .97769 ? scene : encodeSdr(linearSrgb(scene));
+    }
+    float levels = uEightBitOutput ? 255. : 1023.;
     // One fixed threshold for all channels keeps grey neutral and still gradients steady.
     float threshold = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));
     return vec4(floor(encoded * levels + threshold) / levels, 1.);

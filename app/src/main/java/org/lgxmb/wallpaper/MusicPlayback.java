@@ -15,6 +15,7 @@ final class MusicPlayback {
     private static final String TAG = "XMBWallpaper";
     private final AudioManager audio;
     private final Handler handler;
+    private final Runnable retry = this::register;
     private AudioManager.AudioPlaybackCallback callback;
     private boolean listening, playing;
     private long quietSince;
@@ -29,6 +30,7 @@ final class MusicPlayback {
         listening = enabled;
         if (audio == null) return;
         if (!enabled) {
+            handler.removeCallbacks(retry);
             AudioManager.AudioPlaybackCallback previous = callback;
             callback = null;
             if (previous != null) unregister(previous);
@@ -36,6 +38,10 @@ final class MusicPlayback {
             return;
         }
         quietSince = SystemClock.elapsedRealtime();
+        register();
+    }
+
+    private void register() {
         callback = new AudioManager.AudioPlaybackCallback() {
             @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                 if (callback == this) update(configs);
@@ -48,6 +54,7 @@ final class MusicPlayback {
             AudioManager.AudioPlaybackCallback failed = callback;
             callback = null;
             unregister(failed);
+            handler.postDelayed(retry, 2_000);
             return;
         }
         // Register before querying so a player starting or stopping here is observed.

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package org.lgxmb.wallpaper;
+
+import android.content.res.AssetManager;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import static android.opengl.GLES30.*;
+
+final class FibreRenderer implements MusicEffect {
+    private final WaveRenderer.Program strands;
+    private final float[][] backgrounds = new float[FibreMotion.VARIANTS][];
+    private final int[] fieldTexture = new int[1];
+    private final int params, phase;
+
+    FibreRenderer(WaveRenderer renderer, AssetManager assets, WaveScene scene) throws Exception {
+        JSONObject bank = new JSONObject(new String(WaveRenderer.read(assets, "fibre.json"), StandardCharsets.UTF_8));
+        for (int i = 0; i < backgrounds.length; i++) backgrounds[i] = floats(bank.getJSONArray("background").getJSONArray(i));
+        // Preparation runs before the owner advances. A second surface adopts the same live state.
+        if (scene.fibreMotion == null) scene.fibreMotion = new FibreMotion();
+        if (scene.fibreMotion.layers == null) {
+            JSONArray records = bank.getJSONArray("layers");
+            FibreMotion.Layer[] layers = new FibreMotion.Layer[records.length()];
+            for (int i = 0; i < layers.length; i++) layers[i] = layer(records.getJSONObject(i));
+            scene.fibreMotion.configure(layers, scene.musicVariant(WallpaperSettings.MUSIC_FIBRE));
+        }
+        float[] seeds = floats(bank.getJSONArray("seeds"));
+        strands = renderer.program(assets, "fibre.vert", "fibre.frag");
+        params = strands.location("uParams[0]");
+        phase = strands.location("uPhase");
+
+        strands.use();
+        glUniform4fv(strands.location("uSeeds[0]"), 50, java.util.Arrays.copyOf(seeds, 200), 0);
+        glGenTextures(1, fieldTexture, 0);
+        glBindTexture(GL_TEXTURE_2D, fieldTexture[0]);
+        uploadField();
+    }
+
+    // Fibre and Odyssey's radial shade use the same native seed and filtering.
+    static void uploadField() {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, FibreField.SIZE, FibreField.SIZE, 0, GL_RED, GL_FLOAT,
+                buffer(FibreField.generate(92, 1)));
+    }
+
+    static FibreMotion.Layer layer(JSONObject record) throws JSONException {
+        float[] base = floats(record.getJSONArray("base"));
+        JSONArray variants = record.getJSONArray("variants"), rules = record.getJSONArray("rules");
+        float[][] settings = new float[variants.length()][];
+        for (int i = 0; i < settings.length; i++) {
+            settings[i] = base.clone();
+            JSONArray patch = variants.getJSONArray(i);
+            for (int j = 0; j < patch.length(); j += 2) {
+                settings[i][patch.getInt(j)] = (float) patch.getDouble(j + 1);
+            }
+        }
+        FibreMotion.Rule[] bindings = new FibreMotion.Rule[rules.length()];
+        for (int i = 0; i < bindings.length; i++) bindings[i] = new FibreMotion.Rule(floats(rules.getJSONArray(i)));
+        return new FibreMotion.Layer(record.getInt("count"), settings, bindings);
+    }
+
+    private static float[] floats(JSONArray a) throws JSONException {
+        float[] values = new float[a.length()];
+        for (int i = 0; i < values.length; i++) values[i] = (float) a.getDouble(i);
+        return values;
+    }
+
+    private static FloatBuffer buffer(float[] values) {
+        FloatBuffer data = ByteBuffer.allocateDirect(values.length * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        data.put(values).flip();
+        return data;
+    }
+
+    @Override public void draw(WaveScene scene, float background, float light, int displayShortSide,
+                               WaveRenderer.Target target) {
+        int variant = scene.musicVariant(WallpaperSettings.MUSIC_FIBRE);
+        float[] rgb = backgrounds[variant];
+        target.bind();
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(rgb[0] * background, rgb[1] * background, rgb[2] * background, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        FibreMotion motion = scene.fibreMotion;
+        if (light <= 0) return;
+        glBindVertexArray(0);
+        strands.use();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, fieldTexture[0]);
+        strands.i("uField", 0);
+        strands.f2("uSize", target.width, target.height);
+        strands.f("uTime", (float) scene.musicTime);
+        strands.f("uLight", light);
+        strands.f("uOpacity", MusicEffect.foregroundOpacity(background, light));
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        float step = (float) motion.fraction * .016f;
+        for (int i = 0; i < motion.layers.length; i++) {
+            FibreMotion.State state = motion.states[i];
+            float[] p = state.values;
+            if (p[24] + p[25] + p[26] + p[27] == 0 && p[37] != 2) continue;
+            glUniform4fv(params, FibreMotion.PARAMS / 4, p, 0);
+            glUniform4f(phase, state.y + step * p[8], state.x + step * p[9],
+                    state.tilt + step * p[10], state.tint + step * p[11]);
+            int count = motion.layers[i].count;
+            strands.i("uCount", count);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 256, count);
+        }
+        glDisable(GL_BLEND);
+    }
+
+    @Override public void release() {
+        glDeleteTextures(1, fieldTexture, 0);
+    }
+}

@@ -16,9 +16,10 @@ async function main() {
         await page.addScriptTag({ path: path.join(__dirname, 'home-colours.js') });
         await page.addScriptTag({ path: path.join(__dirname, 'canyon-mesh.js') });
         await page.addScriptTag({ path: path.join(__dirname, 'visualizer-glare.js') });
-        const result = await page.evaluate(async ({ shaders, maps, home, months }) => {
+        await page.addScriptTag({ path: path.join(__dirname, 'addon-scenes.js') });
+        const result = await page.evaluate(async ({ shaders, maps, home, months, addons, allseeingShapes }) => {
             const canvas = document.createElement('canvas');
-            const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+            const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
             function compile(type, source) {
                 const s = gl.createShader(type);
                 gl.shaderSource(s, source);
@@ -77,6 +78,11 @@ async function main() {
             gl.uniform2f(location('uSunAngles'),.009,.131);
             gl.uniform3f(location('uCameraUp'),0,1,0);
             gl.uniform2f(location('uGain'),1,1);
+            gl.uniform4f(location('uEarthLighting'),.038,2.176,.058,.036);
+            gl.uniform2f(location('uEarthTone'),1.16,3.289);
+            gl.uniform2f(location('uCloudLighting'),.305,.353);
+            gl.uniform3f(location('uStarLight'),.000194,2.1493,.217);
+            gl.uniform2f(location('uGlintPower'),10,20);
             function camera(x, y, z) {
                 gl.uniform3f(location('uEyeDirection'), x, y, z);
                 gl.uniform3f(location('uForward'), -x, -y, -z);
@@ -113,6 +119,31 @@ async function main() {
                 return count;
             }
             if (litArea(.57) < litArea(.225) + 1500) throw Error('Portrait crop lost the Gaia limb');
+            // Track the visible solar source as the disc crosses the true horizon.
+            gl.activeTexture(gl.TEXTURE4);
+            gl.getExtension('EXT_color_buffer_float');
+            gl.uniform1f(location('uDistance'), 4.);
+            gl.uniform3f(location('uProjection'),.012,.012,.012);
+            for (const format of [gl.RGBA16F, gl.RGB10_A2]) {
+                target(48,48,format);
+                gl.viewport(0,0,48,48);
+                let previous = 0;
+                for (const separation of [-.008,-.002,0,.002,.008]) {
+                    const angle = Math.asin(.25) + separation;
+                    gl.uniform3f(location('uForward'),0,Math.sin(angle),-Math.cos(angle));
+                    gl.uniform2f(location('uSunAngles'),-Math.PI/2,angle);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    const fixed = format === gl.RGB10_A2;
+                    const data = fixed ? new Uint32Array(48*48) : new Float32Array(48*48*4);
+                    gl.readPixels(0,0,48,48,gl.RGBA,fixed ? gl.UNSIGNED_INT_2_10_10_10_REV : gl.FLOAT,data);
+                    let visible = 0;
+                    for (let i=0; i<48*48; i++) visible += fixed ? (data[i]>>>30)/3 : data[4*i+3];
+                    if (separation === -.008 ? visible !== 0 : visible <= previous)
+                        throw Error('Gaia solar disc jumped at the horizon: '+visible+' after '+previous);
+                    previous = visible;
+                }
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER,null);
             canvas.width = 640;
             canvas.height = 360;
             gl.viewport(0,0,640,360);
@@ -149,6 +180,113 @@ async function main() {
                 if (seam.some((value, i) => Math.abs(value - reference[i]) > 2))
                     throw Error('Gaia longitude seam selected a lower mip');
             }
+            // Compare the same patch of green ground with and without its albedo. This
+            // isolates terrain visibility from the air above it as the sun passes below the horizon.
+            camera(0,0,1);
+            gl.bindTexture(gl.TEXTURE_2D, surfaces[0]);
+            function groundContrast(sunHeight) {
+                gl.uniform2f(location('uSunAngles'), Math.asin(sunHeight), 0);
+                const green = [0, .038].map(albedo => {
+                    gl.uniform4f(location('uEarthLighting'), albedo, 2.176, .058, .036);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    const pixel = new Uint8Array(4);
+                    gl.readPixels(320,180,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                    return pixel[1];
+                });
+                return green[1] - green[0];
+            }
+            const twilight = groundContrast(-.03), deepNight = groundContrast(-.4);
+            if (twilight < deepNight + 6 || deepNight > 6)
+                throw Error('Gaia ground contrast at twilight / night: ' + twilight + ' / ' + deepNight);
+            // A flat, dark patch should still contain neighbouring shades after dimmed wallpaper capture.
+            gl.uniform4f(location('uEarthLighting'),.33,0,0,0);
+            const shadowRows = [0,1].map(() => {
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const row = new Uint8Array(48*4);
+                gl.readPixels(296,180,48,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
+                return row.filter((_,i) => i%4 === 1);
+            });
+            const dimmed = new Set(shadowRows[0].map(g => Math.round(.345*g)));
+            if (dimmed.size < 2 || shadowRows[0].some((v,i) => v !== shadowRows[1][i]))
+                throw Error('Gaia dark ground lost its steady subpixel shading');
+            // A clear ocean should have one smooth highlight around the reflected sun.
+            gl.activeTexture(gl.TEXTURE3);
+            gl.uniform3f(location('uProjection'),.08*16/9,.08,.08*16/9);
+            gl.uniform2f(location('uSunAngles'),Math.PI/2,0);
+            gl.uniform4f(location('uEarthLighting'),0,0,.025,.025);
+            gl.uniform2f(location('uGain'),0,1);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
+                new Uint8Array([255,0,0,255]));
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            const oceanRow = new Uint8Array(320*4);
+            gl.readPixels(160,180,320,1,gl.RGBA,gl.UNSIGNED_BYTE,oceanRow);
+            if (oceanRow[160*4] < Math.max(oceanRow[0],oceanRow[319*4]) + 8)
+                throw Error('Gaia ocean lost its sun reflection');
+            for (let x = 1; x < 320; x++) {
+                const delta = oceanRow[x*4] - oceanRow[(x-1)*4];
+                if ((x < 160 ? delta : -delta) < -1)
+                    throw Error('Gaia ocean highlight contains a stripe at pixel '+x);
+            }
+            // Isolate the reflected beam at normal incidence for a daylight and a polar reference white.
+            const peak = new Uint8Array(4);
+            for (const [white, expected] of [[3.289,[97,79,71]], [.889,[174,148,135]]]) {
+                gl.uniform2f(location('uEarthTone'),1.16,white);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(320,180,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
+                if (expected.some((value,i) => Math.abs(value-peak[i]) > 2))
+                    throw Error('Gaia ocean reflection at reference white '+white+': '+peak);
+            }
+            gl.uniform2f(location('uEarthTone'),1.16,3.289);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+            // At grazing twilight a single atmospheric crest crosses the solid Earth's edge.
+            // Sample the air alone, with the centre ray tangent and the sun on the local horizon.
+            gl.uniform3f(location('uForward'),0,.25,-Math.sqrt(15)/4);
+            gl.uniform3f(location('uProjection'),.015*16/9,.015,.015*16/9);
+            gl.uniform2f(location('uSunAngles'),0,0);
+            gl.uniform4f(location('uEarthLighting'),0,2.176,0,0);
+            gl.uniform2f(location('uGain'),0,1);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            const limb = new Uint8Array(48*4);
+            gl.readPixels(320,170,1,48,gl.RGBA,gl.UNSIGNED_BYTE,limb);
+            const green = Array.from({length:48}, (_,i) => limb[4*i+1]);
+            const dip = Math.max(...green.map((v,i) => Math.min(Math.max(...green.slice(0,i+1)),
+                    Math.max(...green.slice(i))) - v));
+            if (Math.max(...green) < 25 || dip > 8)
+                throw Error('Gaia twilight rim split into two outlines: ' + green);
+            // Shot 4a at the tour midpoint. The sky seen over the ground fades from blue
+            // at the terminator (GL row 132) into darkness at 3.4 degrees below it (row 95).
+            const duskField = Math.tan(4.631*Math.PI/360);
+            gl.uniform3f(location('uProjection'),duskField*16/9,duskField,duskField*16/9);
+            gl.uniform3f(location('uEyeDirection'),-.580709,.723753,.374433);
+            gl.uniform3f(location('uForward'),.463130,-.704296,-.538846);
+            gl.uniform3f(location('uCameraUp'),-.152583,.535378,-.830473);
+            gl.uniform1f(location('uDistance'),4.962008);
+            gl.uniform2f(location('uSunAngles'),310.399*Math.PI/180,11.6*Math.PI/180);
+            gl.uniform4f(location('uEarthLighting'),0,1.391,0,0);
+            gl.uniform2f(location('uEarthTone'),1.04,2.689);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            const dusk = new Uint8Array(38*4);
+            gl.readPixels(384,95,1,38,gl.RGBA,gl.UNSIGNED_BYTE,dusk);
+            const shadow = dusk.slice(0,3), horizon = dusk.slice(-4,-1);
+            if (Math.max(...shadow) > 6 || horizon[2] < horizon[0]+6)
+                throw Error('Gaia atmosphere lost its twilight falloff: ' + shadow + ' to ' + horizon);
+            gl.uniform2f(location('uGain'),1,1);
+            // The 7a sunrise from the recorded tour. At x=220 the Earth's edge is y=196
+            // (GL origin). The warm band extends inward and fades into the dark planet.
+            const sunriseField = Math.tan(13.522*Math.PI/360);
+            gl.uniform3f(location('uProjection'),16/9*sunriseField,sunriseField,16/9*sunriseField);
+            gl.uniform3f(location('uEyeDirection'),-.10417,-.36817,-.92373);
+            gl.uniform3f(location('uForward'),-.04890,.21466,.97564);
+            gl.uniform3f(location('uCameraUp'),-.67993,-.72215,.12506);
+            gl.uniform1f(location('uDistance'),4.149);
+            gl.uniform2f(location('uSunAngles'),93.6*Math.PI/180,11.6*Math.PI/180);
+            gl.uniform4f(location('uEarthLighting'),.038,6.569,.058,.036);
+            gl.uniform2f(location('uEarthTone'),.89,3.309);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            const band = new Uint8Array(7*4);
+            gl.readPixels(220,190,1,7,gl.RGBA,gl.UNSIGNED_BYTE,band);
+            if (band[4] < 15 || band[4] < band[6]+10 || band[20] < band[4]+20)
+                throw Error('Gaia sunrise lost its warm falloff inside the horizon: ' + band);
             // Crop shot 6a at the Pixel's native density, then pan its polar sky by one pixel.
             const crop = 240, screenWidth = 2992, screenHeight = 1344;
             gl.viewport((crop-screenWidth)/2, (crop-screenHeight)/2, screenWidth, screenHeight);
@@ -167,10 +305,11 @@ async function main() {
                 gl.readPixels(0,0,crop,crop,gl.RGBA,gl.UNSIGNED_BYTE,samples);
                 starFrames.push(samples);
             }
-            let checkedStars = 0;
+            let checkedStars = 0, brightStarPixels = 0;
             for (let y=4; y<crop-4; y++) for (let x=4; x<crop-4; x++) {
                 const i = (y*crop+x)*4;
                 if (starFrames[0][i] < 10) continue;
+                if (starFrames[0][i+1] >= 25) brightStarPixels++;
                 const energies = starFrames.map(frame => {
                     let light = 0;
                     for (let v=-3; v<=3; v++) for (let u=-3; u<=3; u++)
@@ -180,7 +319,48 @@ async function main() {
                 if (Math.min(...energies) < .65*Math.max(...energies)) throw Error('Gaia star blinked during pan');
                 checkedStars++;
             }
-            if (checkedStars < 10) throw Error('Gaia star test lost the polar sky');
+            if (checkedStars < 10 || brightStarPixels < 20) throw Error('Gaia polar stars became too faint');
+            // Look away from Earth so its changing silhouette cannot mask the star camera.
+            gl.uniform3f(location('uEyeDirection'),0,0,1);
+            gl.uniform3f(location('uForward'),0,0,1);
+            gl.uniform3f(location('uCameraUp'),0,1,0);
+            function skyPixels(degrees) {
+                const field = Math.tan(degrees*Math.PI/360), width = field*screenWidth/screenHeight;
+                gl.uniform3f(location('uProjection'),width,field,width);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const pixels = new Uint8Array(crop*crop*4);
+                gl.readPixels(0,0,crop,crop,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                return pixels;
+            }
+            const wideSky = skyPixels(42.5), zoomedSky = skyPixels(9);
+            if (!wideSky.some((v,i) => i%4 !== 3 && v > 20) ||
+                wideSky.some((v,i) => Math.abs(v-zoomedSky[i]) > 1))
+                throw Error('Zooming Earth changed the star camera');
+            gl.uniform3f(location('uStarLight'),0,1.7503,.756); // 5b extinguishes the star field.
+            if (skyPixels(42.5).some((v,i) => i%4 !== 3 && v !== 0))
+                throw Error('Stars remained visible with zero sky brightness');
+            // Sample the ground's illumination directly so clouds and exposure cannot hide a dip at dawn.
+            program(shaders[2], shaders[3].replace('void main()', 'void renderScene()') + `
+                void main() {
+                    float mu = (gl_FragCoord.x - 56.5) / 4096.;
+                    outColor = vec4(groundIrradiance(mu), 1.);
+                }`);
+            target(192,1,gl.RGBA16F);
+            gl.viewport(0,0,192,1);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            const dawn = new Float32Array(192*4);
+            gl.readPixels(0,0,192,1,gl.RGBA,gl.FLOAT,dawn);
+            for (let x=1; x<192; x++) for (let c=0; c<3; c++) {
+                if (dawn[4*x+c] < dawn[4*(x-1)+c])
+                    throw Error('Gaia ground darkened during sunrise at sample '+x+' channel '+c);
+            }
+            // Native FP16 RGB texels at the indicated solar zenith cosines.
+            for (const [mu,r,g,b] of [[-5/1024,0,0,.01409], [1/1024,.01747,.03186,.03687],
+                                      [13/1024,.18945,.11377,.09711]]) {
+                const offset = (56 + 4096*mu)*4;
+                if ([r,g,b].some((value,c) => Math.abs(dawn[offset+c]-value) > .007))
+                    throw Error('Gaia sunrise diverged from the captured irradiance at '+mu);
+            }
             // Use one offscreen texture repeatedly, as WaveRenderer does for interrupted crossfades.
             const blend = program(shaders[0], shaders[4]);
             gl.activeTexture(gl.TEXTURE0);
@@ -507,20 +687,23 @@ async function main() {
             // Defocus should cover the same fraction of the picture at both rendering sizes.
             program(shaders[0],shaders[9]);
             const downsample = gl.getParameter(gl.CURRENT_PROGRAM);
-            const mipFramebuffer = gl.createFramebuffer();
-            function filterLevels(texture,size,levels) {
-                gl.useProgram(downsample);
-                gl.bindFramebuffer(gl.FRAMEBUFFER,mipFramebuffer);
+            program(shaders[0],shaders[4]);
+            const boxFilter = gl.getParameter(gl.CURRENT_PROGRAM);
+            const downsampled = new Map();
+            function filterLevels(texture,size,levels,filter=downsample) {
+                gl.useProgram(filter);
+                let source = texture;
                 for (let level=1;level<=levels;level++) {
-                    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_BASE_LEVEL,level-1);
-                    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,level-1);
-                    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,level);
-                    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw Error('Missing focus mip');
-                    gl.viewport(0,0,size>>level,size>>level);
+                    const width = size >> level;
+                    if (!downsampled.has(width)) downsampled.set(width,floatTarget(width,[0,0,0,0]));
+                    const destination = downsampled.get(width);
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,destination.framebuffer);
+                    gl.bindTexture(gl.TEXTURE_2D,source);
+                    gl.viewport(0,0,width,width);
                     gl.drawArrays(gl.TRIANGLES,0,3);
+                    source = destination.texture;
                 }
-                gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_BASE_LEVEL,0);
-                gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,levels);
+                gl.bindTexture(gl.TEXTURE_2D,texture);
                 gl.bindFramebuffer(gl.FRAMEBUFFER,null);
                 gl.useProgram(postProgram);
             }
@@ -537,14 +720,15 @@ async function main() {
             const coneProgram = gl.getParameter(gl.CURRENT_PROGRAM);
             function filterCones(texture,size,samples,limit=samples===12 ? 512 : 384) {
                 const coneSize = Math.min(size,limit), cones = conesAt(coneSize);
+                const level = Math.floor(Math.log2(size/coneSize));
+                const seed = level ? downsampled.get(size >> level).texture : texture;
                 gl.useProgram(coneProgram);
                 gl.viewport(0,0,coneSize,coneSize);
                 const stockTexel = .70/Math.min(size,256);
                 gl.uniform2f(coneFilter('stockTexel'),stockTexel,stockTexel);
                 cones.forEach(({framebuffer},i) => {
                     gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
-                    gl.bindTexture(gl.TEXTURE_2D,i ? cones[i-1].texture : texture);
-                    gl.uniform1f(coneFilter('sourceLevel'),i ? 0 : Math.floor(Math.log2(size/coneSize)));
+                    gl.bindTexture(gl.TEXTURE_2D,i ? cones[i-1].texture : seed);
                     gl.uniform1f(coneFilter('stepSize'),.5 * 2**i);
                     gl.uniform1i(coneFilter('fineSeed'),i===0 && samples===12);
                     gl.drawArrays(gl.TRIANGLES,0,3);
@@ -575,9 +759,9 @@ async function main() {
                 const edge = gl.createTexture(), bytes = new Uint8Array(size*size*4);
                 for (let i=0; i<size*size; i++) if (i%size < size/2) bytes[i*4]=255;
                 gl.bindTexture(gl.TEXTURE_2D,edge);
-                gl.texStorage2D(gl.TEXTURE_2D,5,gl.RGBA8,size,size);
+                gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,size,size);
                 gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
-                gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+                gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
                 filterLevels(edge,size,4);
                 for (const samples of [1,4,12]) {
                     if (samples !== 1) filterCones(edge,size,samples);
@@ -616,11 +800,11 @@ async function main() {
             });
             const lightTexture=gl.createTexture(), lightResult=floatTarget(size,[0,0,0,1]);
             gl.bindTexture(gl.TEXTURE_2D,lightTexture);
-            gl.texStorage2D(gl.TEXTURE_2D,5,gl.RGBA16F,size,size);
+            gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA16F,size,size);
             gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,size,size,gl.RGBA,gl.FLOAT,
                     Float32Array.from(lights, value=>value/255));
-            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            filterLevels(lightTexture,size,4,boxFilter);
             function phaseError(samples) {
                 filterCones(lightTexture,size,samples);
                 gl.bindFramebuffer(gl.FRAMEBUFFER,lightResult.framebuffer);
@@ -678,13 +862,17 @@ async function main() {
             function filterMask(focusOnly = false) {
                 gl.useProgram(filterProgram);
                 gl.uniform1i(focusFilter('focusOnly'),focusOnly);
+                gl.uniform1i(focusFilter('fullResolution'),2);
+                gl.activeTexture(gl.TEXTURE2);
+                gl.bindTexture(gl.TEXTURE_2D,lightTexture);
+                gl.activeTexture(gl.TEXTURE0);
                 gl.viewport(0,0,maskSize,maskSize);
-                for (const [dest, source, level, x, y] of [
-                    [maskRow,lightTexture,1,1,0], [mask,maskRow.texture,-1,0,1]
+                for (const [dest, source, x, y] of [
+                    [maskRow,downsampled.get(maskSize).texture,1,0], [mask,maskRow.texture,0,1]
                 ]) {
                     gl.bindFramebuffer(gl.FRAMEBUFFER,dest.framebuffer);
                     gl.bindTexture(gl.TEXTURE_2D,source);
-                    gl.uniform1i(focusFilter('sourceLevel'),level);
+                    gl.uniform1i(focusFilter('vertical'),y);
                     gl.uniform2f(focusFilter('direction'),x/maskSize,y/maskSize);
                     gl.drawArrays(gl.TRIANGLES,0,3);
                 }
@@ -870,6 +1058,30 @@ async function main() {
             if (Math.abs(foldPixels[4]-foldSky)>.001)
                 throw Error('Canyon pulled a distant highlight across a clear shoulder');
             gl.uniform1f(post('retention'),0);
+            // Stock's lens grain is centred on zero, about four 8-bit levels either side of the terrain colour.
+            const grainTarget = target(128,128);
+            const grainBody = floatTarget(1,[foldSky,0,0,1]);
+            bindCones(Array(4).fill(grainBody.texture));
+            gl.bindTexture(gl.TEXTURE_2D,grainBody.texture);
+            gl.bindFramebuffer(gl.FRAMEBUFFER,grainTarget.framebuffer);
+            gl.viewport(0,0,128,128);
+            gl.uniform1f(post('softness'),1);
+            gl.uniform1i(post('nativeResolution'),false);
+            function grainFrame(phase, sky) {
+                gl.uniform3f(post('skyColour'),sky,0,0);
+                gl.uniform3f(post('grain'),phase,0,1);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const pixels = new Uint8Array(128*128*4);
+                gl.readPixels(0,0,128,128,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                return pixels.filter((_,i)=>i%4===0);
+            }
+            const grainStart = grainFrame(0,0), grainNext = grainFrame(43,0);
+            const meanGrain = grainStart.reduce((sum,v)=>sum+v,0)/grainStart.length;
+            if (Math.min(...grainStart)!==28 || Math.max(...grainStart)!==36 || Math.abs(meanGrain-32)>.3
+                    || grainStart.filter((value,i)=>value!==grainNext[i]).length<.75*grainStart.length
+                    || grainFrame(43,foldSky).some(value=>value!==32))
+                throw Error('Canyon lens grain lost its intensity, motion, or clear sky');
+            gl.uniform3f(post('grain'),0,0,0);
             // Reference codes for D65 sRGB -> BT.2020 -> ST 2084, with 203 nit white and an 812 nit peak.
             // The input colors are exactly representable as FP16, including values above SDR white.
             const patches = [
@@ -947,10 +1159,33 @@ async function main() {
                 if (expected.some((value,i)=>value!==directCodes[i]))
                     throw Error('Direct Canyon output changed HDR colors at gamut '+amount);
             }
+            gl.useProgram(hdrProgram);
+            gl.uniform1i(hdr('uOutput'),2);
+            gl.uniform1f(hdr('uWideGamut'),0);
+            const p3Codes = readHDRStrip();
+            for (const [i, expected] of [[0,[0,0,0]], [4,[939,205,142]], [5,[468,1006,304]], [6,[0,0,982]]]) {
+                if (rgbCodes(p3Codes[i]).some((value,c)=>Math.abs(value-expected[c])>1))
+                    throw Error('Display P3 conversion changed patch ' + i);
+            }
+            gl.uniform1f(hdr('uWideGamut'),1);
+            const wideP3 = readHDRStrip();
+            if (wideP3[2] !== p3Codes[2] || rgbCodes(wideP3[4])[0] <= rgbCodes(p3Codes[4])[0] + 15)
+                throw Error('Display P3 lost the wider red or changed neutral grey');
+            gl.uniform1i(hdr('uEightBitOutput'),1);
+            const eightBitP3 = readHDRStrip();
+            for (let i = 0; i < wideP3.length; i++) {
+                if (rgbCodes(eightBitP3[i]).some((value,c)=>Math.abs(value-rgbCodes(wideP3[i])[c])>5))
+                    throw Error('The 8-bit P3 fallback changed a colour');
+            }
+            gl.useProgram(postProgram);
+            gl.uniform1i(post('uOutput'),2);
+            gl.uniform1f(post('uWideGamut'),1);
+            if (readHDRStrip().some((word,i)=>word!==wideP3[i])) throw Error('Direct Canyon output differs in P3');
+
             target(patches.length,1);
             gl.bindTexture(gl.TEXTURE_2D,stripTexture);
             gl.useProgram(hdrProgram);
-            gl.uniform1i(hdr('uSdr'),1);
+            gl.uniform1i(hdr('uOutput'),1);
             const [sdrStandard, sdrWide] = [0,1].map(amount => {
                 gl.uniform1f(hdr('uWideGamut'),amount);
                 gl.drawArrays(gl.TRIANGLES,0,3);
@@ -958,7 +1193,16 @@ async function main() {
                 gl.readPixels(0,0,patches.length,1,gl.RGBA,gl.UNSIGNED_BYTE,samples);
                 return samples;
             });
-            if (sdrStandard.some((value,i)=>value!==sdrWide[i])) throw Error('Wide gamut changed SDR output');
+            if (sdrStandard.some((value,i)=>value!==sdrWide[i])) throw Error('Gamut expansion changed sRGB output');
+            const linear = v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4;
+            const glow = [...sdrStandard.slice(-4,-1)];
+            const glowReference = patches.at(-1)[0].map(linear);
+            for (let c = 1; c < 3; c++) {
+                const expected = glowReference[c]/glowReference[0] * linear(glow[0]/255);
+                const low = linear(Math.max(0,glow[c]-1)/255), high = linear(Math.min(255,glow[c]+1)/255);
+                if (expected < low || expected > high)
+                    throw Error('SDR highlight roll-off altered hue: '+glow);
+            }
             // A smooth, dark gradient that takes 24 columns to cross one 10-bit PQ code.
             // Pass it through both production stages to catch quantization before the final dither.
             const cache = target(64, 32, gl.RGBA16F);
@@ -993,7 +1237,8 @@ async function main() {
                 const mode = sdr ? 'SDR' : 'HDR';
                 target(64, 128, sdr ? gl.RGBA8 : gl.RGB10_A2);
                 gl.bindTexture(gl.TEXTURE_2D, cache.texture);
-                gl.uniform1i(display('uSdr'), sdr);
+                gl.uniform1i(display('uOutput'), sdr ? 1 : 0);
+                gl.uniform1i(display('uEightBitOutput'), sdr ? 1 : 0);
                 const frames = Array.from({length: 2}, () => sdr ? new Uint8Array(64 * 128 * 4) : new Uint32Array(64 * 128));
                 for (const frame of frames) {
                     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1017,19 +1262,45 @@ async function main() {
                     if (Math.abs(sum / 128 - expected) > .12) throw Error(mode + ' gradient band at column ' + x + ': ' + sum / 128);
                 }
             }
+            // sRGB can keep the same 10-bit window when leaving HDR. Exercise both final output paths.
+            const rampWidth = 1024;
+            const ramp = target(rampWidth, 1, gl.RGB10_A2);
+            const rampWords = Uint32Array.from({length: rampWidth}, (_, x) => 0xc0000000 | x << 20 | x << 10 | x);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, rampWidth, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, rampWords);
+            target(rampWidth, 1, gl.RGB10_A2);
+            gl.bindTexture(gl.TEXTURE_2D, ramp.texture);
+            gl.viewport(0, 0, rampWidth, 1);
+            for (const [shader, uniform] of [[hdrProgram, hdr], [postProgram, post]]) {
+                gl.useProgram(shader);
+                gl.uniform1i(uniform('uOutput'), 1);
+                gl.uniform1i(uniform('uEightBitOutput'), 0);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                const result = new Uint32Array(rampWidth);
+                gl.readPixels(0, 0, rampWidth, 1, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, result);
+                const belowShoulder = result.subarray(0, 980);
+                if (new Set(belowShoulder).size < 975
+                        || belowShoulder.some((word, x) => rgbCodes(word).some(v => Math.abs(v - x) > 1)))
+                    throw Error('10-bit sRGB lost distinct grey shades');
+            }
             checkCanyonMesh(gl, compile, shaders[5], shaders[6]);
             checkHomeColours(gl, program, target, home, months);
-            checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4], shaders[14]);
+            checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4], shaders[14], shaders[15]);
+            checkAddonScenes(gl, program, target, addons, allseeingShapes);
             return {pixels, day, night, image, boxErrors, filteredErrors, focusFlash, error: gl.getError()};
         }, { shaders: ['fullscreenVertex.vert','musicBackground.frag','gaiaVertex.vert','gaiaFragment.frag',
                 'sceneBlend.frag','canyonTerrain.vert','canyonTerrain.frag','canyonFinish.frag','displayOutput.frag',
                 'canyonDownsample.frag','canyonFocus.frag','visualizerGlareDown.frag','visualizerGlareSum.frag',
-                'canyonCone.frag','visualizerGlareBlur.frag'].map(shader),
+                'canyonCone.frag','visualizerGlareBlur.frag','addonGlareSeed.frag'].map(shader),
             maps: ['surface','clouds','cities','water'].map(name => fs.readFileSync(path.join(assets,'gaia',name+'.ktx')).toString('base64')),
             home: Object.fromEntries(['fullscreenVertex.vert','monthlyBackground.frag','systemBackground.frag','backdropFragment.frag',
                     'particleVertex.vert','particleFragment.frag','glareVertex.vert','glareFragment.frag',
                     'waveFragment.frag','compositeFragment.frag'].map(name => [name, shader(name)])),
-            months: fs.readFileSync(path.join(assets, 'monthly.rgba')).toString('base64') });
+            months: fs.readFileSync(path.join(assets, 'monthly.rgba')).toString('base64'),
+            allseeingShapes: fs.readFileSync(path.join(assets, 'allseeing-shapes.bin')).toString('base64'),
+            addons: Object.fromEntries(['alienCells.vert', 'alienCells.frag', 'allseeing.vert', 'modular.vert',
+                'patternStroke.frag', 'fibre.vert', 'fibre.frag', 'consciousTrail.vert', 'consciousTrail.frag',
+                'fullscreenVertex.vert','consciousCanvas.frag',
+                'odysseyStrip.vert', 'odysseyStrip.frag','odysseyShade.vert','odysseyShade.frag'].map(name => [name, shader(name)])) });
         const expected = [[19,14,26,255],[35,25,48,255],[88,70,128,255],[118,91,165,255]];
         const rows = [1, 8, 24, 30];
         result.pixels.forEach((pixel,i) => pixel.forEach((value,c) => {
