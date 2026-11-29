@@ -7,7 +7,7 @@ enum UpgradeNotice {
     NONE, RECORD_ONLY, SHOW;
 
     // Advance this only when the app has a new notice to show.
-    static final int RELEASE = 43;
+    static final int RELEASE = 45;
     private static final String SEEN = "lastSeenUpgradeNotice";
 
     static boolean onLaunch(SharedPreferences preferences, boolean freshInstall,

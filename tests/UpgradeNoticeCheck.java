@@ -14,6 +14,8 @@ public final class UpgradeNoticeCheck {
         int release = UpgradeNotice.RELEASE;
         assert UpgradeNotice.decide(release, false, true, false) == UpgradeNotice.NONE;
         assert UpgradeNotice.decide(release + 1, false, true, false) == UpgradeNotice.NONE;
+        // The new variation gesture is also shown to people who saw the previous notice.
+        assert UpgradeNotice.decide(43, false, true, false) == UpgradeNotice.SHOW;
         assert UpgradeNotice.decide(release - 1, false, true, false) == UpgradeNotice.SHOW;
     }
 }
