@@ -1,20 +1,24 @@
 # Android Waves
 
-A PS3-inspired live wallpaper and screen saver for Android. Waves and sparkles follow the time of day, and music brings up your chosen visualizer.
+A faithful recreation of the PS3 XMB’s waves, sparkles, and music visualizers as a live wallpaper and screen saver for Android. The wave and sparkle motion was reconstructed from the original firmware.
 
-While Android’s Battery Saver is on, the waves stay still and visualizers are disabled.
+Requires Android 8.0 or later. Open **XMB Waves** after installing for the setup guide. [Download the latest release](https://github.com/Ripthulhu/Android-Waves/releases/latest)
 
-Install the APK on Android 8.0 or later, then open **XMB Waves** for the setup guide. [Download the latest release](https://github.com/Ripthulhu/Android-Waves/releases/latest)
+For automatic updates with Obtainium, add the repository URL. [GitHub source](https://github.com/Ripthulhu/Android-Waves)
 
-![Silver ribbons and sparkles over a gold background](screenshots/waves.webp)
-
-## Music visualizers
-
-Choose a scene in **Music**. Add the **Visualizer** tile from the setup guide or Music settings to open it full screen from Quick Settings. It also works while music is paused.
-
-| Canyon · Volcano 01 | Gaia |
+| Waves | Canyon · Volcano 03 |
 | --- | --- |
-| ![Glowing orange ridges under a dark red sky](screenshots/canyon.webp) | ![Earth’s sunlit horizon and blue atmosphere viewed from orbit](screenshots/gaia.webp) |
+| ![Lavender waves and sparkles](screenshots/waves.webp) | ![Gold Canyon ridges lit against a dark sky](screenshots/canyon.webp) |
+| **Gaia** | **Filaments** |
+| ![Sunlight reflected off Earth’s ocean beneath a blue atmosphere](screenshots/gaia.webp) | ![Fine ribbons of gold, blue, and green](screenshots/filaments.webp) |
+
+## Music and motion
+
+In **Music**, start with Canyon’s **Voyage 01** and allow audio access to make the terrain react. Add the **Visualizer** tile from Music settings to open the current scene full screen, even while music is paused. The six add-on visualizers have 33 variations.
+
+Turn or tilt your phone to look around Canyon. Shake it to scatter sparkles, or swipe between home screens to pan the waves and stir the sparkles on supported launchers. Turn on **Motion → Also move the waves** to make the ribbons respond too.
+
+Android’s Battery Saver pauses the waves and disables visualizers.
 
 ### Tap controls
 
@@ -25,7 +29,3 @@ Tap in full screen, or tap an empty spot on your home screen while a visualizer 
 | **1 finger** | Next Canyon preset, Gaia camera angle, or visualizer variation |
 | **2 fingers** | Next Canyon group |
 | **3 fingers** | Switch visualizers |
-
-Start with Canyon’s **Voyage 01** preset. Allow audio access in Music settings to make the terrain react, and tilt your phone to steer.
-
-Allseeing, Alien Contact, Conscious Thought, Fibre, Modular and Odyssey have 33 variations between them. Choose a family in **Music**, then pick a **Variation**. Waves remembers your choice for each family.
