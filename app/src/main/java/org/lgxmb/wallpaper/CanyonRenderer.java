@@ -40,8 +40,7 @@ final class CanyonRenderer {
     private final int[] textures = new int[2], vao = new int[1];
     private final int[] smoothIndices = new int[1];
     private int group = CanyonPresets.VOYAGE, index;
-    private long uploaded = -SIZE;
-    private long uploadedHistoryRevision;
+    private long uploadedRevision = -1;
     private float[] appliedPreset;
     private int appliedWidth, appliedHeight;
     private int joinedRows;
@@ -455,23 +454,23 @@ final class CanyonRenderer {
     }
 
     private void uploadRows() {
-        long total = terrain.committed;
-        boolean historyChanged = uploadedHistoryRevision != terrain.historyRevision;
-        if (total == uploaded && !historyChanged) return;
-        if (historyChanged || total - uploaded >= SIZE || total < uploaded) {
-            transfer.clear();
-            transfer.put(terrain.rows).flip();
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, SIZE, SIZE, GL_RED, GL_FLOAT, transfer);
-        } else {
-            for (long i = uploaded + 1; i <= total; i++) {
-                int row = (int) i & 127;
-                transfer.clear();
-                transfer.put(terrain.rows, row * SIZE, SIZE).flip();
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, SIZE, 1, GL_RED, GL_FLOAT, transfer);
+        if (uploadedRevision == terrain.revision) return;
+        // Each surface may have missed a different set of committed or seeded rows.
+        int row = 0;
+        while (row < SIZE) {
+            if (terrain.rowRevisions[row] <= uploadedRevision) {
+                row++;
+                continue;
             }
+            int end = row + 1;
+            while (end < SIZE && terrain.rowRevisions[end] > uploadedRevision) end++;
+            int count = end - row;
+            transfer.clear();
+            transfer.put(terrain.rows, row * SIZE, count * SIZE).flip();
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, SIZE, count, GL_RED, GL_FLOAT, transfer);
+            row = end;
         }
-        uploaded = total;
-        uploadedHistoryRevision = terrain.historyRevision;
+        uploadedRevision = terrain.revision;
     }
 
     void releaseTargets() {

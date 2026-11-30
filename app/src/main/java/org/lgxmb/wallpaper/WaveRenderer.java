@@ -60,6 +60,7 @@ public final class WaveRenderer {
     private final float[] waveBand = new float[2];
     private WaveSimulation wave;
     private ParticleSimulation particles;
+    private static volatile JSONObject renderReference;
     private FloatBuffer controlData, particleData, birthData;
     private Program waveProgram, monthlyProgram, systemProgram, backdropProgram, compositeProgram;
     private Program musicProgram;
@@ -128,9 +129,16 @@ public final class WaveRenderer {
     private void initializeWaves() {
         if (wave != null) return;
         try {
-            JSONObject reference = new JSONObject(new String(read(assets, "reference.json"), StandardCharsets.UTF_8));
-            if (reference.getInt("format") != 1) throw new IllegalStateException("Unsupported reference format");
-            scene.initialize(reference);
+            JSONObject reference = renderReference;
+            if (reference == null || scene.wave == null) {
+                reference = new JSONObject(new String(read(assets, "reference.json"), StandardCharsets.UTF_8));
+                if (reference.getInt("format") != 1) throw new IllegalStateException("Unsupported reference format");
+                scene.initialize(reference);
+                // The simulation copies its seed data. Recreated GL renderers only need the material data.
+                reference.remove("wave");
+                reference.remove("particles");
+                renderReference = reference;
+            }
             wave = scene.wave;
             particles = scene.particles;
             controlData = floats(wave.controls.length);
@@ -187,6 +195,7 @@ public final class WaveRenderer {
 
     public void applySettings(WallpaperSettings settings) {
         if (released) return;
+        if (wave == null) grid = settings.mesh;
         initializeWaves();
         canyonGroup = settings.canyonGroup;
         canyonPreset = settings.canyonPreset;

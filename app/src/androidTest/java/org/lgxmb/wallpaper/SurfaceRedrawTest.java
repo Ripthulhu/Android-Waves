@@ -128,6 +128,16 @@ public final class SurfaceRedrawTest {
 
             host.surfaceDestroyed(holder);
             host.surfaceRedrawNeeded(holder);
+            try (ImageReader replacement = ImageReader.newInstance(480, 240, PixelFormat.RGBA_8888, 3)) {
+                SurfaceHolder resumed = holder(replacement.getSurface());
+                host.surfaceCreated(resumed);
+                host.surfaceChanged(resumed, PixelFormat.RGBA_8888, 480, 240);
+                CountDownLatch redraw = new CountDownLatch(1);
+                host.surfaceRedrawNeededAsync(resumed, redraw::countDown);
+                if (!redraw.await(20, TimeUnit.SECONDS)) throw new AssertionError("Missing redraw after EGL recreation");
+                expectFrame(replacement);
+                host.surfaceDestroyed(resumed);
+            }
             closeWhileSceneIsBusy(host);
             CountDownLatch closed = new CountDownLatch(1);
             host.surfaceRedrawNeededAsync(holder, closed::countDown);

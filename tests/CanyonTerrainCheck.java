@@ -50,6 +50,7 @@ public final class CanyonTerrainCheck {
         checkSlowStart();
         checkResume();
         checkInterruptedSeed();
+        checkRowRevisions();
         checkRowSpring();
         checkDetailTravel();
         for (int g = 0; g < CanyonPresets.GROUP_NAMES.length; g++) {
@@ -81,7 +82,7 @@ public final class CanyonTerrainCheck {
         CanyonTerrain terrain = new CanyonTerrain();
         float[] bass = tone(187.5), treble = tone(6000);
         for (int i = 0; i < 180; i++) terrain.advance(1f / 60, 1.1f, -1.15f, null);
-        require(terrain.historyRevision == 0 && height(terrain, 50, 3) == 0, "silent launch stays flat");
+        require(terrain.revision == terrain.committed && height(terrain, 50, 3) == 0, "silent launch stays flat");
         long before = terrain.committed;
         terrain.advance(1f / 60, 1.1f, -1.15f, bass);
         require(terrain.committed == before && height(terrain, 50, 3) > .1f && terrain.audioHeightGain() == 0,
@@ -92,13 +93,13 @@ public final class CanyonTerrainCheck {
         require(height(terrain, 42, 3) > 8 * height(terrain, 42, 36)
                 && height(terrain, 80, 36) > 8 * height(terrain, 80, 3),
                 "near and far ridges retain successive notes");
-        long revision = terrain.historyRevision;
+        long seededWrites = terrain.revision - terrain.committed;
         for (int i = 0; i < 12; i++) terrain.advance(.1f, 20, 0, null);
         terrain.advance(.1f, 20, 0, bass);
-        require(terrain.historyRevision == revision, "a short rest keeps the terrain history");
+        require(terrain.revision - terrain.committed == seededWrites, "a short rest keeps the terrain history");
         for (int i = 0; i < 65; i++) terrain.advance(.1f, 20, 0, null);
         terrain.advance(1f / 60, 1.1f, 0, treble);
-        require(terrain.historyRevision > revision && height(terrain, 50, 36) > .1f,
+        require(terrain.revision - terrain.committed > seededWrites && height(terrain, 50, 36) > .1f,
                 "music returning to a silent grid reaches the camera again");
         terrain.advance(.1f, 1.1f, 0, treble);
         require(terrain.audioHeightGain() > 0 && terrain.audioHeightGain() < .3f,
@@ -133,20 +134,42 @@ public final class CanyonTerrainCheck {
         float[] bass = tone(187.5), treble = tone(6000), silence = new float[128];
         terrain.advance(.1f, 1.1f, -1.15f, bass);
         float seeded = height(terrain, 50, 3);
-        long revision = terrain.historyRevision;
+        long seededWrites = terrain.revision - terrain.committed;
         for (int i = 0; i < 25; i++) terrain.advance(.1f, 1.1f, -1.15f, i % 2 == 0 ? null : silence);
-        require(seeded > .1f && height(terrain, 50, 3) == seeded && terrain.historyRevision == revision,
+        require(seeded > .1f && height(terrain, 50, 3) == seeded && terrain.revision - terrain.committed == seededWrites,
                 "a capture gap must not erase the primed ridges");
         terrain.advance(.1f, 1.1f, -1.15f, treble);
-        require(terrain.historyRevision == revision, "an expired seed must not resume after a gap");
+        require(terrain.revision - terrain.committed == seededWrites, "an expired seed must not resume after a gap");
 
         Arrays.fill(silence, 1e-8f);
         for (int i = 0; i < 40; i++) terrain.advance(.1f, 40, 10.3f, silence);
-        require(terrain.historyRevision == revision, "numerical noise must not restart seeding");
+        require(terrain.revision - terrain.committed == seededWrites, "numerical noise must not restart seeding");
         Arrays.fill(treble, .0005f);
         terrain.advance(.1f, 1.1f, 0, treble);
-        require(terrain.historyRevision > revision && height(terrain, 50, 36) > .0004f,
+        require(terrain.revision - terrain.committed > seededWrites && height(terrain, 50, 36) > .0004f,
                 "quiet music returning after an empty grid must seed the camera");
+    }
+
+    private static void checkRowRevisions() {
+        CanyonTerrain terrain = new CanyonTerrain();
+        for (int i = 0; i < 63; i++) terrain.advance(.1f, 20, 0, null);
+        long beforeWrap = terrain.revision;
+        terrain.advance(.1f, 40, 0, null);
+        for (int row = 0; row < CanyonTerrain.SIZE; row++) {
+            require((terrain.rowRevisions[row] > beforeWrap) == (row == 127 || row <= 2),
+                    "ordinary commits mark only the rows written across the wrap");
+        }
+        long beforeSeed = terrain.revision;
+        float[] bass = tone(187.5), treble = tone(6000);
+        terrain.advance(.1f, 1.1f, 0, bass);
+        for (long rowRevision : terrain.rowRevisions)
+            require(rowRevision > beforeSeed, "the initial seed replaces every row");
+        long betweenSeeds = terrain.revision;
+        terrain.advance(.1f, 1.1f, 0, treble);
+        for (int row = 0; row < CanyonTerrain.SIZE; row++) {
+            require((terrain.rowRevisions[row] > betweenSeeds) == (row >= 9 && row <= 14),
+                    "later seeds mark only the newly seeded rows");
+        }
     }
 
     private static void checkRowSpring() {

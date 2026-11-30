@@ -1,3 +1,3 @@
-# 0.5.27
+# 0.5.28
 
-Canyon now keeps its terrain steady when you return to the home screen and brings in new ridges smoothly as audio reconnects.
+Reduced rendering work in Canyon and when Android recreates the wallpaper surface.

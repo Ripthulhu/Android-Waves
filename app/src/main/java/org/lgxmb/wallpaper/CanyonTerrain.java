@@ -5,13 +5,14 @@ package org.lgxmb.wallpaper;
 final class CanyonTerrain {
     static final int SIZE = 128;
     final float[] rows = new float[SIZE * SIZE];
+    final long[] rowRevisions = new long[SIZE];
     final CanyonFlight flight = new CanyonFlight();
     // The spring advances on real rows. Startup can fill the visible grid independently.
     private final float[] height = new float[SIZE], velocity = new float[SIZE];
     private final float[] row = new float[SIZE], smoothed = new float[SIZE];
     private final float[] lift = new float[SIZE], response = new float[SIZE];
     float fraction;
-    long committed, historyRevision;
+    long committed, revision;
     double detailPhase;
     private double lastDetailPosition;
     private float lastDetailScale = Float.NaN;
@@ -89,7 +90,12 @@ final class CanyonTerrain {
         }
         filter(height);
         committed++;
-        System.arraycopy(height, 0, rows, ((int) committed & 127) * SIZE, SIZE);
+        storeRow(height, (int) committed & (SIZE - 1));
+    }
+
+    private void storeRow(float[] values, int slot) {
+        System.arraycopy(values, 0, rows, slot * SIZE, SIZE);
+        rowRevisions[slot] = ++revision;
     }
 
     private final float[] rowWork = new float[SIZE];
@@ -109,15 +115,13 @@ final class CanyonTerrain {
         for (int x = 0; x < SIZE; x++) rowWork[x] = row[x] / peak;
         filter(rowWork);
         if (start) {
-            for (int i = 0; i < rows.length; i += SIZE) System.arraycopy(rowWork, 0, rows, i, SIZE);
+            for (int i = 0; i < SIZE; i++) storeRow(rowWork, i);
         }
         for (int i = from + 1; i <= to; i++) {
             long slot = seedStart + i;
             if (slot <= committed) continue;
-            int offset = ((int) slot & (SIZE - 1)) * SIZE;
-            System.arraycopy(rowWork, 0, rows, offset, SIZE);
+            storeRow(rowWork, (int) slot & (SIZE - 1));
         }
-        historyRevision++;
     }
 
     private void filter(float[] values) {
