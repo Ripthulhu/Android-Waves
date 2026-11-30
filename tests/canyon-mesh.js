@@ -48,6 +48,10 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     }
     const sub = (x,z) => read(2*x + 255*2*z, true);
     const stock = (x,z) => read(z*258 + 2*x + 1, false);
+    for (const gain of [0, .5, 1]) {
+        gl.uniform1f(u('audioHeightGain'), gain);
+        near(stock(65,10)[1], gain * height(65,10));
+    }
     const corner = stock(65,10);
     sub(65,10).forEach((v,i) => near(v, corner[i]));
     for (const [x,z] of [[65.5,10],[65,10.5],[65.5,10.5]]) {
