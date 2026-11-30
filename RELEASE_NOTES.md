@@ -1,3 +1,3 @@
-# 0.5.28
+# 0.5.29
 
-Reduced rendering work in Canyon and when Android recreates the wallpaper surface.
+Improved Home-screen tap support for One UI Home and other launchers.

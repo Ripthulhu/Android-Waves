@@ -4,10 +4,16 @@ package org.lgxmb.wallpaper;
 import android.app.KeyguardManager;
 import android.app.WallpaperManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.service.wallpaper.WallpaperService;
 import android.view.Display;
 import android.view.MotionEvent;
@@ -15,9 +21,12 @@ import android.view.SurfaceHolder;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import java.util.ArrayList;
+import java.util.HashSet;
 
 public final class WaveWallpaperService extends WallpaperService {
+    private final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayList<WaveEngine> engines = new ArrayList<>();
+    private final HashSet<String> commandLaunchers = new HashSet<>();
 
     @Override public Engine onCreateEngine() {
         return new WaveEngine();
@@ -31,6 +40,11 @@ public final class WaveWallpaperService extends WallpaperService {
     private final class WaveEngine extends Engine {
         private WaveRenderHost host;
         private MultiFingerTap tap;
+        private String launcher;
+        private final WallpaperTaps gestures = new WallpaperTaps(fingers -> {
+            if (canTapWallpaper()) host.onTap(fingers);
+        });
+        private final Runnable rawSingleTap = () -> gestures.flush(SystemClock.uptimeMillis());
 
         @Override public void onCreate(SurfaceHolder holder) {
             super.onCreate(holder);
@@ -46,20 +60,36 @@ public final class WaveWallpaperService extends WallpaperService {
         }
 
         @Override public void onVisibilityChanged(boolean visible) {
-            if (!visible) tap.reset();
+            if (visible && !isPreview()) {
+                ResolveInfo home = getPackageManager().resolveActivity(
+                        new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+                launcher = home == null ? null : home.activityInfo.packageName;
+            }
+            main.removeCallbacks(rawSingleTap);
+            tap.reset();
+            gestures.reset(commandLaunchers.contains(launcher));
             host.setVisible(visible);
         }
 
         @Override public void onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) gestures.down();
             int fingers = tap.onTouchEvent(event);
-            if (fingers >= 2 && canTapWallpaper()) host.onTap(fingers);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (gestures.finish(canTapWallpaper() ? fingers : 0, tap.multiple(), SystemClock.uptimeMillis())) {
+                    // Raw touches do not identify launcher items. App launches can hide the wallpaper in this interval.
+                    main.removeCallbacks(rawSingleTap);
+                    main.postDelayed(rawSingleTap, WallpaperTaps.GRACE_MS);
+                }
+            }
         }
 
         @Override public Bundle onCommand(String action, int x, int y, int z, Bundle extras,
                                           boolean resultRequested) {
-            // Some launchers send a primary tap as the final finger of a multi-touch gesture lifts.
-            if (WallpaperManager.COMMAND_TAP.equals(action) && !tap.multiple() && canTapWallpaper()) {
-                host.onTap(1);
+            if (WallpaperManager.COMMAND_TAP.equals(action) && canTapWallpaper()
+                    && gestures.command(tap.multiple(), SystemClock.uptimeMillis())) {
+                if (launcher != null) commandLaunchers.add(launcher);
+                main.removeCallbacks(rawSingleTap);
             }
             return super.onCommand(action, x, y, z, extras, resultRequested);
         }
@@ -93,6 +123,7 @@ public final class WaveWallpaperService extends WallpaperService {
         }
 
         @Override public void onDestroy() {
+            main.removeCallbacks(rawSingleTap);
             engines.remove(this);
             host.close();
             super.onDestroy();
