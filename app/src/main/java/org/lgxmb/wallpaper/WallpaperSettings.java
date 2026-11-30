@@ -23,6 +23,7 @@ public final class WallpaperSettings {
     public static final String CUSTOM_TERTIARY = "customTertiary";
     public static final String TIME_MODE = "timeMode";
     public static final String MUSIC_VISUALIZER = "musicVisualizer";
+    public static final String SHIZUKU_AUDIO = "shizukuAudio";
     public static final String CANYON_GROUP = "canyonGroup";
     public static final String CANYON_PRESET = "canyonPreset";
     public static final String CANYON_SMOOTH_TERRAIN = "canyonSmoothTerrain";
@@ -50,6 +51,7 @@ public final class WallpaperSettings {
     public final int waveSpeedPercent, wavePositionPercent, scrollStrengthPercent, panDistancePercent, colourMonth, timeMode, brightnessPercent;
     public final int motionStrengthPercent;
     public final int musicVisualizer, canyonGroup, canyonPreset;
+    public final boolean shizukuAudio;
     private final int[] musicVariants = new int[MUSIC_MODES.length];
     public final boolean canyonSmoothTerrain;
     public final int canyonFocusSamples;
@@ -82,6 +84,7 @@ public final class WallpaperSettings {
         customTertiary = number(values, CUSTOM_TERTIARY, SystemPalette.FALLBACK_TERTIARY) | 0xff000000;
         timeMode = range(values, TIME_MODE, 0, 0, 2);
         musicVisualizer = choice(values, MUSIC_VISUALIZER, MUSIC_CANYON, MUSIC_MODES);
+        shizukuAudio = flag(values, SHIZUKU_AUDIO, false);
         for (int mode : MUSIC_MODES) {
             int count = variantCount(mode);
             if (count > 0) musicVariants[mode] = range(values, variantKey(mode), 0, 0, count - 1);

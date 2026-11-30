@@ -5,8 +5,7 @@ import java.util.Arrays;
 
 /** Stock music analyzer, fed Android's unsigned eight-bit mono output samples. */
 final class CanyonSpectrum {
-    static final int WINDOW_SIZE = 512;
-    private static final int N = WINDOW_SIZE;
+    private static final int N = 512;
     private static final int MIN_CAPTURE_SIZE = 128; // Android Visualizer's minimum, in source samples.
     private final float[] window = new float[N], kernel = new float[17];
     private final float[] real = new float[N], imaginary = new float[N];
@@ -44,22 +43,6 @@ final class CanyonSpectrum {
         double x = (i - half) * 2.355 / half;
         return (float) ((Math.pow(2.7, -x * x / .56) - Math.pow(2.7, -2.355 * 2.355 / .56))
                 * 2.5 / Math.sqrt(6.36159));
-    }
-
-    // Use the same peak-scaled mono range as the output effect, with a floor for near-silence.
-    static void playbackWaveform(short[] stereo, int count, short[] recent, byte[] output) {
-        int frames = count / 2;
-        int kept = Math.min(frames, recent.length);
-        int offset = recent.length - kept;
-        if (offset > 0) System.arraycopy(recent, kept, recent, 0, offset);
-        for (int i = 0; i < kept; i++) {
-            int sample = 2 * (frames - kept + i);
-            recent[offset + i] = (short) ((stereo[sample] + stereo[sample + 1]) / 2);
-        }
-        int peak = 128;
-        for (short sample : recent) peak = Math.max(peak, Math.abs((int) sample));
-        float scale = 127f / peak;
-        for (int i = 0; i < output.length; i++) output[i] = (byte) (128 + Math.round(recent[i] * scale));
     }
 
     // Use the latest samples at the firmware's 48 kHz. Centre a short capture in the FFT window.

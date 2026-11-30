@@ -21,6 +21,7 @@ public final class WaveSceneCheck {
 
     public static void main(String[] args) throws Exception {
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
+        displayLifetime();
         continuity(reference);
         viewportAndMotion(reference);
         exitPresentation(reference);
@@ -43,6 +44,34 @@ public final class WaveSceneCheck {
         visualizerCycle();
         canyonTilt(reference);
         System.out.println("Shared scene handoff checks passed");
+    }
+
+    private static void displayLifetime() {
+        DisplayScene primary = DisplayScene.acquire(android.view.Display.DEFAULT_DISPLAY);
+        primary.release();
+        DisplayScene resumed = DisplayScene.acquire(android.view.Display.DEFAULT_DISPLAY);
+        check(resumed == primary, "The main display should remember its animation between hosts");
+        resumed.release();
+
+        DisplayScene wallpaper = DisplayScene.acquire(7);
+        DisplayScene dream = DisplayScene.acquire(7);
+        check(dream == wallpaper && dream != primary, "Overlapping hosts must share only their own display's scene");
+        wallpaper.release();
+        DisplayScene fullscreen = DisplayScene.acquire(7);
+        check(fullscreen == dream, "An overlapping host must keep the external scene alive");
+        fullscreen.release();
+        dream.disconnected();
+        DisplayScene replacement = DisplayScene.acquire(7);
+        check(replacement != dream, "A reconnected display must get a new scene");
+        dream.disconnected();
+        dream.release();
+        DisplayScene next = DisplayScene.acquire(7);
+        check(next == replacement, "Late teardown must leave the replacement display alone");
+        next.release();
+        replacement.release();
+        DisplayScene reopened = DisplayScene.acquire(7);
+        check(reopened != replacement, "Closing the final external host must evict its scene");
+        reopened.release();
     }
 
     private static void continuity(JSONObject reference) throws Exception {
@@ -616,8 +645,11 @@ public final class WaveSceneCheck {
                 if (run == 0 || tick % 2 == 0) scene.advance(home, now, null, 0, spectrum, history);
             }
             turns[run] = scene.patternMotion.turns;
-            history.read(start + 2_000_000_000L, 0, spectrum);
+            check(history.read(start + 1_500_000_030L, 0, spectrum), "A recent silent sample is still fresh");
+            check(!history.read(start + 2_000_000_000L, 0, spectrum), "Expired audio must signal missing levels");
             for (float value : spectrum) check(value == 0, "Stale playback must return silence");
+            history.clear();
+            check(!history.read(start + 1_500_000_030L, 0, spectrum), "A restarted reader must wait for new audio");
         }
         check(Math.abs(turns[0][0] - turns[1][0]) < 1e-5f,
                 "A note between two 30 fps frames must turn the rings exactly as it does at 60 fps");

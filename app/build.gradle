@@ -13,12 +13,16 @@ android {
         minSdk 26
         targetSdk 37
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 45
-        versionName '0.5.26'
+        versionCode 46
+        versionName '0.5.27'
     }
 
     androidResources {
         noCompress += "ktx" // Gaia maps are mapped directly from the APK.
+    }
+
+    buildFeatures {
+        aidl = true
     }
 
     compileOptions {
@@ -29,5 +33,7 @@ android {
 
 dependencies {
     implementation 'com.google.android.material:material:1.14.0'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
     androidTestImplementation 'androidx.test:runner:1.7.0'
 }

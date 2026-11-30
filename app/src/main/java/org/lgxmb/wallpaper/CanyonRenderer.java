@@ -232,7 +232,7 @@ final class CanyonRenderer {
              float tiltX, float tiltY, WaveRenderer.Target destination) {
         CanyonFlight flight = terrain.flight;
         float[] p = flight.sample(presets, group, index, dt);
-        terrain.advance(dt, p[6], p[42], p[41], spectrum);
+        terrain.advance(dt, p[6], p[42], p[41], spectrum, spectrum == null);
         long now = System.nanoTime();
         if (now - lastDrawNs > 250_000_000L) latest = -1;
         lastDrawNs = now;
@@ -272,6 +272,7 @@ final class CanyonRenderer {
         glUniform3fv(program.location("forward"), 1, camera.forward, 0);
         program.i("newest", (int) terrain.committed);
         program.f("progress", terrain.fraction);
+        program.f("audioHeightGain", terrain.audioHeightGain());
         program.f("detailTravel", (float) terrain.detailPhase);
         program.f3("fogColour", skyRed, skyGreen, skyBlue);
         program.f("terrainGain", terrainGain);

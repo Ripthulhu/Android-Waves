@@ -46,28 +46,6 @@ public final class CanyonSpectrumCheck {
         Arrays.fill(out, 1);
         analyzer.analyze(new byte[8], 48000, out);
         for (float value : out) assert value == 0;
-        checkPlayback(analyzer, out);
-    }
-
-    private static void checkPlayback(CanyonSpectrum analyzer, float[] out) {
-        short[] recent = new short[CanyonSpectrum.WINDOW_SIZE];
-        byte[] wave = new byte[recent.length];
-        short[] stereo = new short[2 * (recent.length + 9)];
-        Arrays.fill(stereo, 0, 18, Short.MIN_VALUE);
-        // A quiet tone on one channel with silence on the other should still drive the same FFT band.
-        for (int i = 0; i < recent.length; i++) {
-            stereo[18 + 2 * i] = (short) Math.round(2500 * Math.sin(i * Math.PI / 4));
-        }
-        CanyonSpectrum.playbackWaveform(stereo, stereo.length, recent, wave);
-        analyzer.analyze(wave, 48000, out);
-        assert peak(out, 0) == 36 && out[36] > 1.5f;
-        short retained = recent[1];
-        CanyonSpectrum.playbackWaveform(new short[]{-2000, -2000}, 2, recent, wave);
-        assert recent[0] == retained && recent[recent.length - 1] == -2000;
-        assert (wave[wave.length - 1] & 255) == 1;
-        CanyonSpectrum.playbackWaveform(new short[stereo.length], stereo.length, recent, wave);
-        analyzer.analyze(wave, 48000, out);
-        for (float value : out) assert value == 0;
     }
 
     private static byte[] tone(int rate, double hz, int count) {

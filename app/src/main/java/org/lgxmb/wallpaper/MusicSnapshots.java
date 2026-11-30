@@ -16,12 +16,12 @@ final class MusicSnapshots {
         count = Math.min(times.length, count + 1);
     }
 
-    void read(long timeNs, int offset, float[] output) {
-        readPeaks(timeNs, timeNs, offset, output);
+    boolean read(long timeNs, int offset, float[] output) {
+        return readPeaks(timeNs, timeNs, offset, output);
     }
 
     /** A native tick takes each band's peak over new samples. Between captures, hold the latest reading. */
-    synchronized void readPeaks(long afterNs, long timeNs, int offset, float[] output) {
+    synchronized boolean readPeaks(long afterNs, long timeNs, int offset, float[] output) {
         boolean found = false;
         for (int age = 1; age <= count; age++) {
             int index = (next + times.length - age) % times.length;
@@ -38,6 +38,7 @@ final class MusicSnapshots {
             if (times[index] <= afterNs) break;
         }
         if (!found) Arrays.fill(output, 0);
+        return found;
     }
 
     synchronized void clear() { count = 0; }

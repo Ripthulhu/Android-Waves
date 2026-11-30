@@ -4,17 +4,12 @@ package org.lgxmb.wallpaper;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioPlaybackCaptureConfiguration;
-import android.media.AudioRecord;
 import android.media.audiofx.Visualizer;
-import android.media.projection.MediaProjection;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Log;
-import androidx.annotation.RequiresApi;
 import java.util.Arrays;
 
 /** Wallpaper, preview and dream share one playback reader. */
@@ -23,67 +18,89 @@ final class CanyonAudio {
     private final Context context;
     private Capture capture;
     private boolean frameRateAudio;
+    private boolean shizukuAudio;
 
     CanyonAudio(Context context) {
         this.context = context.getApplicationContext();
     }
 
-    static synchronized void refreshSource() {
-        if (shared != null) shared.schedule(0);
-    }
-
-    void listenFor(int mode) {
+    void listenFor(int mode, boolean useShizuku) {
         if (!WallpaperSettings.usesSpectrum(mode)) {
             stop();
             return;
         }
         boolean fast = WallpaperSettings.variantCount(mode) > 0;
-        if (capture != null && frameRateAudio == fast) return;
+        boolean sessionFallback = Build.VERSION.SDK_INT >= 29 && useShizuku;
+        if (capture != null && frameRateAudio == fast && shizukuAudio == sessionFallback) return;
         synchronized (CanyonAudio.class) {
             if (shared == null) shared = new Capture(context);
             if (capture == null) {
                 capture = shared;
-                if (++capture.users == 1) capture.schedule(0);
+                if (++capture.users == 1) {
+                    capture.resumeLookup = sessionFallback && ShizukuPlayback.takeResumeHint();
+                    capture.schedule(0);
+                }
             }
             if (frameRateAudio != fast) capture.fastUsers += fast ? 1 : -1;
             frameRateAudio = fast;
+            shizukuAudio = sessionFallback;
+            if (capture.allowShizuku != sessionFallback) {
+                capture.allowShizuku = sessionFallback;
+                capture.invalidateSession(false);
+            }
+        }
+    }
+
+    void playbackChanged() {
+        if (!shizukuAudio || capture == null) return;
+        synchronized (CanyonAudio.class) {
+            if (capture.allowShizuku && capture.sessionLookup) {
+                capture.sourceRevision++;
+                ShizukuPlayback.refreshSession();
+                capture.schedule(0);
+            }
         }
     }
 
     void stop() {
+        stop(false);
+    }
+
+    void stop(boolean keepShizuku) {
         if (capture == null) return;
         synchronized (CanyonAudio.class) {
             if (frameRateAudio) capture.fastUsers--;
             frameRateAudio = false;
-            if (--capture.users == 0) capture.schedule(0);
+            if (--capture.users == 0) capture.invalidateSession(keepShizuku);
             capture = null;
         }
     }
 
-    void snapshot(float[] output) {
-        if (capture == null) Arrays.fill(output, 0);
-        else capture.history.read(System.nanoTime(), 0, output);
+    boolean snapshot(float[] output) {
+        if (capture != null) return capture.history.read(System.nanoTime(), 0, output);
+        Arrays.fill(output, 0);
+        return false;
     }
 
     MusicSnapshots history() { return frameRateAudio ? capture.history : null; }
 
     private static final class Capture implements Runnable {
-        private static final int PLAYBACK_RATE = 48_000;
-        private static final int RECORD_BUFFER_BYTES = 16_384;
         private final Context context;
         private final HandlerThread thread = new HandlerThread("Canyon audio");
         private final Handler handler;
         private final CanyonSpectrum spectrum = new CanyonSpectrum();
+        private final PlaybackSessionFallback fallback = new PlaybackSessionFallback();
         private final MusicSnapshots history = new MusicSnapshots();
         private final float[] next = new float[MusicBands.SNAPSHOT_SIZE];
         private int users, fastUsers;
+        private boolean allowShizuku, sessionLookup, resumeLookup;
+        private volatile long sourceRevision;
+        private long observedRevision;
         private Visualizer effect;
-        private MediaProjection projection;
-        private AudioRecord recorder;
-        private short[] stereo, mono;
+        private int effectSession;
         private byte[] samples;
         private int sampleRate;
-        private boolean reportedFailure, reportedSignal;
+        private boolean mixHasSignal, reportedFailure, reportedSignal;
         private int retryDelay = 250;
 
         Capture(Context context) {
@@ -97,11 +114,35 @@ final class CanyonAudio {
             handler.postDelayed(this, delay);
         }
 
+        // Called while holding the shared reader lock so an old reader cannot disconnect a new one.
+        void invalidateSession(boolean keepShizuku) {
+            sourceRevision++;
+            history.clear();
+            stopSessionLookup(keepShizuku);
+            schedule(0);
+        }
+
+        private void stopSessionLookup(boolean keepShizuku) {
+            if (!sessionLookup) return;
+            sessionLookup = false;
+            if (keepShizuku) ShizukuPlayback.pause();
+            else ShizukuPlayback.setEnabled(false);
+        }
+
         @Override public void run() {
             boolean idle;
+            boolean discoverSession;
+            boolean lookupActive;
+            boolean resume;
+            long revision;
             synchronized (CanyonAudio.class) {
                 idle = users == 0;
                 if (idle) shared = null;
+                discoverSession = allowShizuku;
+                lookupActive = sessionLookup;
+                resume = resumeLookup;
+                resumeLookup = false;
+                revision = sourceRevision;
             }
             if (idle) {
                 closeInput();
@@ -109,33 +150,19 @@ final class CanyonAudio {
                 return;
             }
             int delay = 5000;
-            MediaProjection source = PlaybackCaptureService.projection();
+            long now = SystemClock.elapsedRealtime();
             try {
-                if (projection != source) {
-                    closeInput();
-                    projection = source;
-                    reportedFailure = false;
-                    retryDelay = 250;
-                }
-                if (effect != null || recorder != null
-                        || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    if (source != null && Build.VERSION.SDK_INT >= 29) {
-                        if (recorder == null) openRecorder(source);
-                        int count = recorder.read(stereo, 0, stereo.length, AudioRecord.READ_NON_BLOCKING);
-                        if (count < 0) throw new IllegalStateException("Playback capture read returned " + count);
-                        if (count > 0) {
-                            CanyonSpectrum.playbackWaveform(stereo, count, mono, samples);
-                            submitLevels();
-                        }
-                    } else {
-                        if (effect == null) openEffect();
-                        // Android can report a successful, silent read after another client disables the effect.
-                        if (!effect.getEnabled()) throw new IllegalStateException("Playback visualizer was disabled");
-                        int status = effect.getWaveForm(samples);
-                        if (status != Visualizer.SUCCESS)
-                            throw new IllegalStateException("Waveform read returned " + status);
-                        submitLevels();
+                if (observedRevision != revision) {
+                    if (!lookupActive) {
+                        mixHasSignal = false;
+                        fallback.reset();
                     }
+                    observedRevision = revision;
+                }
+                if (resume && discoverSession) fallback.resume();
+                if (effect != null
+                        || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    readEffect(discoverSession, revision, now);
                     reportedFailure = false;
                     retryDelay = 250;
                     delay = 33;
@@ -143,58 +170,84 @@ final class CanyonAudio {
             } catch (RuntimeException | LinkageError unavailable) {
                 if (!reportedFailure) Log.i("CanyonAudio", "Playback levels unavailable", unavailable);
                 reportedFailure = true;
+                if (discoverSession) {
+                    if (effectSession == 0) fallback.mixRead(false, now);
+                    else synchronized (CanyonAudio.class) { stopSessionLookup(false); }
+                }
                 closeInput();
-                delay = retryDelay;
+                delay = discoverSession ? Math.min(retryDelay, 750) : retryDelay;
                 retryDelay = Math.min(5000, retryDelay * 2);
             }
             synchronized (CanyonAudio.class) {
                 // The add-on samples its layer inputs on a 60 Hz clock.
-                if (users == 0 || PlaybackCaptureService.projection() != source) schedule(0);
+                if (users == 0 || sourceRevision != revision) schedule(0);
                 else schedule(delay == 33 && fastUsers > 0 ? 16 : delay);
             }
         }
 
-        private void submitLevels() {
+        private void readEffect(boolean discoverSession, long revision, long now) {
+            if (!prepareEffect(discoverSession, revision, now)
+                    || (effectSession != 0 && !currentSession(revision))) return;
+            // Android can report a successful, silent read after another client disables the effect.
+            if (!effect.getEnabled()) throw new IllegalStateException("Playback visualizer was disabled");
+            int status = effect.getWaveForm(samples);
+            if (status != Visualizer.SUCCESS) throw new IllegalStateException("Waveform read returned " + status);
+            if (effectSession == 0 && discoverSession) {
+                boolean signal = PlaybackSessionFallback.hasSignal(samples);
+                fallback.mixRead(signal, now);
+                if (signal) synchronized (CanyonAudio.class) {
+                    if (sourceRevision == revision) stopSessionLookup(false);
+                }
+                // A flat mix may be a disconnected route until it has delivered real levels.
+                mixHasSignal |= signal;
+                if (!mixHasSignal) return;
+            }
+            submitLevels(revision);
+        }
+
+        private boolean currentSession(long revision) {
+            return sourceRevision == revision && ShizukuPlayback.latestSession() == effectSession;
+        }
+
+        private boolean prepareEffect(boolean discoverSession, long revision, long now) {
+            if (discoverSession && fallback.shouldLookup(effectSession, now)) {
+                synchronized (CanyonAudio.class) {
+                    if (users > 0 && sourceRevision == revision) {
+                        if (!sessionLookup) {
+                            sessionLookup = true;
+                            ShizukuPlayback.setEnabled(true);
+                        }
+                        ShizukuPlayback.requestSession();
+                    }
+                }
+            }
+            int session = discoverSession ? ShizukuPlayback.latestSession() : 0;
+            // Leave the effect open while its route is rechecked. Resume reads only after approval.
+            if (sourceRevision != revision || session == PlaybackSessionFallback.RECHECKING_SESSION) return false;
+            if (effectSession != session) closeInput();
+            if (effect == null) openEffect(session);
+            return true;
+        }
+
+        private void submitLevels(long revision) {
             spectrum.analyze(samples, sampleRate, next);
-            history.record(System.nanoTime(), next);
+            synchronized (CanyonAudio.class) {
+                if (users == 0 || sourceRevision != revision || (effectSession != 0 && !currentSession(revision))) return;
+                history.record(System.nanoTime(), next);
+            }
             if (!reportedSignal) for (float band : next) {
                 if (band > .01f) {
-                    Log.d("CanyonAudio", recorder != null
-                            ? "Receiving music levels from playback capture" : "Receiving music levels");
+                    Log.d("CanyonAudio", effectSession != 0
+                            ? "Receiving music levels from Shizuku playback session" : "Receiving music levels");
                     reportedSignal = true;
                     break;
                 }
             }
         }
 
-        @RequiresApi(29)
-        private void openRecorder(MediaProjection source) {
-            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-                throw new SecurityException("Playback audio permission was revoked");
-            AudioPlaybackCaptureConfiguration capture = new AudioPlaybackCaptureConfiguration.Builder(source)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build();
-            AudioFormat format = new AudioFormat.Builder().setSampleRate(PLAYBACK_RATE)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build();
-            int minimum = AudioRecord.getMinBufferSize(PLAYBACK_RATE, AudioFormat.CHANNEL_IN_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT);
-            recorder = new AudioRecord.Builder().setAudioFormat(format)
-                    .setBufferSizeInBytes(Math.max(minimum, RECORD_BUFFER_BYTES))
-                    .setAudioPlaybackCaptureConfig(capture).build();
-            stereo = new short[recorder.getBufferSizeInFrames() * 2];
-            mono = new short[CanyonSpectrum.WINDOW_SIZE];
-            samples = new byte[mono.length];
-            sampleRate = recorder.getSampleRate();
-            recorder.startRecording();
-            if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
-                throw new IllegalStateException("Playback capture did not start");
-        }
-
-        private void openEffect() {
-            effect = new Visualizer(0);
+        private void openEffect(int session) {
+            effectSession = session;
+            effect = new Visualizer(session);
             sampleRate = effect.getSamplingRate() / 1000;
             if (sampleRate <= 0) throw new IllegalStateException("Missing playback sample rate");
             boolean alreadyEnabled = effect.getEnabled();
@@ -209,22 +262,13 @@ final class CanyonAudio {
                 if (status != Visualizer.SUCCESS) throw new IllegalStateException("Enabling capture returned " + status);
             }
             int size = effect.getCaptureSize();
-            if (size <= 0) throw new IllegalStateException("Missing playback capture buffer");
+            if (size <= 0) throw new IllegalStateException("Missing playback visualizer buffer");
             samples = new byte[size];
             Log.d("CanyonAudio", "Reading " + size + " playback samples at " + sampleRate + " Hz"
                     + (alreadyEnabled ? " from an active visualizer" : ""));
         }
 
         private void closeInput() {
-            if (recorder != null) {
-                try {
-                    recorder.release();
-                } catch (RuntimeException unavailable) {
-                    Log.i("CanyonAudio", "Could not release playback capture", unavailable);
-                }
-                recorder = null;
-                stereo = mono = null;
-            }
             if (effect != null) {
                 try {
                     effect.release();
@@ -234,6 +278,8 @@ final class CanyonAudio {
                 effect = null;
             }
             samples = null;
+            effectSession = 0;
+            mixHasSignal = false;
             reportedSignal = false;
             history.clear();
         }

@@ -6,7 +6,7 @@ precision highp sampler2D;
 uniform bool separateRows, smoothTerrain;
 uniform sampler2D heights;
 uniform int newest, joinedRows;
-uniform float progress, slide;
+uniform float progress, slide, audioHeightGain;
 uniform vec2 lens, terrainScale, detailScale, rowEffect, fogDepth, focus;
 uniform vec3 eye, forward, right, up, lineShape;
 uniform vec4 valley;
@@ -25,7 +25,7 @@ float sampleBand(int x, int z) {
 float band(int x, int z) {
     float edge = abs(float(clamp(x, 0, 127)) / 64. - 1. - valley.y);
     float slope = smoothstep(0., 1., (edge - valley.z) * valley.w);
-    return sampleBand(x,z) + valley.x * slope;
+    return sampleBand(x,z) * audioHeightGain + valley.x * slope;
 }
 
 // Both the roughness and the release time belong to the cell, including its four corners.

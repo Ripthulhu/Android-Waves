@@ -48,6 +48,7 @@ public final class CanyonTerrainCheck {
         for (int i = 0; i < 60; i++) high.advance(1f / 60, 20, .9f, null);
         require(high.rows[40 * 128 + 64] < energy * .01f, "silence settles");
         checkSlowStart();
+        checkResume();
         checkInterruptedSeed();
         checkRowSpring();
         checkDetailTravel();
@@ -83,8 +84,10 @@ public final class CanyonTerrainCheck {
         require(terrain.historyRevision == 0 && height(terrain, 50, 3) == 0, "silent launch stays flat");
         long before = terrain.committed;
         terrain.advance(1f / 60, 1.1f, -1.15f, bass);
-        require(terrain.committed == before && height(terrain, 50, 3) > .1f, "music reaches the slow camera");
+        require(terrain.committed == before && height(terrain, 50, 3) > .1f && terrain.audioHeightGain() == 0,
+                "the first sample seeds the slow camera without a visible jump");
         for (int i = 1; i < 120; i++) terrain.advance(1f / 60, 1.1f, -1.15f, i < 60 ? bass : treble);
+        require(terrain.audioHeightGain() == 1, "the terrain recovers its full height");
         require(terrain.committed == before + 2, "priming keeps the preset's travel speed");
         require(height(terrain, 42, 3) > 8 * height(terrain, 42, 36)
                 && height(terrain, 80, 36) > 8 * height(terrain, 80, 3),
@@ -97,6 +100,32 @@ public final class CanyonTerrainCheck {
         terrain.advance(1f / 60, 1.1f, 0, treble);
         require(terrain.historyRevision > revision && height(terrain, 50, 36) > .1f,
                 "music returning to a silent grid reaches the camera again");
+        terrain.advance(.1f, 1.1f, 0, treble);
+        require(terrain.audioHeightGain() > 0 && terrain.audioHeightGain() < .3f,
+                "new ridges rise gradually after genuine silence");
+    }
+
+    private static void checkResume() {
+        CanyonTerrain terrain = new CanyonTerrain();
+        float[] bass = tone(187.5), silence = new float[128];
+        for (int i = 0; i < 60; i++) terrain.advance(1f / 60, 49, 0, 2, bass, false);
+        float[] previous = terrain.rows.clone();
+        long committed = terrain.committed;
+        float fraction = terrain.fraction;
+        double phase = terrain.detailPhase;
+        for (int i = 0; i < 180; i++) terrain.advance(1f / 60, 49, 0, 2, null, true);
+        require(Arrays.equals(previous, terrain.rows) && terrain.committed == committed
+                        && terrain.fraction == fraction && terrain.detailPhase == phase,
+                "missing levels on resume keep the previous ridges and texture phase");
+        terrain.advance(1f / 60, 49, 0, 2, bass, false);
+        require(terrain.detailPhase != phase && terrain.audioHeightGain() == 1,
+                "fresh levels resume travel without reseeding the terrain");
+        phase = terrain.detailPhase;
+        terrain.advance(1f / 60, 49, 0, 2, silence, false);
+        require(terrain.detailPhase != phase, "valid silence does not hold the terrain");
+        committed = terrain.committed;
+        for (int i = 0; i < 240; i++) terrain.advance(1f / 60, 49, 0, 2, null, true);
+        require(terrain.committed > committed, "an unavailable input cannot hold the terrain indefinitely");
     }
 
     private static void checkInterruptedSeed() {
@@ -162,19 +191,19 @@ public final class CanyonTerrainCheck {
             CanyonTerrain recent = new CanyonTerrain(), old = new CanyonTerrain();
             for (int i = 0; i < 1000; i++) old.advance(.1f, 50, 0, null);
             float start = 13.5254f, end = 1.8f;
-            recent.advance(0, 22, 0, start, null);
-            old.advance(0, 22, 0, start, null);
+            recent.advance(0, 22, 0, start, null, false);
+            old.advance(0, 22, 0, start, null, false);
             double offset = (5000. * start / CanyonTerrain.SIZE) % 1.;
             require(Math.abs(old.detailPhase - offset) < 1e-7, "fixed-scale detail matches the original phase");
             for (int i = 1; i <= 5 * hz; i++) {
                 float t = i / (5f * hz);
                 float scale = start + (end - start) * (t * t * (3 - 2 * t));
-                recent.advance(1f / hz, 22, 0, scale, null);
-                old.advance(1f / hz, 22, 0, scale, null);
+                recent.advance(1f / hz, 22, 0, scale, null, false);
+                old.advance(1f / hz, 22, 0, scale, null, false);
                 double difference = old.detailPhase - recent.detailPhase - offset;
                 require(Math.abs(difference - Math.rint(difference)) < 1e-6, "old travel changes the blend's UV speed");
                 double hold = old.detailPhase;
-                old.advance(0, 22, 0, scale, null);
+                old.advance(0, 22, 0, scale, null, false);
                 require(old.detailPhase == hold, "a second surface advanced the texture");
             }
             double expected = (5. * 22 * (start + end) * .5 / CanyonTerrain.SIZE) % 1.;

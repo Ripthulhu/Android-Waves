@@ -1,3 +1,3 @@
-# 0.5.26
+# 0.5.27
 
-Tap with one finger to cycle variations in all six add-on visualizers, on the home screen or in full screen.
+Canyon now keeps its terrain steady when you return to the home screen and brings in new ridges smoothly as audio reconnects.

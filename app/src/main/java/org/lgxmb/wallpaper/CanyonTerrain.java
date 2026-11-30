@@ -18,6 +18,7 @@ final class CanyonTerrain {
     private float spectrumWidth = Float.NaN;
     private long lastSignal = -SIZE, seedStart;
     private double seedPosition = SIZE;
+    private float audioWait, seedFade = 1;
 
     CanyonTerrain() {
         for (int x = 0; x < SIZE; x++) {
@@ -26,7 +27,14 @@ final class CanyonTerrain {
         }
     }
 
-    void advance(float seconds, float speed, float width, float detailScale, float[] spectrum) {
+    void advance(float seconds, float speed, float width, float detailScale, float[] spectrum, boolean awaitingAudio) {
+        if (seconds > 0) {
+            if (!awaitingAudio) audioWait = 0;
+            else if (audioWait < 3.5f && committed - lastSignal < SIZE) {
+                audioWait += seconds;
+                return;
+            }
+        }
         advance(seconds, speed, width, spectrum);
         // A preset can change the texture scale mid-flight. Only new travel uses the new scale.
         double position = committed + (double) fraction;
@@ -34,6 +42,10 @@ final class CanyonTerrain {
         detailPhase = (detailPhase + (position - lastDetailPosition) * scale / SIZE) % 1.;
         lastDetailPosition = position;
         lastDetailScale = detailScale;
+    }
+
+    float audioHeightGain() {
+        return seedFade * seedFade * (3 - 2 * seedFade);
     }
 
     void advance(float seconds, float speed, float width, float[] spectrum) {
@@ -59,6 +71,7 @@ final class CanyonTerrain {
         }
         boolean start = audible && committed - lastSignal >= SIZE;
         if (audible) lastSignal = committed;
+        seedFade = start ? 0 : Math.min(1, seedFade + 3 * elapsed);
         peak = Math.max(peak, 1);
         if (start || seedPosition < SIZE) seedHistory(elapsed, peak, start, audible);
         fraction += distance;

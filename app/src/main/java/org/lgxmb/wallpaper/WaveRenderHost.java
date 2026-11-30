@@ -25,7 +25,6 @@ import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -37,16 +36,10 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private static final int EGL_GL_COLORSPACE_DISPLAY_P3_PASSTHROUGH_EXT = 0x3490;
     private static EGLDisplay sharedDisplay = EGL14.EGL_NO_DISPLAY;
     private static int displayUsers;
-    private static final HashMap<Integer, WaveScene> scenes = new HashMap<>();
     private final Context ownerContext;
     private final WaveScene scene;
+    private final DisplayScene sharedScene;
     private final WaveScene.Host role;
-
-    private static WaveScene sceneFor(Display screen) {
-        synchronized (scenes) {
-            return scenes.computeIfAbsent(screen.getDisplayId(), id -> new WaveScene());
-        }
-    }
 
     private int[] resolveSystemColours() {
         if (Build.VERSION.SDK_INT >= 31) {
@@ -98,7 +91,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private final DisplayManager displayManager;
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {}
-        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayRemoved(int id) {
+            if (sharedScene != null && id == sharedScene.displayId) sharedScene.disconnected();
+        }
         @Override public void onDisplayChanged(int id) {
             if (screen != null && id == screen.getDisplayId()) {
                 timing.setRefreshRate(screen.getRefreshRate());
@@ -183,7 +178,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         this.ownerContext = ownerContext;
         this.screen = screen;
         this.role = role;
-        scene = role == WaveScene.Host.PREVIEW ? new WaveScene() : sceneFor(screen);
+        sharedScene = role == WaveScene.Host.PREVIEW ? null : DisplayScene.acquire(screen.getDisplayId());
+        scene = sharedScene == null ? new WaveScene() : sharedScene.scene;
         preferences = WallpaperSettings.preferences(ownerContext);
         requestedSettings = WallpaperSettings.read(preferences);
         settings = requestedSettings;
@@ -191,8 +187,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         sensorManager = ownerContext.getSystemService(SensorManager.class);
         thread.start();
         handler = new Handler(thread.getLooper());
-        playback = new MusicPlayback(ownerContext, handler);
         canyonAudio = new CanyonAudio(ownerContext);
+        playback = new MusicPlayback(ownerContext, handler, canyonAudio::playbackChanged);
         batterySaver = new BatterySaver(ownerContext, () -> handler.post(this::updateBatterySaver));
         batterySaver.start();
         powerSaving = batterySaver.isOn();
@@ -237,7 +233,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 if (fingers == 3) {
                     int current = WallpaperSettings.read(preferences).musicVisualizer;
                     // A failed renderer falls back to Waves while its music can still be playing.
-                    int playing = playback.mode(current, mode, PlaybackCaptureService.isActive());
+                    boolean media = settings.shizukuAudio && WallpaperSettings.usesSpectrum(current);
+                    int playing = playback.mode(current, mode, media);
                     if (!scene.canCycleVisualizer(this, role, playing)) return;
                     int next = WallpaperSettings.nextVisualizer(current, disabledVisualizers);
                     if (next != current) preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, next).apply();
@@ -307,7 +304,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         visible = nowVisible;
         int[] colours = nowVisible ? resolveSystemColours() : null;
         handler.post(() -> {
-            stopFrames();
+            stopFrames(!nowVisible && !destroyed && !powerSaving);
             if (colours != null) updateSystemColours(colours);
             if (nowVisible) {
                 updateBatterySaver();
@@ -404,16 +401,20 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 if (closeThread && role == WaveScene.Host.WALLPAPER) synchronized (scene) {
                     scene.wallpaperDetached(this);
                 }
-                stopFrames();
+                stopFrames(!destroyed && !powerSaving);
                 updateSurfaceFrameRate();
                 releaseEgl();
                 surface = null;
                 width = height = 0;
             } finally {
-                if (closeThread) thread.quitSafely();
+                if (closeThread) {
+                    if (sharedScene != null) sharedScene.release();
+                    thread.quitSafely();
+                }
                 released.countDown();
             }
         });
+        if (!posted && closeThread && sharedScene != null) sharedScene.release();
         if (posted && !closeThread) awaitSurface(released, "release");
     }
 
@@ -448,17 +449,21 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private void stopFrames() {
-        stopAnimation();
+        stopFrames(false);
+    }
+
+    private void stopFrames(boolean keepShizuku) {
+        stopAnimation(keepShizuku);
         screensaverRendered = null;
         synchronized (scene) { scene.deactivate(this); }
     }
 
-    private void stopAnimation() {
+    private void stopAnimation(boolean keepShizuku) {
         if (choreographer != null) choreographer.removeFrameCallback(frame);
         framePosted = false;
         timing.pause();
         playback.setListening(false);
-        canyonAudio.stop();
+        canyonAudio.stop(keepShizuku);
         stopMotionSensors();
     }
 
@@ -467,13 +472,15 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         boolean enabled = batterySaver.isOn();
         if (powerSaving == enabled) return;
         powerSaving = enabled;
-        stopAnimation();
+        stopAnimation(false);
+        if (enabled && settings.shizukuAudio) ShizukuPlayback.releasePaused();
         settingsChanged = true;
         updateSurfaceFrameRate();
         scheduleFrame();
     }
 
     private void updateSettings() {
+        if (settings.shizukuAudio && !requestedSettings.shizukuAudio) ShizukuPlayback.releasePaused();
         if (motionInput == MotionInput.WAVE && settings.extraWaveMotion != requestedSettings.extraWaveMotion)
             stopMotionSensors();
         if (settings.hdrMode != requestedSettings.hdrMode) {
@@ -545,7 +552,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private void onFrame(long frameTimeNs) {
         framePosted = false;
         if (!canRender()) {
-            stopFrames();
+            stopFrames((!visible || !surfaceAvailable) && !destroyed && !powerSaving);
             return;
         }
         if (powerSaving) {
@@ -572,19 +579,22 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 // Keep CPU state stable while each surface uploads it; swaps never hold this lock.
                 synchronized (scene) {
                     boolean owner = animate && canRender() && scene.isOwner(this);
+                    boolean waitingForCanyonAudio = false;
                     if (powerSaving) scene.pauseForBatterySaver();
                     if (owner) {
                         int selected = canyonPreview ? WallpaperSettings.MUSIC_CANYON : settings.musicVisualizer;
                         if (disabledVisualizers[selected]) selected = WallpaperSettings.MUSIC_OFF;
                         boolean explicit = canyonPreview || role == WaveScene.Host.FULLSCREEN;
+                        boolean media = settings.shizukuAudio && WallpaperSettings.usesSpectrum(selected);
                         int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer,
-                                PlaybackCaptureService.isActive());
-                        canyonAudio.listenFor(playing);
+                                media);
+                        canyonAudio.listenFor(playing, settings.shizukuAudio);
                         int mode = explicit ? selected : playing;
                         if (WallpaperSettings.usesSpectrum(mode)
                                 || scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0
                                 || scene.hasBandEffect()) {
-                            canyonAudio.snapshot(spectrum);
+                            waitingForCanyonAudio = !canyonAudio.snapshot(spectrum)
+                                    && playing == WallpaperSettings.MUSIC_CANYON;
                         }
                         if (mode == WallpaperSettings.MUSIC_GAIA && (renderer == null || renderer.needsGaiaWarmup())) {
                             warmGaia = true;
@@ -613,7 +623,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                         if (backdropOnly) {
                             renderer.drawInitialBackdrop(settings, width, height);
                         } else {
-                            drawScene(frameTimeNs, animate, owner);
+                            drawScene(frameTimeNs, animate, owner, waitingForCanyonAudio);
                         }
                         submittedFrame = scene.presentationRevision();
                         break;
@@ -663,7 +673,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         }
     }
 
-    private void drawScene(long frameTimeNs, boolean animate, boolean owner) {
+    private void drawScene(long frameTimeNs, boolean animate, boolean owner, boolean waitingForCanyonAudio) {
         if (settingsChanged) {
             renderer.applySettings(settings);
             settingsChanged = false;
@@ -701,10 +711,11 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             scene.advance(this, frameTimeNs, samplingPad ? padSamples : null, sensorTimeNs, spectrum,
                     canyonAudio.history());
         } else if (animate) {
-            canyonAudio.stop();
+            canyonAudio.stop((!visible || !surfaceAvailable) && !destroyed && !powerSaving);
         }
         renderer.drawFrame(animate ? timing.deltaSeconds(frameTimeNs) : 0,
-                owner && previousFrame != scene.frameStamp() ? scene.visualizerDelta : 0, spectrum);
+                owner && previousFrame != scene.frameStamp() ? scene.visualizerDelta : 0,
+                waitingForCanyonAudio ? null : spectrum);
     }
 
     private void updateMotionSensors() {

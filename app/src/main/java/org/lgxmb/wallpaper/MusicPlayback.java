@@ -15,14 +15,16 @@ final class MusicPlayback {
     private static final String TAG = "XMBWallpaper";
     private final AudioManager audio;
     private final Handler handler;
+    private final Runnable onPlayersChanged;
     private final Runnable retry = this::register;
     private AudioManager.AudioPlaybackCallback callback;
     private boolean listening, playing, mediaPlaying;
     private long quietSince, mediaQuietSince;
 
-    MusicPlayback(Context context, Handler handler) {
+    MusicPlayback(Context context, Handler handler, Runnable onPlayersChanged) {
         audio = context.getSystemService(AudioManager.class);
         this.handler = handler;
+        this.onPlayersChanged = onPlayersChanged;
     }
 
     void setListening(boolean enabled) {
@@ -44,7 +46,9 @@ final class MusicPlayback {
     private void register() {
         callback = new AudioManager.AudioPlaybackCallback() {
             @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
-                if (callback == this) update(configs);
+                if (callback != this) return;
+                update(configs);
+                onPlayersChanged.run();
             }
         };
         try {
@@ -104,9 +108,9 @@ final class MusicPlayback {
                 || isMusic(usage, content);
     }
 
-    int mode(int selected, int previous, boolean playbackCapture) {
+    int mode(int selected, int previous, boolean includeMedia) {
         if (!listening) return WallpaperSettings.MUSIC_OFF;
-        if (playbackCapture)
+        if (includeMedia)
             return playbackMode(selected, previous, mediaPlaying, SystemClock.elapsedRealtime() - mediaQuietSince);
         return playbackMode(selected, previous, playing, SystemClock.elapsedRealtime() - quietSince);
     }
