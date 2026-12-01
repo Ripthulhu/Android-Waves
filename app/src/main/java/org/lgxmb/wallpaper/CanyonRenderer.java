@@ -319,7 +319,7 @@ final class CanyonRenderer {
         if (focusSamples != 1) {
             int coneWidth = focusSamples == 12 ? 640 : 512;
             int maskMip = seedMip(MASK_WIDTH), coneMip = seedMip(coneWidth);
-            generateFocusMips(coneMip);
+            generateFocusMips(Math.max(maskMip, coneMip));
             filterFocus(seedTexture(maskMip), skyRed, skyGreen, skyBlue, trails);
             filterColour(coneWidth, seedTexture(coneMip));
         }
