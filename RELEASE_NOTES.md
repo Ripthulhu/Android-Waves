@@ -1,3 +1,5 @@
-# 0.5.29
+# 0.5.30
 
-Improved Home-screen tap support for One UI Home and other launchers.
+- Remastered Canyon with finer terrain, smoother motion, and richer HDR highlights.
+- Refined Gaia’s ocean reflections under clouds.
+- Improved audio responsiveness and smoothed playback resume.

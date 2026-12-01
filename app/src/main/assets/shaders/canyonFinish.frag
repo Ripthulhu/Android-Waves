@@ -48,7 +48,8 @@ void main() {
         float skyDifference = peakContrast(sample0.rgb - skyColour);
         float sharpSupport = smoothstep(2. / 255., 8. / 255., skyDifference);
         vec3 sceneDelta = body - skyColour;
-        float signal = peakContrast(sceneDelta);
+        float currentContrast = peakContrast(sceneDelta);
+        float signal = currentContrast;
         if (blurWeight > 0. && layer < 1. && terrainCoverage > 0.) {
             // A dark fold can match the sky. Only borrow support from a wider lens footprint.
             vec3 surround = texture(cone1, vUV).rgb - skyColour;
@@ -69,8 +70,13 @@ void main() {
                 trail = mix(bounded, trail, smoothstep(.125, .5, presetMinScale));
             }
             vec3 trailDelta = trail - skyColour;
-            float softSupport = min(1., softLimit / max(.00001, peakContrast(trailDelta)));
-            body += retention * mix(sharpSupport, softSupport, blurWeight) * trailDelta - historyWeight * sceneDelta;
+            float trailContrast = peakContrast(trailDelta);
+            float softSupport = min(1., softLimit / max(.00001, trailContrast));
+            // Newly uncovered terrain can still have sky in its history. Keep that echo from cutting a dark band.
+            float oldCoverage = smoothstep(.08, .65, trailContrast / max(.00001, currentContrast));
+            float trust = 1. - .8 * smoothstep(.06, .3, currentContrast) * (1. - oldCoverage);
+            body += trust * (retention * mix(sharpSupport, softSupport, blurWeight) * trailDelta
+                             - historyWeight * sceneDelta);
         }
     }
     float skyWeight = skyReflection * (1. - edgeWeight) * smoothstep(.3, .65, presetMinScale);

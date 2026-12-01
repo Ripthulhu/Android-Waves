@@ -46,10 +46,13 @@ final class PlaybackSessionFallback {
         private static final long EMPTY_RETRY_MS = 8_000;
         private long revision, expiresAt, retryAt;
         private int session;
+        private boolean verified;
 
         long revision() {
             return revision;
         }
+
+        boolean wasVerified() { return verified; }
 
         boolean canRequest(long now) {
             return now >= retryAt;
@@ -77,6 +80,7 @@ final class PlaybackSessionFallback {
         boolean complete(long completedRevision, int found, long now) {
             if (completedRevision != revision) return false;
             session = Math.max(0, found);
+            verified |= session > 0;
             expiresAt = session > 0 ? now + SESSION_LEASE_MS : 0;
             retryAt = session == 0 ? now + EMPTY_RETRY_MS : 0;
             return true;

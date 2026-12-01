@@ -37,7 +37,7 @@ final class CanyonAudio {
             if (capture == null) {
                 capture = shared;
                 if (++capture.users == 1) {
-                    capture.resumeLookup = sessionFallback && ShizukuPlayback.takeResumeHint();
+                    capture.resumeLookup = sessionFallback && ShizukuPlayback.prefersSessionOnResume();
                     capture.schedule(0);
                 }
             }
@@ -100,7 +100,7 @@ final class CanyonAudio {
         private int effectSession;
         private byte[] samples;
         private int sampleRate;
-        private boolean mixHasSignal, reportedFailure, reportedSignal;
+        private boolean inputHasSignal, reportedFailure, reportedSignal;
         private int retryDelay = 250;
 
         Capture(Context context) {
@@ -134,6 +134,7 @@ final class CanyonAudio {
             boolean discoverSession;
             boolean lookupActive;
             boolean resume;
+            boolean fast;
             long revision;
             synchronized (CanyonAudio.class) {
                 idle = users == 0;
@@ -142,6 +143,7 @@ final class CanyonAudio {
                 lookupActive = sessionLookup;
                 resume = resumeLookup;
                 resumeLookup = false;
+                fast = fastUsers > 0;
                 revision = sourceRevision;
             }
             if (idle) {
@@ -154,7 +156,7 @@ final class CanyonAudio {
             try {
                 if (observedRevision != revision) {
                     if (!lookupActive) {
-                        mixHasSignal = false;
+                        inputHasSignal = false;
                         fallback.reset();
                     }
                     observedRevision = revision;
@@ -162,7 +164,7 @@ final class CanyonAudio {
                 if (resume && discoverSession) fallback.resume();
                 if (effect != null
                         || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    readEffect(discoverSession, revision, now);
+                    readEffect(discoverSession, revision, now, fast);
                     reportedFailure = false;
                     retryDelay = 250;
                     delay = 33;
@@ -172,7 +174,9 @@ final class CanyonAudio {
                 reportedFailure = true;
                 if (discoverSession) {
                     if (effectSession == 0) fallback.mixRead(false, now);
-                    else synchronized (CanyonAudio.class) { stopSessionLookup(false); }
+                    else synchronized (CanyonAudio.class) {
+                        if (sourceRevision == revision) stopSessionLookup(false);
+                    }
                 }
                 closeInput();
                 delay = discoverSession ? Math.min(retryDelay, 750) : retryDelay;
@@ -181,28 +185,34 @@ final class CanyonAudio {
             synchronized (CanyonAudio.class) {
                 // The add-on samples its layer inputs on a 60 Hz clock.
                 if (users == 0 || sourceRevision != revision) schedule(0);
-                else schedule(delay == 33 && fastUsers > 0 ? 16 : delay);
+                else schedule(delay == 33 && fastUsers > 0 && samples != null
+                        ? CanyonSpectrum.captureIntervalMs(samples.length, sampleRate) : delay);
             }
         }
 
-        private void readEffect(boolean discoverSession, long revision, long now) {
+        private void readEffect(boolean discoverSession, long revision, long now, boolean fast) {
             if (!prepareEffect(discoverSession, revision, now)
                     || (effectSession != 0 && !currentSession(revision))) return;
             // Android can report a successful, silent read after another client disables the effect.
             if (!effect.getEnabled()) throw new IllegalStateException("Playback visualizer was disabled");
             int status = effect.getWaveForm(samples);
             if (status != Visualizer.SUCCESS) throw new IllegalStateException("Waveform read returned " + status);
-            if (effectSession == 0 && discoverSession) {
+            if (discoverSession && (effectSession == 0 || !inputHasSignal)) {
                 boolean signal = PlaybackSessionFallback.hasSignal(samples);
-                fallback.mixRead(signal, now);
-                if (signal) synchronized (CanyonAudio.class) {
-                    if (sourceRevision == revision) stopSessionLookup(false);
+                if (effectSession == 0) {
+                    fallback.mixRead(signal, now);
+                    if (signal) synchronized (CanyonAudio.class) {
+                        if (sourceRevision == revision && (!inputHasSignal || sessionLookup)) {
+                            stopSessionLookup(false);
+                            ShizukuPlayback.releasePaused();
+                        }
+                    }
                 }
-                // A flat mix may be a disconnected route until it has delivered real levels.
-                mixHasSignal |= signal;
-                if (!mixHasSignal) return;
+                // A newly attached effect can report silence while its buffer is still filling.
+                inputHasSignal |= signal;
+                if (!inputHasSignal) return;
             }
-            submitLevels(revision);
+            submitLevels(revision, fast);
         }
 
         private boolean currentSession(long revision) {
@@ -229,8 +239,8 @@ final class CanyonAudio {
             return true;
         }
 
-        private void submitLevels(long revision) {
-            spectrum.analyze(samples, sampleRate, next);
+        private void submitLevels(long revision, boolean fast) {
+            spectrum.analyze(samples, sampleRate, next, fast);
             synchronized (CanyonAudio.class) {
                 if (users == 0 || sourceRevision != revision || (effectSession != 0 && !currentSession(revision))) return;
                 history.record(System.nanoTime(), next);
@@ -255,7 +265,8 @@ final class CanyonAudio {
             if (!alreadyEnabled) {
                 int[] range = Visualizer.getCaptureSizeRange();
                 int size = range[0];
-                while (size > 0 && size < range[1] && size < 1 + 511 * (sampleRate / 48000.0)) size *= 2;
+                // Allow at least 16 ms of samples when the driver supports it.
+                while (size > 0 && size < range[1] && size < 1 + 767 * (sampleRate / 48000.0)) size *= 2;
                 if (size > 0 && size != effect.getCaptureSize()) effect.setCaptureSize(size);
                 effect.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
                 int status = effect.setEnabled(true);
@@ -279,7 +290,7 @@ final class CanyonAudio {
             }
             samples = null;
             effectSession = 0;
-            mixHasSignal = false;
+            inputHasSignal = false;
             reportedSignal = false;
             history.clear();
         }

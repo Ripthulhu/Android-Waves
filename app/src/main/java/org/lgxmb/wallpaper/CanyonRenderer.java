@@ -15,8 +15,8 @@ import static android.opengl.GLES30.*;
 /** GL resources belong to one surface. The terrain can be shared with its screensaver. */
 final class CanyonRenderer {
     private static final int SIZE = CanyonTerrain.SIZE;
-    private static final int SMOOTH_WIDTH = 2 * SIZE - 1;
-    private static final int SMOOTH_STRIP_INDICES = 2 * SMOOTH_WIDTH + 2;
+    private static final int SUBDIVIDED_SIZE = 2 * SIZE - 1;
+    private static final int DETAIL_SIZE = 512;
     private static final int MASK_WIDTH = 512;
     private final CanyonTerrain terrain;
     private final int colourFormat;
@@ -38,7 +38,7 @@ final class CanyonRenderer {
     private final FloatBuffer transfer = ByteBuffer.allocateDirect(SIZE * SIZE * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final int[] textures = new int[2], vao = new int[1];
-    private final int[] smoothIndices = new int[1];
+    private final int[] terrainIndices = new int[1];
     private int group = CanyonPresets.VOYAGE, index;
     private long uploadedRevision = -1;
     private float[] appliedPreset;
@@ -92,14 +92,16 @@ final class CanyonRenderer {
 
     void setOutput(WaveRenderer.Output output) {
         latest = -1;
+        program.use();
+        program.i("hdrHighlights", output == WaveRenderer.Output.HDR10 && colourFormat == GL_RGBA16F ? 1 : 0);
         finish.use();
         finish.i("uOutput", output.ordinal());
     }
 
     private void createSurfaceDetail() {
-        int size = 128;
         glBindTexture(GL_TEXTURE_2D, textures[1]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, size, size, 0, GL_RG, GL_UNSIGNED_BYTE, surfaceNormals(size));
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, DETAIL_SIZE, DETAIL_SIZE, 0, GL_RG, GL_UNSIGNED_BYTE,
+                SurfaceDetail.NORMALS.duplicate());
         // Mipmaps keep the fine grain stable as terrain recedes towards the horizon.
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -113,13 +115,18 @@ final class CanyonRenderer {
         }
     }
 
+    private static final class SurfaceDetail {
+        private static final ByteBuffer NORMALS = surfaceNormals(DETAIL_SIZE);
+    }
+
     static ByteBuffer surfaceNormals(int size) {
         float[] height = new float[size * size];
         float[] layer = new float[height.length];
-        float[] amplitude = {1f, .41f, .25f, .08f};
+        float[] amplitude = {1f, .41f, .25f, .08f, .02f, .005f};
         int seed = 7;
         for (int band = 0; band < amplitude.length; band++) {
             int cells = 8 << band;
+            if (cells > size / 2) break;
             float[] knots = new float[cells * cells];
             for (int i = 0; i < knots.length; i++) {
                 seed = seed * 1664525 + 1013904223;
@@ -133,12 +140,13 @@ final class CanyonRenderer {
         ByteBuffer normals = ByteBuffer.allocateDirect(size * size * 2);
         int wrap = size - 1;
         // The captured normal map has an RMS spread of 9.6 code values in its slope channels.
+        float slopeScale = 212f * (size / 128f);
         for (int y = 0; y < size; y++) {
             for (int x = 0; x < size; x++) {
                 float dx = height[y * size + ((x - 1) & wrap)] - height[y * size + ((x + 1) & wrap)];
                 float dy = height[((y - 1) & wrap) * size + x] - height[((y + 1) & wrap) * size + x];
-                normals.put((byte) Math.round(127.5f + 212f * dx));
-                normals.put((byte) Math.round(127.5f + 212f * dy));
+                normals.put((byte) Math.round(127.5f + slopeScale * dx));
+                normals.put((byte) Math.round(127.5f + slopeScale * dy));
             }
         }
         normals.flip();
@@ -163,14 +171,14 @@ final class CanyonRenderer {
 
     void setPreset(int newGroup, int newIndex) {
         if (newGroup < 0 || newGroup >= CanyonPresets.GROUP_NAMES.length) return;
-        if (newGroup != group || newIndex != index) latest = -1;
         group = newGroup;
         index = Math.max(0, Math.min(CanyonPresets.count(group) - 1, newIndex));
     }
 
     void setQuality(boolean smoothTerrain, int focusSamples) {
         if (this.smoothTerrain == smoothTerrain && this.focusSamples == focusSamples) return;
-        if (smoothTerrain && smoothIndices[0] == 0) createSmoothIndices();
+        if (terrainIndices[0] == 0 || this.smoothTerrain != smoothTerrain)
+            createTerrainIndices(smoothTerrain ? SUBDIVIDED_SIZE : SIZE);
         this.smoothTerrain = smoothTerrain;
         if (this.focusSamples != focusSamples) releaseFocusTargets();
         this.focusSamples = focusSamples;
@@ -181,26 +189,28 @@ final class CanyonRenderer {
         latest = -1;
     }
 
-    private void createSmoothIndices() {
-        int count = (SMOOTH_WIDTH - 1) * SMOOTH_STRIP_INDICES;
+    private void createTerrainIndices(int width) {
+        int count = (SUBDIVIDED_SIZE - 1) * stripIndices(width);
         ShortBuffer indices = ByteBuffer.allocateDirect(count * Short.BYTES)
                 .order(ByteOrder.nativeOrder()).asShortBuffer();
-        for (int z = 0; z < SMOOTH_WIDTH - 1; z++) {
-            int row = z * SMOOTH_WIDTH;
+        for (int z = 0; z < SUBDIVIDED_SIZE - 1; z++) {
+            int row = z * width;
             indices.put((short) row);
-            for (int x = 0; x < SMOOTH_WIDTH; x++) {
+            for (int x = 0; x < width; x++) {
                 indices.put((short) (row + x));
-                indices.put((short) (row + SMOOTH_WIDTH + x));
+                indices.put((short) (row + width + x));
             }
-            indices.put((short) (row + 2 * SMOOTH_WIDTH - 1));
+            indices.put((short) (row + 2 * width - 1));
         }
         indices.flip();
-        glGenBuffers(1, smoothIndices, 0);
+        if (terrainIndices[0] == 0) glGenBuffers(1, terrainIndices, 0);
         glBindVertexArray(vao[0]);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, smoothIndices[0]);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, terrainIndices[0]);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * Short.BYTES, indices, GL_STATIC_DRAW);
         glBindVertexArray(0);
     }
+
+    private static int stripIndices(int width) { return 2 * width + 2; }
 
     void resize(int w, int h) {
         if (image != null && image.width == w && image.height == h) return;
@@ -231,7 +241,7 @@ final class CanyonRenderer {
              float tiltX, float tiltY, WaveRenderer.Target destination) {
         CanyonFlight flight = terrain.flight;
         float[] p = flight.sample(presets, group, index, dt);
-        terrain.advance(dt, p[6], p[42], p[41], spectrum, spectrum == null);
+        terrain.advance(dt, p[6], p[42], p[41], spectrum);
         long now = System.nanoTime();
         if (now - lastDrawNs > 250_000_000L) latest = -1;
         lastDrawNs = now;
@@ -279,11 +289,8 @@ final class CanyonRenderer {
         glDepthFunc(GL_LESS);
         if (joinedRows > 0) {
             program.i("separateRows", 0);
-            if (smoothTerrain) {
-                glDrawElements(GL_TRIANGLE_STRIP, 2 * joinedRows * SMOOTH_STRIP_INDICES, GL_UNSIGNED_SHORT, 0);
-            } else {
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, joinedRows * (2 * SIZE + 2));
-            }
+            int widthInVertices = smoothTerrain ? SUBDIVIDED_SIZE : SIZE;
+            glDrawElements(GL_TRIANGLE_STRIP, 2 * joinedRows * stripIndices(widthInVertices), GL_UNSIGNED_SHORT, 0);
         }
         // The last cell extends past the moving cut in all phases of the row ring.
         program.i("separateRows", 1);
@@ -310,7 +317,7 @@ final class CanyonRenderer {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, image.texture);
         if (focusSamples != 1) {
-            int coneWidth = focusSamples == 12 ? 512 : 384;
+            int coneWidth = focusSamples == 12 ? 640 : 512;
             int maskMip = seedMip(MASK_WIDTH), coneMip = seedMip(coneWidth);
             generateFocusMips(coneMip);
             filterFocus(seedTexture(maskMip), skyRed, skyGreen, skyBlue, trails);
@@ -444,6 +451,7 @@ final class CanyonRenderer {
         program.f("fadeColour", p[45]);
         program.f("slide", .25f * p[43]);
         glUniform2fv(program.location("focus"), 1, p, 31);
+        program.f("skyBlur", p[33]);
         finish.use();
         finish.f("softness", p[38]);
         finish.f("presetMinScale", Math.min(p[35], p[36]));
@@ -509,7 +517,7 @@ final class CanyonRenderer {
     void release() {
         palette.release();
         releaseTargets();
-        glDeleteBuffers(1, smoothIndices, 0);
+        glDeleteBuffers(1, terrainIndices, 0);
         glDeleteTextures(2, textures, 0);
         glDeleteVertexArrays(1, vao, 0);
     }

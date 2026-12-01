@@ -225,11 +225,11 @@ void main() {
         // The isolated night-light map averages emitted light through the mip chain.
         ground += vec3(.95,.51,.18)*city*.095;
         vec3 clouds = (direct+.1*skylight)*uCloudLighting.x;
-        surfaceLight = mix(ground,clouds,uCloudLighting.y*cloud*cloud);
         vec3 reflection = glintTint*direct*glint*(1.0-shadow);
-        surfaceLight += reflection;
-        surfaceLight *= planet;
-        reflectedSea = reflection*(ocean*planet);
+        float cloudCover = uCloudLighting.y*cloud*cloud;
+        // The glint is on the surface, and the same cloud cover must attenuate its tone-map contribution.
+        surfaceLight = mix(ground+reflection,clouds,cloudCover)*planet;
+        reflectedSea = reflection*(ocean*planet*(1.0-cloudCover));
     }
     vec3 sunlight = (1.0-planet)*sunLight(ray,distanceToCentre > 0.0 ? closest : vEye,angularWidth);
     if (distanceToCentre > 0.0 && impact < atmosphereRadius) {

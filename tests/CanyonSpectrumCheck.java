@@ -46,6 +46,40 @@ public final class CanyonSpectrumCheck {
         Arrays.fill(out, 1);
         analyzer.analyze(new byte[8], 48000, out);
         for (float value : out) assert value == 0;
+        checkBetweenCaptures(analyzer);
+        checkCaptureRates(analyzer);
+    }
+
+    private static void checkBetweenCaptures(CanyonSpectrum analyzer) {
+        for (int rate : new int[]{44_100, 48_000}) {
+            byte[] capture = tone(rate, 187.5, 1024);
+            // The note starts after the previous poll and ends before the latest 512-point window.
+            Arrays.fill(capture, 0, 320, (byte) 128);
+            Arrays.fill(capture, 506, capture.length, (byte) 128);
+            float[] lastWindow = new float[MusicBands.SNAPSHOT_SIZE], recovered = lastWindow.clone();
+            analyzer.analyze(capture, rate, lastWindow);
+            analyzer.analyze(capture, rate, recovered, true);
+            for (float value : lastWindow) assert value == 0 : "The original window missed the note";
+            for (int i = 0; i < MusicBands.CANYON_LEVELS; i++) {
+                assert recovered[i] == 0 : "The earlier sample must not reshape Canyon";
+            }
+            assert recovered[MusicBands.CANYON_LEVELS + 2] > .3f : "Missing add-on beat at " + rate;
+        }
+    }
+
+    private static void checkCaptureRates(CanyonSpectrum analyzer) {
+        float[] signal = new float[MusicBands.SNAPSHOT_SIZE], alias = signal.clone();
+        for (int rate : new int[]{32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000}) {
+            int samples = 1024;
+            analyzer.analyze(tone(rate, 6000, samples), rate, signal, true);
+            assert Math.abs(peak(signal, 0) - 36) <= 1 && signal[36] > 1 : "Missing 6 kHz tone at " + rate;
+            int interval = CanyonSpectrum.captureIntervalMs(samples, rate);
+            assert interval <= 16 && interval * rate < samples * 1000 : "Capture interval leaves a gap at " + rate;
+            if (rate < 88_200) continue;
+            // Without the low-pass filter, 42 kHz becomes a false 6 kHz tone at 48 kHz.
+            analyzer.analyze(tone(rate, 42000, samples), rate, alias, true);
+            assert alias[36] < .15f : "Ultrasonic alias at " + rate + ": " + alias[36];
+        }
     }
 
     private static byte[] tone(int rate, double hz, int count) {

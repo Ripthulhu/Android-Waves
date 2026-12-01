@@ -102,20 +102,28 @@ public final class CanyonCameraCheck {
                     "finish on the authored heading");
         }
 
-        CanyonFlight flight = new CanyonFlight();
-        float[] pose = flight.sample(rows, 1, 2, 0);
-        float[] previous = new float[3];
-        for (int frame = 0; frame <= 240; frame++) {
-            for (int c = 0; c < 3; c++) {
-                float value = CanyonPalette.reflection(pose, c, 0);
-                require(frame == 0 || Math.abs(value - previous[c]) < .012, "Bir B 04 reflection flash");
-                previous[c] = value;
+        double[] grazingAngles = {0, 1. / 511, 2. / 511, 8. / 511, .1, .6};
+        for (int[] pair : new int[][]{{1, 2, 1, 3}, {6, 0, 6, 1}, {4, 2, 6, 1}}) {
+            CanyonFlight flight = new CanyonFlight();
+            float[] pose = flight.sample(rows, pair[0], pair[1], 0);
+            float[][] previous = new float[3][grazingAngles.length];
+            int frames = pair[0] == pair[2] ? 240 : 1080;
+            for (int frame = 0; frame <= frames; frame++) {
+                for (int c = 0; c < 3; c++) {
+                    for (int i = 0; i < grazingAngles.length; i++) {
+                        float value = CanyonPalette.reflection(pose, c, grazingAngles[i]);
+                        require(frame == 0 || Math.abs(value - previous[c][i]) < .012, "Canyon reflection flash");
+                        previous[c][i] = value;
+                    }
+                }
+                pose = flight.sample(rows, pair[2], pair[3], 1f / 60);
             }
-            pose = flight.sample(rows, 1, 3, 1f / 60);
         }
         for (float[] row : rows) for (int c = 0; c < 3; c++) {
-            double stock = (Math.pow(0, row[8 + c]) * row[11] + row[12]) * row[45];
-            require(CanyonPalette.reflection(row, c, 0) == (float) stock, "retain settled reflection");
+            for (double angle : grazingAngles) {
+                double stock = (Math.pow(angle, row[8 + c]) * row[11] + row[12]) * row[45];
+                require(CanyonPalette.reflection(row, c, angle) == (float) stock, "retain settled reflection");
+            }
         }
     }
 

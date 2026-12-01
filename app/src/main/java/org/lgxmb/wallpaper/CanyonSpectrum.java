@@ -7,14 +7,18 @@ import java.util.Arrays;
 final class CanyonSpectrum {
     private static final int N = 512;
     private static final int MIN_CAPTURE_SIZE = 128; // Android Visualizer's minimum, in source samples.
+    private static final int RESAMPLE_PHASES = 32;
     private final float[] window = new float[N], kernel = new float[17];
     private final float[] real = new float[N], imaginary = new float[N];
     private final float[] cos = new float[N / 2], sin = new float[N / 2];
     private final float[] magnitude = new float[N / 2], smooth = new float[N / 2];
     private final float[] boundaries = new float[65], levels = new float[65];
+    private final float[] earlier = new float[MusicBands.SNAPSHOT_SIZE];
     private final boolean[] needed = new boolean[N / 2];
     private final int[] reverse = new int[N];
     private static final float LEVEL = (float) (3 / Math.log(513));
+    private float[][] lowPass;
+    private int filterRate;
 
     CanyonSpectrum() {
         for (int i = 0; i < N; i++) {
@@ -45,26 +49,57 @@ final class CanyonSpectrum {
                 * 2.5 / Math.sqrt(6.36159));
     }
 
-    // Use the latest samples at the firmware's 48 kHz. Centre a short capture in the FFT window.
+    static int captureIntervalMs(int samples, int rate) {
+        // Keep the 60 Hz update on normal routes and leave headroom on shorter captures.
+        return Math.max(4, Math.min(16, 1000 * samples / rate - 1));
+    }
+
     void analyze(byte[] input, int rate, float[] output) {
+        analyze(input, rate, output, false);
+    }
+
+    void analyze(byte[] input, int rate, float[] output, boolean recoverPeaks) {
         if (rate <= 0 || input.length < MIN_CAPTURE_SIZE) {
             Arrays.fill(output, 0);
             return;
         }
         double step = rate / 48_000.0;
-        int count = (int) Math.min(N, 1 + Math.floor((input.length - 1) / step));
+        if (rate > 48_000 && rate != filterRate) prepareLowPass(rate, step);
+        boolean hasAddonBands = output.length >= MusicBands.SNAPSHOT_SIZE;
+        int earlierEnd = Math.max((int) Math.ceil(1 + (N - 1) * step), input.length - rate / 125);
+        boolean useEarlier = recoverPeaks && hasAddonBands && earlierEnd < input.length;
+        if (useEarlier) {
+            // Short accents can land between the latest 512-sample windows of consecutive reads.
+            transform(input, earlierEnd, step);
+            MusicBands.measure(magnitude, earlier);
+        }
+        transform(input, input.length, step);
+        if (hasAddonBands) {
+            MusicBands.measure(magnitude, output);
+            if (useEarlier) for (int i = MusicBands.CANYON_LEVELS; i < MusicBands.SNAPSHOT_SIZE; i++) {
+                output[i] = Math.max(output[i], earlier[i]);
+            }
+        }
+        writeCanyonLevels(output);
+    }
+
+    // Resample to the firmware's 48 kHz. Centre a short capture in the FFT window.
+    private void transform(byte[] input, int end, double step) {
+        int count = (int) Math.min(N, 1 + Math.floor((end - 1) / step));
         int padding = (N - count) / 2;
-        double start = Math.max(0, input.length - 1 - (count - 1) * step);
+        double start = Math.max(0, end - 1 - (count - 1) * step);
         if (count < N) Arrays.fill(real, 0);
         for (int i = 0; i < count; i++) {
-            double at = Math.min(input.length - 1, start + i * step);
+            double at = Math.min(end - 1, start + i * step);
             int index = (int) at;
             int b = input[index] & 255;
             float sample = b - 128;
-            if (at != index) {
+            if (step > 1) {
+                sample = filteredSample(input, end, index, at - index);
+            } else if (at != index) {
                 int a = input[Math.max(0, index - 1)] & 255;
-                int c = input[Math.min(index + 1, input.length - 1)] & 255;
-                int d = input[Math.min(index + 2, input.length - 1)] & 255;
+                int c = input[Math.min(index + 1, end - 1)] & 255;
+                int d = input[Math.min(index + 2, end - 1)] & 255;
                 float f = (float) (at - index);
                 sample += .5f * f * ((c - a) + f * ((2*a - 5*b + 4*c - d) + f * (3*(b - c) - a + d)));
             }
@@ -88,7 +123,41 @@ final class CanyonSpectrum {
         }
         for (int i = 0; i < magnitude.length; i++)
             magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) / N;
-        if (output.length >= MusicBands.SNAPSHOT_SIZE) MusicBands.measure(magnitude, output);
+    }
+
+    private void prepareLowPass(int rate, double step) {
+        // Limit the input to the 48 kHz analyzer's passband before discarding samples.
+        int radius = (int) Math.ceil(12 * step);
+        double cutoff = 22_000.0 / rate;
+        lowPass = new float[RESAMPLE_PHASES][2 * radius + 1];
+        for (int phase = 0; phase < RESAMPLE_PHASES; phase++) {
+            float[] taps = lowPass[phase];
+            double fraction = (double) phase / RESAMPLE_PHASES;
+            double sum = 0;
+            for (int i = 0; i < taps.length; i++) {
+                double x = i - radius - fraction;
+                double sinc = x == 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * x) / (Math.PI * x);
+                double taper = Math.abs(x) < radius ? .5 + .5 * Math.cos(Math.PI * x / radius) : 0;
+                taps[i] = (float) (sinc * taper);
+                sum += taps[i];
+            }
+            for (int i = 0; i < taps.length; i++) taps[i] /= (float) sum;
+        }
+        filterRate = rate;
+    }
+
+    private float filteredSample(byte[] input, int end, int index, double fraction) {
+        float[] taps = lowPass[(int) (RESAMPLE_PHASES * fraction)];
+        int start = index - taps.length / 2;
+        float sample = 0;
+        for (int i = 0; i < taps.length; i++) {
+            int at = Math.max(0, Math.min(end - 1, start + i));
+            sample += ((input[at] & 255) - 128) * taps[i];
+        }
+        return sample;
+    }
+
+    private void writeCanyonLevels(float[] output) {
         for (int i = 0; i < smooth.length; i++) {
             if (!needed[i]) continue;
             float sum = 0;

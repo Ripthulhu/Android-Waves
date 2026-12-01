@@ -11,6 +11,7 @@ final class CanyonTerrain {
     private final float[] height = new float[SIZE], velocity = new float[SIZE];
     private final float[] row = new float[SIZE], smoothed = new float[SIZE];
     private final float[] lift = new float[SIZE], response = new float[SIZE];
+    private final float[] audio = new float[SIZE];
     float fraction;
     long committed, revision;
     double detailPhase;
@@ -19,7 +20,7 @@ final class CanyonTerrain {
     private float spectrumWidth = Float.NaN;
     private long lastSignal = -SIZE, seedStart;
     private double seedPosition = SIZE;
-    private float audioWait, seedFade = 1;
+    private float audioBlendLeft, seedFade = 1;
 
     CanyonTerrain() {
         for (int x = 0; x < SIZE; x++) {
@@ -28,15 +29,24 @@ final class CanyonTerrain {
         }
     }
 
-    void advance(float seconds, float speed, float width, float detailScale, float[] spectrum, boolean awaitingAudio) {
-        if (seconds > 0) {
-            if (!awaitingAudio) audioWait = 0;
-            else if (audioWait < 3.5f && committed - lastSignal < SIZE) {
-                audioWait += seconds;
-                return;
+    void advance(float seconds, float speed, float width, float detailScale, float[] spectrum) {
+        float elapsed = Math.min(seconds, .1f);
+        if (elapsed > 0) {
+            if (spectrum == null) {
+                // Keep moving through the last live levels while the input reconnects.
+                float decay = (float) Math.exp(-elapsed / .75f);
+                for (int i = 0; i < SIZE; i++) audio[i] *= decay;
+                audioBlendLeft = .5f;
+            } else if (audioBlendLeft > elapsed) {
+                float blend = elapsed / audioBlendLeft;
+                for (int i = 0; i < SIZE; i++) audio[i] += (spectrum[i] - audio[i]) * blend;
+                audioBlendLeft -= elapsed;
+            } else {
+                audioBlendLeft = 0;
+                System.arraycopy(spectrum, 0, audio, 0, SIZE);
             }
         }
-        advance(seconds, speed, width, spectrum);
+        advance(seconds, speed, width, audio);
         // A preset can change the texture scale mid-flight. Only new travel uses the new scale.
         double position = committed + (double) fraction;
         double scale = Float.isNaN(lastDetailScale) ? detailScale : .5 * (lastDetailScale + (double) detailScale);

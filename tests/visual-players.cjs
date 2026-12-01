@@ -237,6 +237,24 @@ async function main() {
                     throw Error('Gaia ocean reflection at reference white '+white+': '+peak);
             }
             gl.uniform2f(location('uEarthTone'),1.16,3.289);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.uniform2f(location('uCloudLighting'),.025,1);
+            const underClouds = [0,128,255].map(cloud => {
+                gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
+                    new Uint8Array([cloud,0,0,255]));
+                const red = [0,.025].map(glint => {
+                    gl.uniform4f(location('uEarthLighting'),0,0,glint,glint);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    gl.readPixels(320,180,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
+                    return peak[0];
+                });
+                return red[1]-red[0];
+            });
+            if (underClouds[0]<20 || underClouds[1]<=0 || underClouds[1]>=underClouds[0] || underClouds[2]!==0)
+                throw Error('Gaia ocean reflection did not fade under clouds: '+underClouds);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+            gl.uniform2f(location('uCloudLighting'),.305,.353);
+            gl.activeTexture(gl.TEXTURE3);
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
             // At grazing twilight a single atmospheric crest crosses the solid Earth's edge.
             // Sample the air alone, with the centre ray tangent and the sun on the local horizon.
@@ -411,7 +429,7 @@ async function main() {
             // reflection. Moving farther away changes only the fog and focus at the same angle.
             program(shaders[5], shaders[6]);
             const surface = program(`#version 300 es
-                uniform float testHeight, testDepth, testDetailSpan;
+                uniform float testHeight, testDepth, testDetailSpan, testSideSlope, testAcross;
                 uniform vec3 testNormal, eye;
                 uniform vec2 fogDepth, focus;
                 out vec3 world, normal;
@@ -420,8 +438,8 @@ async function main() {
                 void main() {
                     vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
                     gl_Position = vec4(p * 2. - 1., 0., 1.);
-                    world = vec3(-.5, testHeight, testDepth);
-                    normal = vec3(testNormal.x, testNormal.y + p.x * testNormal.z, 0.);
+                    world = vec3(-.5 + testAcross, testHeight, testDepth);
+                    normal = vec3(testNormal.x, testNormal.y + p.x * testNormal.z, testSideSlope);
                     vec3 delta = eye - world;
                     float d = length(delta);
                     viewAndVisibility = vec4(delta/max(.001,d), 1.-clamp((d-fogDepth.x)/(fogDepth.y-fogDepth.x),0.,1.));
@@ -456,7 +474,7 @@ async function main() {
                     throw Error('Canyon material returned '+rgba+' instead of '+expected);
                 }
             }
-            // Bound the colour after fog, even when a bright tile feeds an HDR target.
+            // Verify SDR capping and the HDR shoulder in a float target before the lens passes.
             if (!gl.getExtension('EXT_color_buffer_float')) throw Error('Canyon float readback unavailable');
             target(1,1,gl.RGBA16F);
             gl.bindTexture(gl.TEXTURE_2D,testPalette);
@@ -465,16 +483,22 @@ async function main() {
             gl.uniform2f(surface('detailScale'),1,2);
             gl.uniform3f(surface('lineColour'),.7,.25,0);
             gl.uniform3f(surface('fogColour'),.77,.77,.77);
-            for (const [distance, expected] of [
-                [20,[1,.5,0,0]], [30,[1,.635,0,.25]], [39,[.8015,.7565,.6815,.475]], [60,[.77,.77,.77,1]]
-            ]) {
-                gl.uniform3f(surface('eye'),-.5,10+distance,32);
-                gl.drawArrays(gl.TRIANGLES,0,3);
-                const rgba = new Float32Array(4);
-                gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
-                if (rgba.some((value,i)=>Math.abs(value-expected[i])>.002))
-                    throw Error('Canyon HDR terrain colour at distance '+distance+': '+rgba+' (expected '+expected+')');
+            for (const hdr of [false,true]) {
+                gl.uniform1i(surface('hdrHighlights'),hdr);
+                for (const [distance, expected] of [
+                    [20,[hdr ? 1.1867 : 1,.5,0,0]], [30,[hdr ? 1.0684 : 1,.635,0,.25]],
+                    [39,[.8015,.7565,.6815,.475]], [60,[.77,.77,.77,1]]
+                ]) {
+                    gl.uniform3f(surface('eye'),-.5,10+distance,32);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    const rgba = new Float32Array(4);
+                    gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+                    if (rgba.some((value,i)=>Math.abs(value-expected[i])>.002))
+                        throw Error('Canyon terrain colour at distance '+distance+': '+rgba+' (expected '+expected+')');
+                }
             }
+            gl.uniform1i(surface('hdrHighlights'),false);
+            gl.uniform1f(surface('skyBlur'),1);
             for (const [depth, expected] of [[126.89,1], [126.91,0]]) {
                 gl.clearColor(0,0,0,0);
                 gl.clear(gl.COLOR_BUFFER_BIT);
@@ -484,6 +508,32 @@ async function main() {
                 gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
                 if (rgba[3] !== expected) throw Error('Canyon terrain cutoff at '+depth+': '+rgba);
             }
+            gl.uniform3f(surface('fogColour'),0,1,0);
+            gl.uniform3f(surface('lineShape'),32,0,0);
+            gl.uniform1f(surface('testHeight'),0);
+            gl.uniform1f(surface('skyBlur'),.8);
+            gl.uniform1f(surface('progress'),.5);
+            for (const [depth, expected] of [[122.9,0], [124.9,.5], [126.89,1], [3.5,0], [1.5,.5], [-.5,1]]) {
+                gl.uniform1f(surface('testDepth'),depth);
+                gl.uniform3f(surface('eye'),-.5,20,depth);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const rgba = new Float32Array(4);
+                gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+                if (Math.abs(rgba[1]-expected)>.002 || Math.abs(rgba[3]-.8*expected)>.002)
+                    throw Error('Canyon mesh edge did not blend into the sky at '+depth+': '+rgba);
+            }
+            gl.uniform1f(surface('progress'),0);
+            gl.uniform1f(surface('testDepth'),32);
+            for (const [side, expected] of [[-.5,.8],[-.475,.4],[-.45,0],[.45,0],[.475,.4],[.5,.8]]) {
+                gl.uniform1f(surface('testAcross'),127*side);
+                gl.uniform3f(surface('eye'),-.5+127*side,20,32);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const rgba = new Float32Array(4);
+                gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+                if (Math.abs(rgba[3]-expected)>.002)
+                    throw Error('Canyon focus changed abruptly at the side of the terrain: '+side+' / '+rgba);
+            }
+            gl.uniform1f(surface('testAcross'),0);
             // Sweep a grazing reflection half a pixel and compare it with a steady bright ridge.
             target(4,2);
             gl.viewport(0,0,4,2);
@@ -505,9 +555,24 @@ async function main() {
             });
             if (Math.abs(steady-239)>2 || Math.abs(centred-223)>3 || Math.abs(shifted-191)>3)
                 throw Error('Canyon grazing ridge brightness: '+[steady,centred,shifted]);
-            // Pan a fine material ripple across a grazing highlight at two pixel footprints.
             gl.activeTexture(gl.TEXTURE1);
             gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+            gl.uniform1i(surface('surfaceDetail'),1);
+            gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,1,1,0,gl.RG,gl.UNSIGNED_BYTE,new Uint8Array([145,128]));
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+            gl.uniform1f(surface('bump'),.6);
+            gl.uniform3f(surface('testNormal'),.01,.13,0);
+            gl.uniform3f(surface('eye'),19.5,0,32);
+            const steep = [.9,.93].map(slope => {
+                gl.uniform1f(surface('testSideSlope'),slope);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                gl.readPixels(1,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,grazing);
+                return grazing[0];
+            });
+            if (Math.abs(steep[0]-steep[1])>6) throw Error('Canyon ripple flipped on a steep slope: '+steep);
+            gl.uniform1f(surface('testSideSlope'),0);
+            gl.uniform3f(surface('eye'),-.5,20,32);
+            // Pan a fine material ripple across a grazing highlight at two pixel footprints.
             const ripple = new Uint8Array(128*128*2);
             for (let i=0; i<128*128; i++) {
                 ripple[2*i] = Math.round(127.5+9*Math.sin(2*Math.PI*25*Math.floor(i/128)/128));
@@ -515,7 +580,6 @@ async function main() {
             }
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,128,128,0,gl.RG,gl.UNSIGNED_BYTE,ripple);
             gl.generateMipmap(gl.TEXTURE_2D);
-            gl.uniform1i(surface('surfaceDetail'),1);
             gl.uniform1f(surface('bump'),1);
             gl.uniform2f(surface('detailScale'),1,0);
             gl.uniform3f(surface('testNormal'),1,.06,0);
@@ -582,6 +646,22 @@ async function main() {
                 gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
                 if (Math.abs(rgba[0]-255*retention)>1) throw Error('Canyon amplified a reflecting ridge: '+rgba);
             }
+            // Volcano can reveal a bright ridge where the preceding frame was still dark sky.
+            gl.uniform1f(post('retention'),.84);
+            for (const samples of [1,4,12]) for (const softness of [.1,.45]) {
+                gl.uniform1i(post('focusSamples'),samples);
+                gl.uniform1f(post('softness'),softness);
+                for (const [oldGreen,expected] of [[0,212],[40,211],[180,192]]) {
+                    paint(previous,[0,oldGreen,0,255]);
+                    gl.bindFramebuffer(gl.FRAMEBUFFER,screen.framebuffer);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    const rgba=new Uint8Array(4);
+                    gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+                    if (Math.abs(rgba[1]-expected)>4)
+                        throw Error('Canyon dark sky echo or missing terrain trail: '+samples+' / '+softness+' / '+rgba);
+                }
+            }
+            paint(previous,[255,0,0,255]);
             // Voyage 04 magnifies a narrow piece of the horizon. A reflection that moves off a
             // pixel can leave a short trail there, but it must not flash across the empty sky.
             const flareHistory = target(64,32), flareScreen = target(64,32), flareTerrain = target(64,32);
@@ -718,7 +798,7 @@ async function main() {
             }
             const coneFilter = program(shaders[0],shaders[13]);
             const coneProgram = gl.getParameter(gl.CURRENT_PROGRAM);
-            function filterCones(texture,size,samples,limit=samples===12 ? 512 : 384) {
+            function filterCones(texture,size,samples,limit=samples===12 ? 640 : 512) {
                 const coneSize = Math.min(size,limit), cones = conesAt(coneSize);
                 const level = Math.floor(Math.log2(size/coneSize));
                 const seed = level ? downsampled.get(size >> level).texture : texture;

@@ -47,6 +47,11 @@ float stripeAt(float distanceToLine) {
 vec2 lineGain(int z) {
     float distanceToLine = abs(float(z) - progress - lineShape.x);
     float stripe = stripeAt(distanceToLine);
+    if (detailScale.y < 3. && distanceToLine < detailScale.y + .75) {
+        // A narrow ridge otherwise changes slope abruptly as its peak moves between terrain rows.
+        float filtered = .5 * stripe + .25 * (stripeAt(abs(distanceToLine - .75)) + stripeAt(distanceToLine + .75));
+        stripe = mix(filtered, stripe, smoothstep(2., 3., detailScale.y));
+    }
     float height = terrainScale.x + lineShape.y * (stripe + lineShape.z) * cos(distanceToLine * rowEffect.x);
     return vec2(height * (1. - .2 * stripe), .2 * stripe * terrainScale.x);
 }
@@ -76,11 +81,18 @@ vec3 gridPoint(int x, int z, float release) {
     return point;
 }
 
-// Halfway along a cubic Hermite segment. Limit the tangents to keep its height between the ends.
+// Halfway along a cubic Hermite segment. Limit steep turns without flattening a rounded crest.
 vec3 midpoint(vec3 a, vec3 b, bool across) {
     float delta = b.x - a.x;
-    vec2 slopes = across ? vec2(a.y, b.y) : vec2(a.z, b.z);
-    slopes = clamp(slopes, min(0., 3.*delta), max(0., 3.*delta));
+    vec2 tangents = across ? vec2(a.y, b.y) : vec2(a.z, b.z);
+    vec2 slopes = clamp(tangents, min(0., 3.*delta), max(0., 3.*delta));
+    if (tangents.x * tangents.y < 0.) {
+        vec2 speed = abs(tangents);
+        float roundness = smoothstep(.45, .8, min(speed.x, speed.y) / max(speed.x, speed.y));
+        vec2 correction = tangents - slopes;
+        // Even a balanced turn can add at most a quarter of a world unit to the midpoint.
+        slopes += roundness * (2. / max(2., abs(correction.x - correction.y))) * correction;
+    }
     float h = .5*(a.x + b.x) + .125*(slopes.x - slopes.y);
     float slope = 1.5*delta - .25*(slopes.x + slopes.y);
     return across ? vec3(h, slope, .5*(a.z + b.z)) : vec3(h, .5*(a.y + b.y), slope);
@@ -105,30 +117,19 @@ void main() {
         grid = vec2(x,z);
         float release = joinedRows < 127 ? releaseHeight(cellX, cellZ) : 0.;
         point = gridPoint(x,z,release);
-    } else if (smoothTerrain) {
-        int col = gl_VertexID % 255, row = gl_VertexID / 255;
+    } else {
+        int width = smoothTerrain ? 255 : 128;
+        int col = gl_VertexID % width, row = gl_VertexID / width;
         // Reverse both axes so the same diagonal joins each quad from either camera direction.
         if (forward.z >= 0.) {
-            col = 254-col;
+            col = width-1-col;
             row = 2*joinedRows-row;
         }
-        grid = .5*vec2(col,row);
-        int x = col / 2, z = row / 2;
-        bool halfColumn = (col & 1) == 1;
+        grid = vec2(float(col) * (smoothTerrain ? .5 : 1.), .5 * float(row));
+        int x = smoothTerrain ? col / 2 : col, z = row / 2;
+        bool halfColumn = smoothTerrain && (col & 1) == 1;
         point = joinedRow(x,z,halfColumn);
         if ((row & 1) == 1) point = midpoint(point, joinedRow(x,z+1,halfColumn), false);
-    } else {
-        // Two duplicate end vertices join successive rows in the solid part of the mesh.
-        int strip = gl_VertexID / 258;
-        int pair = clamp(gl_VertexID % 258 - 1, 0, 255);
-        int x = pair / 2;
-        int z = strip + (pair & 1);
-        if (forward.z >= 0.) {
-            x = 127-x;
-            z = joinedRows-z;
-        }
-        grid = vec2(x,z);
-        point = gridPoint(x,z,0.);
     }
     float dx = max(.05, terrainScale.y);
     world = vec3((grid.x-64.-slide) * dx, point.x, grid.y-progress);

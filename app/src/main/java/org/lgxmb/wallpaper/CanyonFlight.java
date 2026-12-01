@@ -40,6 +40,17 @@ final class CanyonFlight {
             int yaw = CanyonPresets.YAW;
             double turn = Math.IEEEremainder((double) b[yaw] - a[yaw], 2 * Math.PI);
             mixed[yaw] = (float) (a[yaw] + turn * weight);
+            // Near-flat reflections brighten too quickly at one end of a linear exponent blend.
+            for (int c = 0; c < 3; c++) {
+                int exponent = 8 + c, flat = CanyonPresets.GRAZING_RGB + c;
+                if (a[flat] < 1 && b[flat] < 1) {
+                    double first = a[exponent] / (1. - a[flat]);
+                    double last = b[exponent] / (1. - b[flat]);
+                    if (first > 0 && last > 0 && Math.min(first, last) < .2) {
+                        mixed[exponent] = (float) ((1. - mixed[flat]) * first * Math.pow(last / first, weight));
+                    }
+                }
+            }
             current = mixed;
         }
         return current;

@@ -258,6 +258,28 @@ public final class VisualizerVariantsTest {
         assertTrue(failures.toString(), failures.isEmpty());
     }
 
+    @Test public void canyonPresetSelectionKeepsTheOutgoingTrail() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        CanyonRenderer canyon = new CanyonRenderer(renderer, app.getAssets(), new CanyonTerrain(), GL_RGBA8,
+                WaveRenderer.Output.SRGB, true);
+        try {
+            canyon.resize(LONG, SHORT);
+            canyon.setQuality(true, 4);
+            canyon.setPreset(4, 2);
+            canyon.draw(1, 1f/60, LONG, SHORT, 1, 1, new float[128], 0, 0, null);
+            Field latest = CanyonRenderer.class.getDeclaredField("latest");
+            latest.setAccessible(true);
+            int outgoing = latest.getInt(canyon);
+            assertTrue("Volcano keeps a trail buffer", outgoing >= 0);
+            canyon.setPreset(6, 0);
+            assertEquals("Changing groups keeps the outgoing trail until the view blends", outgoing, latest.getInt(canyon));
+            assertEquals(GL_NO_ERROR, glGetError());
+        } finally {
+            canyon.release();
+            renderer.release();
+        }
+    }
+
     @Test public void canyonFocusPreservesVoyageLight() {
         WaveScene scene = new WaveScene();
         WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);

@@ -76,7 +76,8 @@ public final class WallpaperSettingsCheck {
         check(read(visualizer).musicVariant(WallpaperSettings.MUSIC_FIBRE) == 5, "Invalid variation must stay in range");
         visualizer.put(fibre, "6");
         check(read(visualizer).musicVariant(WallpaperSettings.MUSIC_FIBRE) == 0, "Invalid type must use variation one");
-        check(!defaults.canyonSmoothTerrain && defaults.canyonFocusSamples == 4, "Keep the original Canyon quality on upgrade");
+        check(defaults.canyonSmoothTerrain && defaults.canyonFocusSamples == 4, "Smooth the default Canyon mesh");
+        visualizer.put(WallpaperSettings.CANYON_SMOOTH_TERRAIN, false);
         visualizer.put(WallpaperSettings.CANYON_FOCUS_SAMPLES, 12);
         check(!read(visualizer).canyonSmoothTerrain && read(visualizer).canyonFocusSamples == 12,
                 "Focus quality can be selected independently");

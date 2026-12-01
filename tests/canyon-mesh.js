@@ -23,6 +23,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     for (let z=0; z<128; z++) {
         for (let x=0; x<128; x++) texels[z*128+x] = height(x,z);
         texels.set([5,1,1.1,20], z*128+30);
+        texels.set([9,11,11,9], z*128+42);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -47,13 +48,16 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
         if (!(Math.abs(actual - expected) < .0001)) throw Error('Canyon mesh: '+actual+' != '+expected);
     }
     const sub = (x,z) => read(2*x + 255*2*z, true);
-    const stock = (x,z) => read(z*258 + 2*x + 1, false);
+    const standard = (x,z) => read(x + 128*2*z, false);
     for (const gain of [0, .5, 1]) {
         gl.uniform1f(u('audioHeightGain'), gain);
-        near(stock(65,10)[1], gain * height(65,10));
+        near(standard(65,10)[1], gain * height(65,10));
     }
-    const corner = stock(65,10);
+    const corner = standard(65,10);
     sub(65,10).forEach((v,i) => near(v, corner[i]));
+    const midRow = standard(65,10.5);
+    near(midRow[1], height(65,10.5));
+    near(-midRow[5]/midRow[4], .24*(10.5-8));
     for (const [x,z] of [[65.5,10],[65,10.5],[65.5,10.5]]) {
         const [wx, h, wz, nx, ny, nz] = sub(x,z);
         near(wx, x-64); near(wz, z); near(h, height(x,z));
@@ -61,19 +65,21 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     }
     const peak = sub(31.5,10)[1];
     if (!(peak >= 1 && peak <= 1.1)) throw Error('Canyon midpoint overshot a sharp ridge: '+peak);
+    near(sub(43.5,10)[1],11.25);
+    near(sub(43.5,10)[3],0);
     near(sub(65.5,rows)[1], (height(65,rows)+height(66,rows))/2);
     // The audio grid rises through the eye while the camera is between four vertices.
     gl.uniform3f(u('eye'),1.25,-15,10.25);
     for (const x of [65,65.5,66]) for (const z of [10,10.5,11]) {
         if (sub(x,z)[1] > -17) throw Error('Smooth terrain crossed the camera');
-        if (Number.isInteger(x) && Number.isInteger(z) && stock(x,z)[1] > -17)
-            throw Error('Original terrain crossed the camera');
+        if (Number.isInteger(x) && standard(x,z)[1] > -17)
+            throw Error('Standard terrain crossed the camera');
     }
-    near(stock(80,10)[1],height(80,10));
+    near(standard(80,10)[1],height(80,10));
     // Stock interpolates normalized vertex view directions, radial visibility and focus.
     gl.uniform3f(u('lineShape'),10,0,0);
     gl.uniform2f(u('detailScale'),1,1);
-    const ridge = stock(80,10);
+    const ridge = standard(80,10);
     const toEye = [1.25-ridge[0], -15-ridge[1], 10.25-ridge[2]];
     const distance = Math.hypot(...toEye);
     toEye.forEach((delta, axis) => near(ridge[10+axis], delta/distance));
@@ -83,12 +89,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     gl.uniform3f(u('eye'),0,0,0);
     gl.uniform3f(u('forward'), 0, 0, 1);
     near(sub(127-65.5,rows-10.5)[1], height(65.5,10.5));
-    // The shared diagonal of the cell at (65,10) stays on (65,11) and (66,10).
-    const backStrip = (rows-11)*258+1 + 2*(127-66);
-    near(read(backStrip+1,false)[0],2);
-    near(read(backStrip+1,false)[2],10);
-    near(read(backStrip+2,false)[0],1);
-    near(read(backStrip+2,false)[2],11);
+    near(standard(127-65,rows-10.5)[1], height(65,10.5));
     for (const depth of [.05,.15,9000,12000]) {
         gl.uniform3f(u('eye'),0,0,10-depth);
         const clip = sub(127-65,rows-10);
@@ -126,6 +127,25 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     near(read(1,false)[1],21);
     gl.uniform1f(u('progress'),1);
     near(read(1,false)[1],32);
+
+    // At a steady input the narrow Voyage 06 ridge must not pulse as it crosses mesh rows.
+    gl.uniform1i(u('separateRows'),0);
+    gl.uniform1i(u('joinedRows'),rows);
+    gl.uniform1i(u('newest'),127);
+    gl.uniform3f(u('forward'),0,0,-1);
+    gl.uniform3f(u('eye'),0,100,10);
+    gl.uniform3f(u('lineShape'),10,5.40999,0);
+    gl.uniform2f(u('detailScale'),1,1.48998);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RED,gl.FLOAT,texels.fill(2.5));
+    const crest = [];
+    for (let i=0; i<=16; i++) {
+        const phase = i/16, row = Math.floor(phase*2)/2, weight = 2*(phase-row);
+        gl.uniform1f(u('progress'),phase);
+        const a = standard(65,10+row)[1], b = standard(65,10+row+.5)[1];
+        crest.push(a+(b-a)*weight);
+    }
+    if (Math.min(...crest)<9.8 || Math.max(...crest)-Math.min(...crest)>1.2)
+        throw Error('Canyon narrow ridge changed height across mesh rows: '+crest);
     gl.disable(gl.RASTERIZER_DISCARD);
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
     gl.deleteBuffer(buffer);
@@ -150,13 +170,23 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     gl.uniform1f(u('fadeColour'),1);
     gl.uniform1f(u('terrainGain'),1);
     gl.uniform3f(u('lineColour'),0,1,0);
+    const terrainIndices = [];
+    for (let z=0; z<2*rows; z++) {
+        terrainIndices.push(128*z);
+        for (let x=0; x<128; x++) terrainIndices.push(128*z+x,128*(z+1)+x);
+        terrainIndices.push(128*(z+2)-1);
+    }
+    const indexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(terrainIndices), gl.STATIC_DRAW);
     for (const phase of [0,.25,.5,.75,1]) {
         gl.uniform1f(u('progress'),phase);
-        gl.drawArrays(gl.TRIANGLE_STRIP,0,258*rows);
+        gl.drawElements(gl.TRIANGLE_STRIP,terrainIndices.length,gl.UNSIGNED_SHORT,0);
         const rgba = new Uint8Array(4);
         gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
         if (Math.abs(rgba[1]-128)>1) throw Error('Canyon scan line dimmed between rows: '+phase+' / '+rgba[1]);
     }
+    gl.deleteBuffer(indexBuffer);
     gl.activeTexture(gl.TEXTURE0);
     gl.deleteProgram(p);
 }

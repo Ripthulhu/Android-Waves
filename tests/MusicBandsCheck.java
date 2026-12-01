@@ -47,6 +47,14 @@ public final class MusicBandsCheck {
         assert silent.input(MusicBands.S, 6) == 0 && silent.input(MusicBands.S, 7) == 1;
         silent.advance(1, null);
         assert silent.input(MusicBands.S, 7) == 0;
+        MusicSnapshots history = new MusicSnapshots();
+        Arrays.fill(extended, 0);
+        for (int ms = 4; ms <= 100; ms += 4) {
+            extended[MusicBands.CANYON_LEVELS + 2] = ms == 8 ? 1 : 0;
+            history.record(ms * 1_000_000L, extended);
+        }
+        silent.sampleInputs(history, 0, 100_000_000L);
+        assert silent.input(MusicBands.K, 2) == 1 : "Keep an early beat during a slow frame at the fastest poll rate";
     }
 
     private static float cycle(int fps, float[] bands) {

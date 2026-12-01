@@ -5,7 +5,7 @@ import java.util.Arrays;
 
 /** Keeps the audio updates between display frames, including the 100 ms a slow frame can span. */
 final class MusicSnapshots {
-    private final long[] times = new long[16];
+    private final long[] times = new long[32];
     private final float[][] levels = new float[times.length][MusicBands.SNAPSHOT_SIZE];
     private int next, count;
 

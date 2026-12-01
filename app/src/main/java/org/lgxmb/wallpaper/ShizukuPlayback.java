@@ -27,7 +27,7 @@ final class ShizukuPlayback {
     private static final long RETRY_MS = 2_000;
     private static final long IDLE_GRACE_MS = 30_000;
     private static boolean enabled;
-    private static boolean resumeHint;
+    private static boolean lastRouteNeededSession;
     private static Connection current;
     private static int generation;
     private static long retryAt;
@@ -80,11 +80,11 @@ final class ShizukuPlayback {
             long now = SystemClock.elapsedRealtime();
             enabled = false;
             if (current == null || current.remote == null || !current.managerAlive()
-                    || current.result.session(now) == 0) {
+                    || !current.remote.asBinder().isBinderAlive()
+                    || !current.result.wasVerified()) {
                 releaseLocked();
                 return;
             }
-            resumeHint = true;
             current.result.clear();
             if (WORKER.remove(current.lookup)) current.pending = false;
             current.idleUntil = now + IDLE_GRACE_MS;
@@ -92,23 +92,21 @@ final class ShizukuPlayback {
         }
     }
 
-    static boolean takeResumeHint() {
+    static boolean prefersSessionOnResume() {
         synchronized (LOCK) {
-            boolean hint = resumeHint;
-            resumeHint = false;
-            return hint;
+            return lastRouteNeededSession;
         }
     }
 
     static void releasePaused() {
         synchronized (LOCK) {
+            lastRouteNeededSession = false;
             if (!enabled) releaseLocked();
         }
     }
 
     private static void releaseLocked() {
         retryAt = 0;
-        resumeHint = false;
         discardLocked(current);
     }
 
@@ -242,6 +240,7 @@ final class ShizukuPlayback {
                     if (!enabled) return;
                     if (!managerAlive()) discardLocked(this);
                     else if (!result.complete(revision, found, SystemClock.elapsedRealtime())) requestLocked();
+                    else if (found > 0) lastRouteNeededSession = true;
                 }
             } catch (RemoteException | RuntimeException unavailable) {
                 fail();

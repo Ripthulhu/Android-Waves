@@ -49,8 +49,11 @@ final class CanyonPalette {
     }
 
     static float reflection(float[] preset, int channel, double grazing) {
-        // At the last texel, pow(0, exponent) jumps when the exponent reaches zero.
-        double value = grazing == 0 ? preset[CanyonPresets.GRAZING_RGB + channel] : Math.pow(grazing, preset[8 + channel]);
+        // Blend a flat reflection with the shaped curve before a near-zero exponent can turn the whole ridge bright.
+        double flat = preset[CanyonPresets.GRAZING_RGB + channel];
+        double shaped = 1. - flat;
+        double value = flat;
+        if (shaped > 0. && grazing > 0.) value += shaped * Math.pow(grazing, preset[8 + channel] / shaped);
         return (float) ((value * preset[11] + preset[12]) * preset[45]);
     }
 

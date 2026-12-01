@@ -31,10 +31,16 @@ public final class PlaybackSessionFallbackCheck {
         PlaybackSessionFallback.Lookup lookup = new PlaybackSessionFallback.Lookup();
         long initial = lookup.revision();
         assert lookup.canRequest(0);
+        assert !lookup.wasVerified();
+        assert lookup.complete(initial, 0, 0);
+        assert !lookup.wasVerified();
+        lookup.invalidate(1);
+        initial = lookup.revision();
         assert lookup.complete(initial, 77, 100);
         assert lookup.canRequest(1600);
         assert lookup.session(2099) == 77;
         assert lookup.session(2100) == 0;
+        assert lookup.wasVerified();
 
         assert lookup.complete(initial, 77, 2200);
         lookup.invalidate(2500);
@@ -61,6 +67,7 @@ public final class PlaybackSessionFallbackCheck {
         long beforePause = lookup.revision();
         lookup.clear();
         assert lookup.session(13201) == 0;
+        assert lookup.wasVerified();
         assert !lookup.complete(beforePause, 78, 13220);
         assert lookup.canRequest(13220);
         assert lookup.complete(lookup.revision(), 79, 13240);

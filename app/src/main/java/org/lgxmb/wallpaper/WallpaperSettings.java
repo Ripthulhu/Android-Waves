@@ -91,7 +91,7 @@ public final class WallpaperSettings {
         }
         canyonGroup = range(values, CANYON_GROUP, CanyonPresets.VOYAGE, 0, CanyonPresets.GROUP_NAMES.length - 1);
         canyonPreset = range(values, CANYON_PRESET, 0, 0, CanyonPresets.count(canyonGroup) - 1);
-        canyonSmoothTerrain = flag(values, CANYON_SMOOTH_TERRAIN, false);
+        canyonSmoothTerrain = flag(values, CANYON_SMOOTH_TERRAIN, true);
         canyonFocusSamples = choice(values, CANYON_FOCUS_SAMPLES, 4, 1, 4, 12);
         brightnessPercent = range(values, BRIGHTNESS, 100, 25, 100);
         fxaa = flag(values, FXAA, true);
