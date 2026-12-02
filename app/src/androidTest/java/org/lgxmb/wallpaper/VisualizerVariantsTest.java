@@ -385,6 +385,7 @@ public final class VisualizerVariantsTest {
         WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
         WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
         try {
             for (int shot : new int[]{22, 26, 15, 7, 14, 20}) {
                 AddonGlare.Profile profile = GaiaGlare.SHOTS[shot];
@@ -399,7 +400,7 @@ public final class VisualizerVariantsTest {
                     glClearColor(.0625f*gain, .0625f*gain, .0625f*gain, 1);
                     glClear(GL_COLOR_BUFFER_BIT);
                     glDisable(GL_SCISSOR_TEST);
-                    glare.add(scene, profile, profile.level(), profile.threshold(), gain, AddonGlare.Source.GAIA);
+                    glare.add(scene, output, profile, profile.level(), profile.threshold(), gain, AddonGlare.Source.GAIA);
                     int edge = pixels(LONG, SHORT)[4 * ((SHORT / 2) * LONG + LONG / 2 + 8)] & 255;
                     if (gain == 1) assertTrue("Glare outside the disc, shot " + shot, edge > 0);
                     else assertEquals("Halo follows shot gain", Math.round(previous * gain), edge, 2);
@@ -412,10 +413,11 @@ public final class VisualizerVariantsTest {
                 glClearColor(0, 0, 0, 0);
                 glClear(GL_COLOR_BUFFER_BIT);
                 AddonGlare.Profile profile = GaiaGlare.SHOTS[shot];
-                glare.add(scene, profile, profile.level(), profile.threshold(), 1f, AddonGlare.Source.GAIA);
+                glare.add(scene, output, profile, profile.level(), profile.threshold(), 1f, AddonGlare.Source.GAIA);
                 for (byte value : pixels(LONG, SHORT)) assertEquals(0, value);
             }
         } finally {
+            WaveRenderer.dispose(output);
             WaveRenderer.dispose(scene);
             glare.release();
             renderer.release();
@@ -427,13 +429,14 @@ public final class VisualizerVariantsTest {
         WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGB10_A2);
         WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
         AddonGlare.Profile uniform = new AddonGlare.Profile(.4f, 0, 1, 1f, 1f);
         try {
             for (float share : new float[]{0f, .08f, .12f, .16f, .5f, 1f}) {
                 scene.bind();
                 glClearColor(.8f, .4f, .2f, share);
                 glClear(GL_COLOR_BUFFER_BIT);
-                glare.add(scene, uniform, uniform.level(), 0, 1, AddonGlare.Source.GAIA);
+                glare.add(scene, output, uniform, uniform.level(), 0, 1, AddonGlare.Source.GAIA);
                 float coverage = Math.round(share * 255) / 255f;
                 float ground = .8f * .25f * .8f * .8f;
                 float solar = .8f * 6.25f;
@@ -447,6 +450,7 @@ public final class VisualizerVariantsTest {
                 }
             }
         } finally {
+            WaveRenderer.dispose(output);
             WaveRenderer.dispose(scene);
             glare.release();
             renderer.release();
@@ -459,6 +463,7 @@ public final class VisualizerVariantsTest {
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
         int width = 48, height = 27;
         WaveRenderer.Target scene = new WaveRenderer.Target(width, height, GL_RGBA16F);
+        WaveRenderer.Target output = new WaveRenderer.Target(width, height, GL_RGBA16F);
         FloatBuffer frame = ByteBuffer.allocateDirect(width * height * 16).order(ByteOrder.nativeOrder()).asFloatBuffer();
         try {
             // A zero-radius filter leaves only the area reductions, including 3 -> 1.
@@ -476,7 +481,7 @@ public final class VisualizerVariantsTest {
                     glClearColor(.125f, 0, 0, 1);
                     glClear(GL_COLOR_BUFFER_BIT);
                     glDisable(GL_SCISSOR_TEST);
-                    glare.add(scene, profile, 1, 0, 1, AddonGlare.Source.GAIA);
+                    glare.add(scene, output, profile, 1, 0, 1, AddonGlare.Source.GAIA);
                     glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, frame);
                     double energy = -.125; // Remove the original point from the additive result.
                     for (int i = 0; i < frame.capacity(); i += 4) energy += frame.get(i);
@@ -487,6 +492,7 @@ public final class VisualizerVariantsTest {
                 }
             }
         } finally {
+            WaveRenderer.dispose(output);
             WaveRenderer.dispose(scene);
             glare.release();
             renderer.release();
@@ -498,6 +504,7 @@ public final class VisualizerVariantsTest {
         WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
         WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA16F);
+        WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA16F);
         try {
             scene.bind();
             glClearColor(0, 0, 0, 0);
@@ -508,7 +515,12 @@ public final class VisualizerVariantsTest {
             glClear(GL_COLOR_BUFFER_BIT);
             glDisable(GL_SCISSOR_TEST);
             AddonGlare.Profile shot6a = GaiaGlare.SHOTS[19];
-            glare.add(scene, shot6a, shot6a.level(), shot6a.threshold(), 1f, AddonGlare.Source.GAIA);
+            glare.gaiaCompose.use();
+            glare.gaiaCompose.f3("uEyeDirection", 0, 0, 1);
+            glare.gaiaCompose.f3("uForward", 0, 0, -1);
+            glare.gaiaCompose.f3("uCameraUp", 0, 1, 0);
+            glare.gaiaCompose.f("uDistance", 4);
+            glare.add(scene, output, shot6a, shot6a.level(), shot6a.threshold(), 1f, AddonGlare.Source.GAIA);
             FloatBuffer core = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer();
             glReadPixels(LONG / 2, SHORT / 2, 1, 1, GL_RGBA, GL_FLOAT, core);
             assertEquals(GL_NO_ERROR, glGetError());
@@ -516,6 +528,7 @@ public final class VisualizerVariantsTest {
             assertEquals(core.get(0), core.get(1), .01f);
             assertEquals(core.get(0), core.get(2), .01f);
         } finally {
+            WaveRenderer.dispose(output);
             WaveRenderer.dispose(scene);
             glare.release();
             renderer.release();

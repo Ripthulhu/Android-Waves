@@ -45,6 +45,7 @@ final class AddonGlare {
     }
 
     private final WaveRenderer.Program seed, box, blur, sum, copy;
+    final WaveRenderer.Program gaiaCompose;
     private final WaveRenderer.Target[] levels = new WaveRenderer.Target[9], rows = new WaveRenderer.Target[9];
     private final WaveRenderer.Target[] horizontalSeeds = new WaveRenderer.Target[3];
     private final float[] filterWeights = new float[24], scaleWeights = new float[8];
@@ -63,6 +64,9 @@ final class AddonGlare {
         sum = renderer.program(assets, "fullscreenVertex.vert", "addonGlareSum.frag");
         sum.use();
         glUniform1iv(sum.location("uLevels[0]"), 8, new int[]{0,1,2,3,4,5,6,7}, 0);
+        gaiaCompose = renderer.program(assets, "gaiaVertex.vert", "gaiaGlareCompose.frag");
+        gaiaCompose.use();
+        gaiaCompose.i("uScene", 1);
     }
 
     private void prepare(WaveRenderer.Target source, Profile p) {
@@ -113,8 +117,9 @@ final class AddonGlare {
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    void add(WaveRenderer.Target scene, Profile p, float level, float threshold, float white, Source source) {
-        if (level <= 0 || white <= 0) return;
+    WaveRenderer.Target add(WaveRenderer.Target scene, WaveRenderer.Target gaiaOutput,
+                           Profile p, float level, float threshold, float white, Source source) {
+        if (level <= 0 || white <= 0) return scene;
         boolean gaia = source == Source.GAIA;
         glActiveTexture(GL_TEXTURE0);
         prepare(scene, p);
@@ -171,9 +176,18 @@ final class AddonGlare {
             glBindTexture(GL_TEXTURE_2D, levels[p.first + Math.min(i,p.count-1)].texture);
         }
         glActiveTexture(GL_TEXTURE0);
-        if (p.count > 1) {
+        if (p.count > 1 || gaia) {
             rows[p.first].bind();
             glDrawArrays(GL_TRIANGLES, 0, 3);
+            if (gaia) {
+                gaiaCompose.use();
+                gaiaCompose.f("uWhite", white);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, scene.texture);
+                glActiveTexture(GL_TEXTURE0);
+                draw(rows[p.first].texture, gaiaOutput);
+                return gaiaOutput;
+            }
             glBindTexture(GL_TEXTURE_2D, rows[p.first].texture);
             copy.use();
         }
@@ -183,6 +197,7 @@ final class AddonGlare {
         glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_BLEND);
+        return scene;
     }
 
     void release() {

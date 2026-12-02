@@ -1521,13 +1521,14 @@ async function main() {
             }
             checkCanyonMesh(gl, compile, shaders[5], shaders[6]);
             checkHomeColours(gl, program, target, home, months);
-            checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4], shaders[14], shaders[15]);
+            checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4],
+                shaders[14], shaders[15], shaders[2], shaders[16]);
             checkAddonScenes(gl, program, target, addons, allseeingShapes);
             return {pixels, day, night, image, boxErrors, filteredErrors, focusFlash, error: gl.getError()};
         }, { shaders: ['fullscreenVertex.vert','musicBackground.frag','gaiaVertex.vert','gaiaFragment.frag',
                 'sceneBlend.frag','canyonTerrain.vert','canyonTerrain.frag','canyonFinish.frag','displayOutput.frag',
                 'canyonDownsample.frag','canyonFocus.frag','visualizerGlareDown.frag','visualizerGlareSum.frag',
-                'canyonCone.frag','visualizerGlareBlur.frag','addonGlareSeed.frag'].map(shader),
+                'canyonCone.frag','visualizerGlareBlur.frag','addonGlareSeed.frag','gaiaGlareCompose.frag'].map(shader),
             maps: ['surface','clouds','cities','water'].map(name => fs.readFileSync(path.join(assets,'gaia',name+'.ktx')).toString('base64')),
             home: Object.fromEntries(['fullscreenVertex.vert','monthlyBackground.frag','systemBackground.frag','backdropFragment.frag',
                     'particleVertex.vert','particleFragment.frag','glareVertex.vert','glareFragment.frag',

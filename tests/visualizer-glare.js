@@ -1,4 +1,5 @@
-function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader, copyShader, blurShader, gaiaSeedShader) {
+function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader, copyShader,
+                              blurShader, gaiaSeedShader, gaiaVertex, gaiaComposeShader) {
     const draw = (dest, width, height) => {
         gl.bindFramebuffer(gl.FRAMEBUFFER, dest.framebuffer);
         gl.viewport(0, 0, width, height);
@@ -98,6 +99,38 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
                     throw Error('Gaia eclipse lost light or colour at coarse scale: '+rgba);
             }
         }
+    }
+    const compose = program(gaiaVertex, gaiaComposeShader);
+    const rim = make(3, 1, gl.RGBA16F);
+    const composite = make(3, 1, gl.RGBA16F);
+    const sunAngle = Math.asin(.25) + .005;
+    gl.uniform3f(compose('uEyeDirection'), 0, 0, 1);
+    gl.uniform3f(compose('uForward'), 0, Math.sin(sunAngle), -Math.cos(sunAngle));
+    gl.uniform3f(compose('uCameraUp'), 0, 1, 0);
+    gl.uniform3f(compose('uProjection'), .012, .012, .012);
+    gl.uniform2f(compose('uSunAngles'), -Math.PI / 2, sunAngle);
+    for (const gain of [1, .25]) {
+        bind(1, rim);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 3, 1, gl.RGBA, gl.FLOAT,
+            new Float32Array([0, 0, 0, 0, .6*gain, .3*gain, .1*gain, .31, gain, gain, gain, 1]));
+        gl.bindFramebuffer(gl.FRAMEBUFFER, mask.framebuffer);
+        gl.clearBufferfv(gl.COLOR, 0, [gain, gain, gain, 1]);
+        bind(0, mask);
+        gl.uniform1i(compose('uScene'), 1);
+        gl.uniform1f(compose('uWhite'), gain);
+        gl.uniform1f(compose('uDistance'), 4);
+        draw(composite, 3, 1);
+        const rgba = new Float32Array(12);
+        gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
+        // A white halo hides the coloured rim while the disc still exceeds white.
+        if ([0, 1, 2, 4, 5, 6].some(i => Math.abs(rgba[i] - gain) > .001)
+                || Math.abs(rgba[8] - 2*gain) > .001)
+            throw Error('Gaia glare left a visible rim or lost the disc: '+rgba);
+        gl.uniform1f(compose('uDistance'), 9);
+        draw(composite, 3, 1);
+        gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
+        if (Math.abs(rgba[4] - 1.6*gain) > .001 || Math.abs(rgba[6] - 1.1*gain) > .001)
+            throw Error('Gaia glare washed out the rim after the sun moved away: '+rgba);
     }
     // A bright brush backdrop stays unchanged when the music drives the glow.
     gl.useProgram(seedProgram);

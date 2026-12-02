@@ -472,9 +472,12 @@ public final class WaveRenderer {
         if (mode == WallpaperSettings.MUSIC_GAIA) {
             float gain = brightness * scene.gaiaFlight.visibility();
             gaia.draw(scene.gaiaFlight, gain * screensaver.background, gain * screensaver.wave, transitionTarget);
+            addonGlare.gaiaCompose.use();
+            gaia.configureCamera(addonGlare.gaiaCompose, scene.gaiaFlight.shot(), transitionTarget);
             AddonGlare.Profile p = GaiaGlare.SHOTS[scene.gaiaFlight.shotIndex()];
-            addonGlare.add(transitionTarget, p, p.level(), p.threshold(), gain * screensaver.wave, AddonGlare.Source.GAIA);
-            source = transitionTarget.texture;
+            // The waves are already composited, so their scratch target can hold Gaia's glare resolve.
+            source = addonGlare.add(transitionTarget, waveTarget, p, p.level(), p.threshold(),
+                    gain * screensaver.wave, AddonGlare.Source.GAIA).texture;
         } else if (effects[mode] != null) {
             effects[mode].draw(scene, brightness * screensaver.background, brightness * screensaver.wave,
                     Math.min(width, height), transitionTarget);
@@ -490,7 +493,7 @@ public final class WaveRenderer {
                 glBindVertexArray(fullscreenVao);
                 AddonGlare.Source sourceType = mode == WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT
                         ? AddonGlare.Source.BRUSHES : AddonGlare.Source.FRAME;
-                addonGlare.add(transitionTarget, p, level, threshold,
+                addonGlare.add(transitionTarget, null, p, level, threshold,
                         brightness * Math.max(screensaver.background, screensaver.wave), sourceType);
             }
             source = transitionTarget.texture;

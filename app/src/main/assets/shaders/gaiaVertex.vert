@@ -7,10 +7,12 @@ uniform vec2 uSunAngles;
 uniform vec2 uSubsolar; // Greenwich longitude (east positive) and latitude in radians
 uniform bool uFollowSun;
 out vec3 vEye, vRay, vStarRay;
+out vec2 vUV;
 flat out vec3 vSun;
 
 void main() {
     vec2 screen = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0;
+    vUV = screen * .5 + .5;
     vec3 forward = normalize(uForward);
     vec3 vRight = normalize(cross(forward,uCameraUp));
     vec3 vUp = cross(vRight,forward);

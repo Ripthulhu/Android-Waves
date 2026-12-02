@@ -14,6 +14,8 @@ For automatic updates with Obtainium, add the repository URL. [GitHub source](ht
 | **Filaments** | **Allseeing** |
 | ![Fine gold, blue and green ribbons crossing in the dark](screenshots/filaments.webp) | ![A red spiral surrounded by interwoven teal rings](screenshots/allseeing.webp) |
 
+[See Gaia’s eclipse shot](screenshots/gaia-eclipse.webp)
+
 ## Music and motion
 
 In **Music**, start with Canyon’s **Voyage 01** and allow audio access to make the terrain react. Add the **Visualizer** tile from Music settings to open the current scene full screen, even while music is paused. The six add-on visualizers have 33 variations.

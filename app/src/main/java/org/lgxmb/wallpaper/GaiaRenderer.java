@@ -79,18 +79,8 @@ final class GaiaRenderer {
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(0);
         program.use();
-        float aspect = (float) destination.width / destination.height;
-        float referenceField = (float) Math.tan(Math.toRadians(pose[10]) * .5);
-        float field = referenceField * Math.max(1, .70f / aspect);
-        float horizontal = field * aspect;
-        program.f3("uProjection", horizontal, field, aspect < 1 ? referenceField * 16 / 9 : horizontal);
-        program.f("uDistance", pose[9]);
-        program.f3("uEyeDirection", pose[0], pose[1], pose[2]);
-        program.f3("uForward", pose[3], pose[4], pose[5]);
-        program.f3("uCameraUp", pose[6], pose[7], pose[8]);
-        program.f2("uSunAngles", (float) Math.toRadians(shot.sunYaw()), (float) Math.toRadians(shot.sunPitch()));
+        configureCamera(program, shot, destination);
         if (sun.update(System.currentTimeMillis())) program.f2("uSubsolar", sun.longitude, sun.latitude);
-        program.i("uFollowSun", shot.followSun() ? 1 : 0);
         GaiaPaths.Light light = GaiaPaths.LIGHTS[flight.shotIndex()];
         GaiaPaths.Stars stars = GaiaPaths.STARS[flight.shotIndex()];
         program.f3("uStarLight", stars.brightness(), stars.power(), stars.whiteness());
@@ -104,6 +94,20 @@ final class GaiaRenderer {
             glBindTexture(GL_TEXTURE_2D, maps[i]);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    void configureCamera(WaveRenderer.Program cameraProgram, GaiaFlight.Shot shot, WaveRenderer.Target destination) {
+        float aspect = (float) destination.width / destination.height;
+        float referenceField = (float) Math.tan(Math.toRadians(pose[10]) * .5);
+        float field = referenceField * Math.max(1, .70f / aspect);
+        float horizontal = field * aspect;
+        cameraProgram.f3("uProjection", horizontal, field, aspect < 1 ? referenceField * 16 / 9 : horizontal);
+        cameraProgram.f("uDistance", pose[9]);
+        cameraProgram.f3("uEyeDirection", pose[0], pose[1], pose[2]);
+        cameraProgram.f3("uForward", pose[3], pose[4], pose[5]);
+        cameraProgram.f3("uCameraUp", pose[6], pose[7], pose[8]);
+        cameraProgram.f2("uSunAngles", (float) Math.toRadians(shot.sunYaw()), (float) Math.toRadians(shot.sunPitch()));
+        cameraProgram.i("uFollowSun", shot.followSun() ? 1 : 0);
     }
 
     void release() {
