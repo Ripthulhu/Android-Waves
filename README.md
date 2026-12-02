@@ -2,15 +2,17 @@
 
 A faithful recreation of the PS3 XMB’s waves, sparkles, and music visualizers as a live wallpaper and screen saver for Android. The wave and sparkle motion was reconstructed from the original firmware.
 
-Requires Android 8.0 or later. Open **XMB Waves** after installing for the setup guide. [Download the latest release](https://github.com/Ripthulhu/Android-Waves/releases/latest)
+Install the APK on Android 8.0 or later, then open **XMB Waves** for setup. [Download the latest release](https://github.com/Ripthulhu/Android-Waves/releases/latest)
 
 For automatic updates with Obtainium, add the repository URL. [GitHub source](https://github.com/Ripthulhu/Android-Waves)
 
-| Waves | Canyon · Volcano 03 |
+| Waves | Canyon · Voyage 02 |
 | --- | --- |
-| ![Lavender waves and sparkles](screenshots/waves.webp) | ![Gold Canyon ridges lit against a dark sky](screenshots/canyon.webp) |
-| **Gaia** | **Filaments** |
-| ![Sunlight reflected off Earth’s ocean beneath a blue atmosphere](screenshots/gaia.webp) | ![Fine ribbons of gold, blue, and green](screenshots/filaments.webp) |
+| ![Pale ribbons and sparkles crossing a violet background](screenshots/waves.webp) | ![Rows of teal-lit ridges receding into a dark canyon](screenshots/canyon.webp) |
+| **Gaia · Ocean flyover** | **Gaia · Sunrise** |
+| ![Sunlight reflecting off the ocean through gaps in the clouds](screenshots/gaia.webp) | ![The sun cresting Earth’s curved horizon above a thin golden rim](screenshots/gaia-sunrise.webp) |
+| **Filaments** | **Allseeing** |
+| ![Fine gold, blue and green ribbons crossing in the dark](screenshots/filaments.webp) | ![A red spiral surrounded by interwoven teal rings](screenshots/allseeing.webp) |
 
 ## Music and motion
 
