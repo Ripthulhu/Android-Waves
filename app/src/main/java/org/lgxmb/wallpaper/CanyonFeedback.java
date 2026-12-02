@@ -5,6 +5,7 @@ package org.lgxmb.wallpaper;
 final class CanyonFeedback {
     final float[] matrix = new float[4];
     float frames;
+    private float frameWidth = 1;
     private double phase;
     private double sceneSeconds = Double.NaN;
     private float backgroundGain, terrainGain, tiltX, tiltY;
@@ -24,6 +25,18 @@ final class CanyonFeedback {
     }
 
     void reset() { phase = 0; }
+
+    void setViewport(int width, int height) {
+        frameWidth = Math.max(1f, 9f * width / (16f * height));
+    }
+
+    void setTransform(double xx, double yx, double xy, double yy) {
+        // Rotate in the original 16:9 frame, then map the displacement back into the wider texture.
+        matrix[0] = (float) xx;
+        matrix[1] = (float) (yx * frameWidth);
+        matrix[2] = (float) (xy / frameWidth);
+        matrix[3] = (float) yy;
+    }
 
     void advance(double scaleX, double scaleY, double angle, double frames) {
         double xx = 1, xy = 0, yx = 0, yy = 1;
@@ -47,9 +60,6 @@ final class CanyonFeedback {
             phase = end == 1 ? 0 : end;
             frames -= step;
         }
-        matrix[0] = (float) xx;
-        matrix[1] = (float) yx;
-        matrix[2] = (float) xy;
-        matrix[3] = (float) yy;
+        setTransform(xx, yx, xy, yy);
     }
 }

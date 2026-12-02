@@ -53,20 +53,15 @@ vec2 lineGain(int z) {
         stripe = mix(filtered, stripe, smoothstep(2., 3., detailScale.y));
     }
     float height = terrainScale.x + lineShape.y * (stripe + lineShape.z) * cos(distanceToLine * rowEffect.x);
-    return vec2(height * (1. - .2 * stripe), .2 * stripe * terrainScale.x);
-}
-
-float ground(int x, int z, vec2 gain) {
-    return band(x,z) * (gain.x + gain.y);
+    float releaseGain = height * (1. - .2 * stripe);
+    return vec2(releaseGain + .2 * stripe * terrainScale.x, releaseGain);
 }
 
 // Height and its two slopes in grid coordinates, using the original mesh's normal.
-vec3 gridPoint(int x, int z, float release) {
-    vec2 gain = lineGain(z);
-    vec2 frontGain = lineGain(z+1), backGain = lineGain(z-1);
-    vec3 point = vec3(ground(x,z,gain),
-                .5 * (band(x+1,z) - band(x-1,z)) * (gain.x + gain.y),
-                .5 * (ground(x,z+1,frontGain) - ground(x,z-1,backGain)));
+vec3 gridPoint(int x, int z, vec3 gains) {
+    vec3 point = vec3(band(x,z) * gains.y,
+                .5 * (band(x+1,z) - band(x-1,z)) * gains.y,
+                .5 * (band(x,z+1) * gains.z - band(x,z-1) * gains.x));
     // Give the lens room where a ridge rises through it. Keep released tiles on their own flight paths.
     vec2 fromEye = vec2((float(x)-64.-slide)*terrainScale.y, float(z)-progress) - eye.xz;
     float ceiling = eye.y - 3. + .18*dot(fromEye, fromEye);
@@ -76,8 +71,6 @@ vec3 gridPoint(int x, int z, float release) {
         point.x -= blend * (excess + 1. - blend);
         point.yz = mix(point.yz, .36*fromEye*vec2(terrainScale.y,1.), blend);
     }
-    point.x += release*gain.x;
-    point.z += .5*release*(frontGain.x-backGain.x);
     return point;
 }
 
@@ -98,10 +91,10 @@ vec3 midpoint(vec3 a, vec3 b, bool across) {
     return across ? vec3(h, slope, .5*(a.z + b.z)) : vec3(h, .5*(a.y + b.y), slope);
 }
 
-vec3 joinedRow(int x, int z, bool halfColumn) {
-    vec3 a = gridPoint(x, z, 0.);
+vec3 joinedRow(int x, int z, bool halfColumn, vec3 gains) {
+    vec3 a = gridPoint(x, z, gains);
     if (!halfColumn) return a;
-    vec3 b = gridPoint(x+1, z, 0.);
+    vec3 b = gridPoint(x+1, z, gains);
     // The neighbouring loose tiles have straight edges.
     if (z == joinedRows) return .5*(a + b);
     return midpoint(a, b, true);
@@ -116,7 +109,10 @@ void main() {
         int z = cellZ + (gl_VertexID & 1);
         grid = vec2(x,z);
         float release = joinedRows < 127 ? releaseHeight(cellX, cellZ) : 0.;
-        point = gridPoint(x,z,release);
+        vec2 back = lineGain(z-1), centre = lineGain(z), front = lineGain(z+1);
+        point = gridPoint(x,z,vec3(back.x,centre.x,front.x));
+        point.x += release * centre.y;
+        point.z += .5 * release * (front.y - back.y);
     } else {
         int width = smoothTerrain ? 255 : 128;
         int col = gl_VertexID % width, row = gl_VertexID / width;
@@ -128,8 +124,13 @@ void main() {
         grid = vec2(float(col) * (smoothTerrain ? .5 : 1.), .5 * float(row));
         int x = smoothTerrain ? col / 2 : col, z = row / 2;
         bool halfColumn = smoothTerrain && (col & 1) == 1;
-        point = joinedRow(x,z,halfColumn);
-        if ((row & 1) == 1) point = midpoint(point, joinedRow(x,z+1,halfColumn), false);
+        // The moving stripe has one gain per row, shared by every corner of the patch.
+        vec3 gains = vec3(lineGain(z-1).x, lineGain(z).x, lineGain(z+1).x);
+        point = joinedRow(x,z,halfColumn,gains);
+        if ((row & 1) == 1) {
+            vec3 nextGains = vec3(gains.yz, lineGain(z+2).x);
+            point = midpoint(point, joinedRow(x,z+1,halfColumn,nextGains), false);
+        }
     }
     float dx = max(.05, terrainScale.y);
     world = vec3((grid.x-64.-slide) * dx, point.x, grid.y-progress);

@@ -11,6 +11,7 @@ in mediump float vEdge;
 in highp float vSourceClipX;
 layout(location=0) out highp vec4 outColor;
 void main() {
+  if (abs(vSourceClipX) * gl_FragCoord.w > 1.0) discard;
   // The stock preset samples freslut1 across X and the stripe edge across Y.
   // Its green Fresnel channel is 1, so one bilinear lookup gives both terms.
   vec2 lut=texture(uWaveMaterial,vLightParams.zw).rg;

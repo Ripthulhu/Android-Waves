@@ -96,6 +96,9 @@ final class FibreRenderer implements MusicEffect {
         glBindTexture(GL_TEXTURE_2D, fieldTexture[0]);
         strands.i("uField", 0);
         strands.f2("uSize", target.width, target.height);
+        // Continue the original 127 intervals at their native spacing on either side of the PS3 frame.
+        int extra = (int) Math.ceil(Math.max(0, target.width * 9.0 / (target.height * 16.0) - 1) * 63.5);
+        strands.i("uExtraPoints", extra);
         strands.f("uTime", (float) scene.musicTime);
         strands.f("uLight", light);
         strands.f("uOpacity", MusicEffect.foregroundOpacity(background, light));
@@ -112,7 +115,7 @@ final class FibreRenderer implements MusicEffect {
                     state.tilt + step * p[10], state.tint + step * p[11]);
             int count = motion.layers[i].count;
             strands.i("uCount", count);
-            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 256, count);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 256 + 4 * extra, count);
         }
         glDisable(GL_BLEND);
     }

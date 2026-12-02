@@ -19,6 +19,7 @@ import android.opengl.GLES30;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
@@ -82,7 +83,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         }
     }
 
-    private final HandlerThread thread = new HandlerThread("XMB renderer");
+    private final HandlerThread thread = new HandlerThread("XMB renderer", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler handler;
     private final FrameTiming timing = new FrameTiming();
     private final Choreographer.FrameCallback frame = this::onFrame;

@@ -62,6 +62,105 @@ public final class VisualizerVariantsTest {
         app.deleteSharedPreferences(FILE);
     }
 
+    @Test public void wideWavesShowTheStockCentreAndBothStockEdges() throws Exception {
+        int stockWidth = 288, wideWidth = 352, height = 162;
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        try {
+            scene.activate(renderer, WaveScene.Host.FULLSCREEN);
+            long time = 0;
+            float[] levels = new float[MusicBands.SNAPSHOT_SIZE];
+            for (int mode : new int[]{WallpaperSettings.MUSIC_OFF, WallpaperSettings.MUSIC_WAVE}) {
+                select(renderer, scene, mode, 0);
+                for (int i = 0; i < 100; i++) scene.advance(renderer, time += 16_666_667L, null, time, levels);
+                byte[] stock = ribbonPixels(renderer, stockWidth, height, levels);
+                byte[] wider = ribbonPixels(renderer, wideWidth, height, levels);
+                for (int band = 0; band < 3; band++) {
+                    long error = 0, energy = 0;
+                    for (int x = 0; x < stockWidth; x++) {
+                        int wideX;
+                        if (band == 1) {
+                            if (Math.abs(x + .5 - stockWidth / 2) > stockWidth * .10) continue;
+                            wideX = x + (wideWidth - stockWidth) / 2;
+                        } else {
+                            int edgeX = band == 0 ? x : stockWidth - 1 - x;
+                            // At 11:9 width expansion, each 9 outer source pixels span 13 output pixels.
+                            // These pixel centres coincide exactly, including samples near both endpoints.
+                            if (edgeX >= stockWidth / 8 || edgeX % 9 != 4) continue;
+                            int wideEdgeX = edgeX / 9 * 13 + 6;
+                            wideX = band == 0 ? wideEdgeX : wideWidth - 1 - wideEdgeX;
+                        }
+                        for (int y = 0; y < height; y++) {
+                            for (int c = 0; c < 4; c++) {
+                                int expected = stock[4 * (y * stockWidth + x) + c] & 255;
+                                int actual = wider[4 * (y * wideWidth + wideX) + c] & 255;
+                                energy += expected;
+                                error += Math.abs(expected - actual);
+                            }
+                        }
+                    }
+                    assertTrue("Stock ribbon in mode " + mode + ", band " + band + ", error " + error
+                            + " over " + energy, energy > 255 && error < energy * .04);
+                }
+            }
+        } finally {
+            renderer.release();
+        }
+    }
+
+    @Test public void movingTheWaveCannotRevealRowsOutsideTheStockFrame() throws Exception {
+        int width = 320, height = 180;
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        try {
+            select(renderer, scene, WallpaperSettings.MUSIC_OFF, 0);
+            float[] controls = scene.wave.controls, original = controls.clone();
+            for (int direction : new int[]{-1, 1}) {
+                // Place a real fold across the source viewport boundary before moving the camera.
+                for (int i = 0; i < controls.length; i += 4) {
+                    controls[i + 1] = original[i + 1] + direction * original[i + 3];
+                }
+                prefs.edit().putInt(WallpaperSettings.WAVE_POSITION, 50).apply();
+                renderer.applySettings(WallpaperSettings.read(prefs));
+                byte[] stock = ribbonPixels(renderer, width, height, null);
+                int shift = -direction * 54;
+                prefs.edit().putInt(WallpaperSettings.WAVE_POSITION, direction > 0 ? 80 : 20).apply();
+                renderer.applySettings(WallpaperSettings.read(prefs));
+                byte[] moved = ribbonPixels(renderer, width, height, null);
+                long error = 0, energy = 0;
+                for (int y = 0; y < height; y++) {
+                    int sourceY = y - shift;
+                    for (int x = 0; x < width; x++) {
+                        int actual = moved[4 * (y * width + x) + 3] & 255;
+                        if (sourceY < 0 || sourceY >= height) {
+                            assertEquals("Outside the stock frame", 0, actual);
+                        } else {
+                            int expected = stock[4 * (sourceY * width + x) + 3] & 255;
+                            error += Math.abs(expected - actual);
+                            energy += expected;
+                        }
+                    }
+                }
+                assertTrue("Stock wave translates vertically", energy > 255 && error < energy * .01);
+            }
+        } finally {
+            renderer.release();
+        }
+    }
+
+    private static byte[] ribbonPixels(WaveRenderer renderer, int width, int height, float[] levels) throws Exception {
+        renderer.surfaceChanged(width, height);
+        renderer.drawFrame(0, 0, levels);
+        Field field = WaveRenderer.class.getDeclaredField("waveTarget");
+        field.setAccessible(true);
+        WaveRenderer.Target wave = (WaveRenderer.Target) field.get(renderer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, wave.framebuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return pixels(width, height);
+    }
+
     @Test public void paletteBackdropRedrawsOnlyWhenItsInputsChange() {
         WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
         long noon = new GregorianCalendar(2026, Calendar.JANUARY, 15, 12, 0).getTimeInMillis() / 1000;
@@ -348,6 +447,49 @@ public final class VisualizerVariantsTest {
         assertTrue(failures.toString(), failures.isEmpty());
     }
 
+    @Test public void canyonRotatingTrailsAndSkyKeepTheirLandscapeFraming() throws Exception {
+        int height = 252, nativeWidth = 448, pixelWidth = 561;
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        float[] spectrum = new float[128];
+        String[] transforms = {"feedbackTransform", "skyTransform"};
+        float[][] stock = new float[transforms.length][4];
+        try {
+            for (int width : new int[]{nativeWidth, pixelWidth}) {
+                CanyonRenderer canyon = new CanyonRenderer(renderer, app.getAssets(), new CanyonTerrain(),
+                        GL_RGBA8, WaveRenderer.Output.SRGB, true);
+                try {
+                    canyon.resize(width, height);
+                    canyon.setPreset(6, 0); // Blue 01 has rotating trails and reflected sky.
+                    canyon.setQuality(true, 4);
+                    canyon.draw(1, 1f/60, width, height, 1, 1, spectrum, 0, 0, null);
+                    canyon.draw(2, 1f/120, width, height, 1, 1, spectrum, 0, 0, null);
+                    int[] program = new int[1];
+                    glGetIntegerv(GL_CURRENT_PROGRAM, program, 0);
+                    for (int i = 0; i < transforms.length; i++) {
+                        String name = transforms[i];
+                        float[] m = new float[4];
+                        glGetUniformfv(program[0], glGetUniformLocation(program[0], name), m, 0);
+                        assertEquals(name, GL_NO_ERROR, glGetError());
+                        if (width == nativeWidth) {
+                            assertTrue(name + " rotates", Math.abs(m[1]) > .01f && Math.abs(m[2]) > .01f);
+                            stock[i] = m;
+                        } else {
+                            // Compare the same horizontal and vertical offsets in pixels on both surfaces.
+                            assertEquals(name, stock[i][0], m[0], .00001f);
+                            assertEquals(name, stock[i][1] / nativeWidth * height, m[1] / width * height, .00001f);
+                            assertEquals(name, stock[i][2] * nativeWidth / height, m[2] * width / height, .00001f);
+                            assertEquals(name, stock[i][3], m[3], .00001f);
+                        }
+                    }
+                } finally {
+                    canyon.release();
+                }
+            }
+        } finally {
+            renderer.release();
+        }
+    }
+
     @Test public void canyonPresetSelectionKeepsTheOutgoingTrail() throws Exception {
         WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
         CanyonRenderer canyon = new CanyonRenderer(renderer, app.getAssets(), new CanyonTerrain(), GL_RGBA8,
@@ -363,6 +505,47 @@ public final class VisualizerVariantsTest {
             assertTrue("Volcano keeps a trail buffer", outgoing >= 0);
             canyon.setPreset(6, 0);
             assertEquals("Changing groups keeps the outgoing trail until the view blends", outgoing, latest.getInt(canyon));
+            assertEquals(GL_NO_ERROR, glGetError());
+        } finally {
+            canyon.release();
+            renderer.release();
+        }
+    }
+
+    @Test public void canyonReusesTrailTexturesDuringTheVoyageCycle() throws Exception {
+        int group = CanyonPresets.VOYAGE, start = 1; // Voyage 02, 03 and 04 alternate trails on/off/on.
+        CanyonTerrain terrain = new CanyonTerrain();
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        CanyonRenderer canyon = new CanyonRenderer(renderer, app.getAssets(), terrain, GL_RGBA8,
+                WaveRenderer.Output.SRGB, true);
+        try {
+            float[][] presets = CanyonPresets.read(new String(WaveRenderer.read(app.getAssets(), "canyon-presets.csv"),
+                    java.nio.charset.StandardCharsets.UTF_8));
+            float[] levels = new float[CanyonTerrain.SIZE];
+            canyon.resize(LONG, SHORT);
+            canyon.setQuality(true, 1);
+            canyon.setPreset(group, start);
+            int trail = canyon.draw(1, .016f, LONG, SHORT, 1, 1, levels, 0, 0, null);
+            assertTrue(glIsTexture(trail));
+
+            // Advance the actual automatic flight between draws, including the complete fade out.
+            for (int i = 0; i < 145; i++) terrain.flight.sample(presets, group, start, .1f);
+            int dry = canyon.draw(2, .016f, LONG, SHORT, 1, 1, levels, 0, 0, null);
+            assertNotEquals("Voyage 03 shows the current terrain directly", trail, dry);
+            assertTrue("Voyage 03 keeps the trail textures", glIsTexture(trail));
+            for (int i = 0; i < 42; i++) terrain.flight.sample(presets, group, start, .1f);
+            assertEquals("Voyage 04 reuses the first texture", trail,
+                    canyon.draw(3, .016f, LONG, SHORT, 1, 1, levels, 0, 0, null));
+            int[] program = new int[1];
+            float[] retention = new float[1];
+            glGetIntegerv(GL_CURRENT_PROGRAM, program, 0);
+            glGetUniformfv(program[0], glGetUniformLocation(program[0], "retention"), retention, 0);
+            assertEquals("The new trail starts clean", 0f, retention[0], 0f);
+
+            canyon.setPreset(0, 0);
+            for (int i = 0; i < 185; i++) terrain.flight.sample(presets, 0, 0, .1f);
+            canyon.draw(4, .016f, LONG, SHORT, 1, 1, levels, 0, 0, null);
+            assertFalse("Bir A has no trails and releases their textures", glIsTexture(trail));
             assertEquals(GL_NO_ERROR, glGetError());
         } finally {
             canyon.release();

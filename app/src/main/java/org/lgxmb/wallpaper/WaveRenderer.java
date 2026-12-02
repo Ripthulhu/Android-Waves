@@ -80,7 +80,7 @@ public final class WaveRenderer {
     private int grid = 128, resolutionPercent = 100, particleLimit = 2000;
     private int colourMonth, timeMode;
     private float panDistance = .3f, brightness = 1;
-    private float scaleX = 1, scaleY = 1, uploadedPan = Float.NaN;
+    private float scaleX = 1, uploadedPan = Float.NaN;
     private float lift = SceneProjection.lift(40), uploadedLift = Float.NaN;
     private float uploadedDimBackground = 1, uploadedDimWave = 1, uploadedSparkleGain = 1;
     private boolean panEnabled = true, fxaa = true;
@@ -179,16 +179,19 @@ public final class WaveRenderer {
         displayScene = new Target(width, height, opaqueFormat());
         resizeSceneTargets();
         scaleX = SceneProjection.scaleX(width, height);
-        scaleY = SceneProjection.scaleY(width, height);
         waveProgram.use();
-        waveProgram.f2("uSceneScale", scaleX, scaleY);
+        waveProgram.f2("uSceneScale", Math.max(1, scaleX), 1);
+        float edgeFit = Math.max(0, 1 - scaleX);
+        waveProgram.f("uWaveEdgeFit", edgeFit);
         uploadedPan = Float.NaN;
         updatePan();
         float spread = SceneProjection.particleSpread(width, height);
         particleProgram.use();
         particleProgram.f("uPortraitSpread", spread);
+        particleProgram.f("uWaveEdgeFit", edgeFit);
         glareProgram.use();
         glareProgram.f("uPortraitSpread", spread);
+        glareProgram.f("uWaveEdgeFit", edgeFit);
         prepareGlare();
         clockSecond = Long.MIN_VALUE;
         check("Surface resize");
@@ -239,12 +242,12 @@ public final class WaveRenderer {
 
     void drawInitialBackdrop(WallpaperSettings settings, int width, int height) {
         applyBackdropSettings(settings);
-        updateBackground(System.currentTimeMillis() / 1000);
         float x = SceneProjection.scaleX(width, height);
-        float y = SceneProjection.scaleY(width, height);
+        updateBackground(System.currentTimeMillis() / 1000);
         float pan = scroll.pan(x, settings.panEnabled, settings.panDistancePercent / 100f);
+        float cropX = 1 / Math.max(1, x);
         displayOutput.use();
-        displayOutput.f4("uBackdropFrame", 1 / x - 1, 1 / y - 1, -.5f * pan / x, brightness + 1);
+        displayOutput.f4("uBackdropFrame", cropX - 1, 0, -.5f * pan * cropX, brightness + 1);
         outputFrame(backdropTarget.texture, width, height, false);
         displayOutput.f4("uBackdropFrame", 0, 0, 0, 0);
     }
@@ -291,14 +294,13 @@ public final class WaveRenderer {
         if (pan == uploadedPan && lift == uploadedLift) return;
         uploadedPan = pan;
         uploadedLift = lift;
-        float cropX = 1 / scaleX;
-        float cropY = 1 / scaleY;
+        float cropX = 1 / Math.max(1, scaleX);
         compositeProgram.use();
-        compositeProgram.f3("uBackdropCrop", cropX - 1, cropY - 1, -.5f * pan * cropX);
+        compositeProgram.f3("uBackdropCrop", cropX - 1, 0, -.5f * pan * cropX);
         waveProgram.use();
         waveProgram.f("uPan", pan);
         waveProgram.f("uLift", lift);
-        SceneProjection.particleRows(originalProjection, particleProjection, scaleX, scaleY, pan, lift);
+        SceneProjection.particleRows(originalProjection, particleProjection, Math.max(1, scaleX), pan, lift);
         particleProgram.use();
         glUniform4fv(particleProgram.location("uModelviewProjection"), 4, particleProjection, 0);
         glareProgram.use();
@@ -563,6 +565,7 @@ public final class WaveRenderer {
         waveTarget.bind();
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
+        clipLiftedFrame(waveTarget);
         additiveBlend();
         waveProgram.use();
         glBindVertexArray(waveVao);
@@ -572,10 +575,11 @@ public final class WaveRenderer {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 19, 19, GL_RGBA, GL_FLOAT, controlData);
         bindTexture(1, GL_TEXTURE_2D, waveMaterialTexture);
         glDrawElements(GL_TRIANGLE_STRIP, indexCount, GL_UNSIGNED_SHORT, 0);
+        glDisable(GL_SCISSOR_TEST);
 
         glDisable(GL_BLEND);
         int homeGlow = 0;
-        SceneProjection.waveBand(wave.controls, scaleY, lift, height, waveBand);
+        SceneProjection.waveBand(wave.controls, lift, height, waveBand);
         if (uploadedMusic < 1 && screensaver.wave > 0) {
             glBindVertexArray(fullscreenVao);
             homeGlow = visualizerGlare.homeTexture(waveTarget, .07f * (1 - uploadedMusic), waveBand);
@@ -617,6 +621,7 @@ public final class WaveRenderer {
                 uploadedParticleRevision = particles.revision;
                 uploadedParticleCount = count;
             }
+            clipLiftedFrame(destination);
             additiveBlend();
             glBindVertexArray(particleVao);
             bindTexture(1, GL_TEXTURE_2D, iridescentTexture);
@@ -627,10 +632,19 @@ public final class WaveRenderer {
             glareProgram.use();
             if (uploadedSparkleGain != sparkleGain) glareProgram.f("uGamma", sparkleGain);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
+            glDisable(GL_SCISSOR_TEST);
             uploadedSparkleGain = sparkleGain;
         }
         glDisable(GL_BLEND);
         glBindVertexArray(0);
+    }
+
+    private void clipLiftedFrame(Target target) {
+        int rows = SceneProjection.frameRowOffset(target.height, lift);
+        if (rows == 0) return;
+        // The position slider moves the visible wave and sparkle frame together.
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, Math.max(0, rows), target.width, target.height - Math.abs(rows));
     }
 
     private void updateMusicBackground() {
@@ -978,12 +992,8 @@ public final class WaveRenderer {
                 // A different GL implementation may reject the previous context's format.
                 glGetError();
             }
-            vs = shader(GL_VERTEX_SHADER, new String(read(assets, "shaders/" + vertex), StandardCharsets.UTF_8));
-            String source = new String(read(assets, "shaders/" + fragment), StandardCharsets.UTF_8);
-            String include = "#include \"displayColour.glsl\"";
-            if (source.contains(include))
-                source = source.replace(include, new String(read(assets, "shaders/displayColour.glsl"), StandardCharsets.UTF_8));
-            fs = shader(GL_FRAGMENT_SHADER, source);
+            vs = shader(GL_VERTEX_SHADER, shaderSource(assets, vertex, "waveFrame.glsl"));
+            fs = shader(GL_FRAGMENT_SHADER, shaderSource(assets, fragment, "displayColour.glsl"));
             if (cacheGaia) glProgramParameteri(id, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
             glAttachShader(id, vs); glAttachShader(id, fs); glLinkProgram(id);
             glGetProgramiv(id, GL_LINK_STATUS, status, 0);
@@ -1003,6 +1013,13 @@ public final class WaveRenderer {
             return ownProgram(id);
         } catch (Exception error) { if (id != 0) glDeleteProgram(id); throw error; }
         finally { if (vs != 0) glDeleteShader(vs); if (fs != 0) glDeleteShader(fs); }
+    }
+
+    private static String shaderSource(AssetManager assets, String file, String include) throws Exception {
+        String source = new String(read(assets, "shaders/" + file), StandardCharsets.UTF_8);
+        String directive = "#include \"" + include + "\"";
+        if (!source.contains(directive)) return source;
+        return source.replace(directive, new String(read(assets, "shaders/" + include), StandardCharsets.UTF_8));
     }
 
     private Program ownProgram(int id) {

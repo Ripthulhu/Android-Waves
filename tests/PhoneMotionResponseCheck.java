@@ -118,7 +118,7 @@ public final class PhoneMotionResponseCheck {
             wave.setPhoneMotion(frame % 120 < 60 ? 1 : -1, frame % 90 < 45 ? 1 : -1, 1);
             wave.advance(1f / 60); particles.advance(1f / 60);
             finite(wave, particles);
-            SceneProjection.waveBand(wave.controls, 1, .2f, 2404, band);
+            SceneProjection.waveBand(wave.controls, .2f, 2404, band);
             for (int i = 0; i < wave.controls.length; i += 4) {
                 float y = (wave.controls[i + 1] / wave.controls[i + 3] + 1.2f) * .5f;
                 if (y >= 0 && y <= 1) assert y >= band[0] && y <= band[1] : "Motion clipped by wave band";

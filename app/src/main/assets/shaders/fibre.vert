@@ -5,7 +5,7 @@ uniform highp sampler2D uField;
 uniform vec4 uSeeds[50], uParams[11], uPhase;
 uniform vec2 uSize;
 uniform float uTime;
-uniform int uCount;
+uniform int uCount, uExtraPoints;
 out vec4 vColour;
 out float vDistance;
 flat out float vHalfWidth;
@@ -16,7 +16,7 @@ float field(vec2 p) {
 }
 
 void main() {
-    int hair = gl_InstanceID, point = gl_VertexID / 2;
+    int hair = gl_InstanceID, point = gl_VertexID / 2 - uExtraPoints;
     float seed = uSeeds[hair / 4][hair % 4];
     ivec4 slots = ivec4(uParams[7] + .5);
     int slot = hair % max(1, slots.x + slots.y + slots.z + slots.w);
@@ -42,7 +42,7 @@ void main() {
     float side = (gl_VertexID & 1) == 0 ? 1.0 : -1.0;
     vec2 landscape = vec2(max(uSize.x, uSize.y), min(uSize.x, uSize.y));
     vec2 canvas = vec2(1920.0, 1080.0);
-    float screenScale = max(landscape.x / canvas.x, landscape.y / canvas.y);
+    float screenScale = uSize.x >= uSize.y ? uSize.y / canvas.y : max(landscape.x / canvas.x, landscape.y / canvas.y);
     vDistance = side * (vHalfWidth + 1.0 / screenScale);
     vec2 position = vec2(mix(-960.0, 960.0, t), center + vDistance);
 

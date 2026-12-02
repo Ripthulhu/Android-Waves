@@ -19,6 +19,10 @@ import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.Future;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Shizuku runs this service outside the app. It returns only a verified session ID. */
@@ -27,6 +31,9 @@ public final class PlaybackSessionService extends IPlaybackSessionService.Stub {
     private static final int UID_RANGE = 100_000;
     private static final int MAX_DUMP_BYTES = 512 * 1024;
     private static final int DUMP_TIMEOUT_MS = 2_000;
+    // A timed-out Binder call can keep running. Never queue another dump behind it.
+    private static final ThreadPoolExecutor DUMP_WORKER = new ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS,
+            new SynchronousQueue<>(), task -> new Thread(task, "Waves policy lookup"));
     private final AtomicBoolean lookingUp = new AtomicBoolean();
     private final int appUid;
 
@@ -101,23 +108,38 @@ public final class PlaybackSessionService extends IPlaybackSessionService.Stub {
     }
 
     private static String readPolicy(IBinder policy) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + DUMP_TIMEOUT_MS;
         ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
         try (ParcelFileDescriptor input = pipe[0]) {
-            try (ParcelFileDescriptor output = pipe[1]) {
-                policy.dumpAsync(output.getFileDescriptor(), new String[0]);
+            Future<?> writer;
+            try {
+                writer = DUMP_WORKER.submit(() -> {
+                    try (ParcelFileDescriptor output = pipe[1]) {
+                        // On Pixel, an asynchronous dump runs at audio priority and can stall rendering.
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT);
+                        policy.dump(output.getFileDescriptor(), new String[0]);
+                    }
+                    return null;
+                });
+            } catch (RuntimeException | Error failure) {
+                pipe[1].close(); // The worker never took ownership.
+                throw failure;
             }
             StructPollfd poll = new StructPollfd();
             poll.fd = input.getFileDescriptor();
             poll.events = (short) OsConstants.POLLIN;
             StructPollfd[] descriptors = {poll};
-            long deadline = SystemClock.elapsedRealtime() + DUMP_TIMEOUT_MS;
             ByteArrayOutputStream dump = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             for (;;) {
                 long remaining = deadline - SystemClock.elapsedRealtime();
                 if (remaining <= 0 || Os.poll(descriptors, (int) remaining) == 0) return "";
                 int count = Os.read(poll.fd, buffer, 0, buffer.length);
-                if (count == 0) return new String(dump.toByteArray(), StandardCharsets.UTF_8);
+                if (count == 0) {
+                    // A failed transaction can leave a well-formed but incomplete dump in the pipe.
+                    writer.get(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+                    return new String(dump.toByteArray(), StandardCharsets.UTF_8);
+                }
                 if (dump.size() + count > MAX_DUMP_BYTES) return "";
                 dump.write(buffer, 0, count);
             }

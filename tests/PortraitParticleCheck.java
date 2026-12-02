@@ -47,7 +47,7 @@ public final class PortraitParticleCheck {
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) original[r * 4 + c] = (float) view.getDouble(c * 4 + r);
         double normalEnergy = 0, portraitEnergy = 0;
         for (float lift : new float[]{-.6f, .2f, .6f}) for (float pan : new float[]{-.9f, 0, 2.95f}) {
-            SceneProjection.particleRows(original, projection, 3.9572f, 1, pan, lift);
+            SceneProjection.particleRows(original, projection, 3.9572f, pan, lift);
             for (int i = 0; i < particles.instanceCount; i++) {
                 int at = i * 8;
                 double x = particles.instances[at], y = particles.instances[at + 1], z = particles.instances[at + 2];

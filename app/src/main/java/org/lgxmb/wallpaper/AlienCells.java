@@ -84,11 +84,11 @@ final class AlienCells {
         private int count, side;
         private float radiusSq;
 
-        int update(AlienCells cells) {
+        int update(AlienCells cells, float boundX) {
             triangles.clear();
             Arrays.fill(used, -1);
             // Cell and line masks end at 1200 x 800. A guard band keeps edges outside the image.
-            final float boundX = 1440, boundY = 1000;
+            final float boundY = 1000;
             for (int i = 0; i < SITES; i++) {
                 inside[i] = Math.abs(cells.x[i]) <= boundX && Math.abs(cells.y[i]) <= boundY;
             }

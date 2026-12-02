@@ -93,7 +93,7 @@ function checkAddonScenes(gl, program, target, shaders, allseeingShapes) {
     checkAllseeingShapes(gl, effect('allseeing.vert', 'patternStroke.frag'), target, allseeingShapes);
     checkModularPlacement(gl, effect('modular.vert', 'patternStroke.frag'), target);
     checkAlienCell(gl, effect('alienCells.vert', 'alienCells.frag'), target);
-    effect('fibre.vert', 'fibre.frag');
+    checkWideFibre(gl, effect('fibre.vert', 'fibre.frag'), target);
     checkConsciousPaint(gl, effect, target);
     const ray = effect('odysseyStrip.vert', 'odysseyStrip.frag');
     const size = 128;
@@ -204,6 +204,16 @@ function checkAddonScenes(gl, program, target, shaders, allseeingShapes) {
     const middle = pixels[4*(size*(size/2) + size/2)], edge = pixels[4*(size+size/2)];
     if (middle !== 255 || edge < 95 || edge > 117)
         throw Error('Odyssey shade no longer feathers towards the edges: '+[middle,edge]);
+    gl.uniform2f(shade('uSize'), 2400, 1080);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 512);
+    gl.readPixels(size/2,1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,crossing);
+    if (Math.abs(crossing[0] - edge) > 1) throw Error('Wide Odyssey changed the vertical reach of its shade');
+    gl.uniform2f(shade('uSize'), 6400, 1080);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 512);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,crossing);
+    if (crossing[0] > 1) throw Error('Ultrawide Odyssey exposed a bright corner beyond its shade');
     gl.disable(gl.BLEND);
 }
 
@@ -247,6 +257,45 @@ function checkAlienCell(gl, cell, target) {
     const hidden = sample(-60,330,285);
     if (Math.abs(dim[0]-128)>1 || hidden[0] !== 0 || Math.abs(hidden[1]-77)>1)
         throw Error('Alien Contact gains must dim its ink and reveal its preset background');
+    target(1200,540);
+    gl.viewport(0,0,1200,540);
+    gl.uniform2f(cell('uSize'),1200,540);
+    gl.uniform3f(cell('uLight'),1,1,1);
+    if (sample(-60,450,285)[0] < 250) throw Error('Wide Alien Contact moved its center cell');
+    palette[6] = .75;
+    gl.uniform4fv(cell('uPalette[0]'),palette);
+    gl.vertexAttrib2f(0,1060,0);
+    if (sample(-60,1130,285)[2] < 180) throw Error('Wide Alien Contact lost its outer cells');
+}
+
+function checkWideFibre(gl, fibre, target) {
+    const width = 400, height = 180, extra = 16;
+    target(width,height);
+    gl.viewport(0,0,width,height);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.R8,1,1);
+    const params = new Float32Array(44);
+    params.set([1,1,1,1],12); // single white strand
+    params[20] = 24;
+    params[24] = params[28] = params[35] = params[36] = 1;
+    params[33] = 240;
+    gl.uniform4fv(fibre('uParams[0]'),params);
+    gl.uniform2f(fibre('uSize'),width,height);
+    gl.uniform1i(fibre('uCount'),1);
+    gl.uniform1i(fibre('uExtraPoints'),extra);
+    gl.uniform1f(fibre('uLight'),1);
+    gl.uniform1f(fibre('uOpacity'),1);
+    gl.clearColor(0,0,0,1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,256+4*extra);
+    const pixel = new Uint8Array(4);
+    for (const x of [3,width/2,width-4]) {
+        gl.readPixels(x,130,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+        if (pixel[0] < 250) throw Error('Wide Fibre lost the strand at its native height at x='+x);
+    }
 }
 
 function checkConsciousPaint(gl, effect, target) {

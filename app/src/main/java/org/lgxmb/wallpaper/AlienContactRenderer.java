@@ -10,6 +10,7 @@ final class AlienContactRenderer implements MusicEffect {
     private final int[] vao = new int[1], buffer = new int[1];
     private final float[][] palette = new float[PatternPalette.ALIEN.length][];
     private int uploaded = -1, triangles;
+    private float meshHalfWidth;
 
     AlienContactRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
         program = renderer.program(assets, "alienCells.vert", "alienCells.frag");
@@ -39,12 +40,14 @@ final class AlienContactRenderer implements MusicEffect {
         glClear(GL_COLOR_BUFFER_BIT);
         PatternMotion motion = scene.patternMotion;
         if (motion == null || motion.alien == null || light <= 0) return;
-        if (uploaded != motion.alien.frame) {
-            triangles = mesh.update(motion.alien);
+        float halfWidth = Math.max(1440, 540f * target.width / target.height + 1);
+        if (uploaded != motion.alien.frame || halfWidth != meshHalfWidth) {
+            triangles = mesh.update(motion.alien, halfWidth);
             glBindBuffer(GL_ARRAY_BUFFER, buffer[0]);
             glBufferData(GL_ARRAY_BUFFER, mesh.triangles.remaining()*4, mesh.triangles, GL_DYNAMIC_DRAW);
             glBindBuffer(GL_ARRAY_BUFFER, 0);
             uploaded = motion.alien.frame;
+            meshHalfWidth = halfWidth;
         }
         program.use();
         program.f2("uSize", target.width, target.height);

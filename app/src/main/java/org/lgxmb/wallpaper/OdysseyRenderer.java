@@ -62,7 +62,7 @@ final class OdysseyRenderer implements MusicEffect {
                 shade.i("uRound", preset == 4 ? 1 : 0);
                 shade.f("uPhase", (float) ((motion.tick + motion.fraction) * .016 * .3 % 2));
                 glBindTexture(GL_TEXTURE_2D, texture[1]);
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 256);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, target.width * 9 > target.height * 16 ? 512 : 256);
                 strips.use();
                 glBindTexture(GL_TEXTURE_2D, texture[0]);
                 continue;

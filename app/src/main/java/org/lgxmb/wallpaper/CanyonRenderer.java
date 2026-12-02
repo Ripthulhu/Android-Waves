@@ -300,10 +300,13 @@ final class CanyonRenderer {
     private int finishFrame(float[] p, long frame, WaveRenderer.Target destination,
                             float skyRed, float skyGreen, float skyBlue, float terrainGain) {
         boolean trails = p[34] > 0;
-        if (trails) prepareHistory();
-        else discardHistory();
-        if (!trails && focusSamples == 1) {
-            return image.texture;
+        if (trails) {
+            prepareHistory();
+        } else {
+            // End the trail now, but keep its textures if later presets in this group use them.
+            latest = -1;
+            if (history[0] != null && !terrain.flight.groupUsesTrails(presets)) discardHistory();
+            if (focusSamples == 1) return image.texture;
         }
         int next = latest == 0 ? 1 : 0;
         WaveRenderer.Target output = trails ? history[next] : destination;
@@ -347,7 +350,7 @@ final class CanyonRenderer {
             glUniformMatrix2fv(finish.location("feedbackTransform"), 1, false, feedback.matrix, 0);
         } else feedback.reset();
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        latest = trails ? next : -1;
+        if (trails) latest = next;
         return output == null ? 0 : output.texture;
     }
 
@@ -452,7 +455,9 @@ final class CanyonRenderer {
         finish.f("presetMinScale", Math.min(p[35], p[36]));
         finish.f("skyReflection", .75f * p[34]);
         float turnCos = (float) Math.cos(p[37]), turnSin = (float) Math.sin(p[37]);
-        glUniform4f(finish.location("skyTransform"), turnCos * p[35], turnSin * p[35], -turnSin * p[36], turnCos * p[36]);
+        feedback.setViewport(width, height);
+        feedback.setTransform(turnCos * p[35], turnSin * p[35], -turnSin * p[36], turnCos * p[36]);
+        glUniform4fv(finish.location("skyTransform"), 1, feedback.matrix, 0);
         program.use();
     }
 

@@ -5,14 +5,9 @@ package org.lgxmb.wallpaper;
 final class SceneProjection {
     private static final float NATIVE_ASPECT = 16f / 9;
 
-    // Fill the display from the original frame. Widening the camera past 16:9
-    // exposes mesh ends the PS3 clips at the viewport.
+    // Scale relative to the original frame height. Wide screens fit the original edges in waveFrame.glsl.
     static float scaleX(int width, int height) {
-        return Math.max(1, NATIVE_ASPECT * height / width);
-    }
-
-    static float scaleY(int width, int height) {
-        return Math.max(1, width / (NATIVE_ASPECT * height));
+        return NATIVE_ASPECT * height / width;
     }
 
     static float particleSpread(int width, int height) {
@@ -25,19 +20,24 @@ final class SceneProjection {
         return (.5f - positionPercent / 100f) * 2;
     }
 
-    static void particleRows(float[] original, float[] result, float scaleX, float scaleY, float pan, float lift) {
+    static int frameRowOffset(int height, float lift) {
+        // Raster rows are sampled at half-pixels. Include centres on the lower edge.
+        return (int) Math.ceil(height * lift * .5f - .5f);
+    }
+
+    static void particleRows(float[] original, float[] result, float scaleX, float pan, float lift) {
         System.arraycopy(original, 0, result, 0, 16);
         for (int i = 0; i < 4; i++) {
             result[i] = original[i] * scaleX + pan * original[12 + i];
-            result[4 + i] = original[4 + i] * scaleY + lift * original[12 + i];
+            result[4 + i] = original[4 + i] + lift * original[12 + i];
         }
     }
 
-    static void waveBand(float[] controls, float scaleY, float lift, int height, float[] result) {
+    static void waveBand(float[] controls, float lift, int height, float[] result) {
         float low = 1, high = -1;
         for (int i = 0; i < controls.length; i += 4) {
             if (controls[i + 3] <= .00001f) { result[0] = 0; result[1] = 1; return; }
-            float y = controls[i + 1] / controls[i + 3] * scaleY;
+            float y = controls[i + 1] / controls[i + 3];
             low = Math.min(low, y);
             high = Math.max(high, y);
         }

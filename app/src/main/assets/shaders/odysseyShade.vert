@@ -13,9 +13,9 @@ float strength(vec2 xy) {
 }
 
 void main() {
-    float angle = 6.28318530718 * float(gl_VertexID / 2) / 127.0;
+    float angle = 6.28318530718 * float((gl_VertexID % 256) / 2) / 127.0;
     vec2 direction = vec2(cos(angle), sin(angle));
-    vAlpha = float(gl_VertexID & 1);
+    vAlpha = gl_VertexID >= 256 ? 1.0 : float(gl_VertexID & 1);
     float radius = uRadius;
     if (uRound != 0) {
         radius += 200.0 * strength(vec2(uPhase, 0.0));
@@ -23,6 +23,9 @@ void main() {
     } else {
         radius += vAlpha * (307.330505 + 250.0 * strength(.25 * direction));
     }
-    float scale = max(uSize.x / 1920.0, uSize.y / 1080.0);
+    float scale = uSize.y / 1080.0;
+    // Continue the opaque edge of the shade past the corners of ultrawide frames.
+    if (gl_VertexID >= 256 && (gl_VertexID & 1) != 0)
+        radius = max(radius, .501 * length(uSize / vec2(3.5, 1.0)) / scale);
     gl_Position = vec4(direction * vec2(3.5, 1.0) * radius * 2.0 * scale / uSize, 0.0, 1.0);
 }

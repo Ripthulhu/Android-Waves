@@ -58,6 +58,13 @@ final class CanyonFlight {
 
     boolean moving() { return current == mixed; }
 
+    boolean groupUsesTrails(float[][] presets) {
+        for (int i = 0; i < CanyonPresets.count(group); i++) {
+            if (presets[CanyonPresets.row(group, i)][34] > 0) return true;
+        }
+        return false;
+    }
+
     boolean nextPreset() {
         if (current == null) return false;
         // During an automatic blend, advance from the view that is more visible.

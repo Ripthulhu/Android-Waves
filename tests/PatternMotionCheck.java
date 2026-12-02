@@ -13,7 +13,8 @@ public final class PatternMotionCheck {
         assert Math.abs(sites.x[249] - 455.83257) < .003;
         AlienCells.Mesh mesh = new AlienCells.Mesh();
         for (int tick=0; tick<150; tick++) {
-            int n = mesh.update(sites);
+            float width = tick < 75 ? 1440 : 1920, height = 1000;
+            int n = mesh.update(sites, width);
             assert n > 5*AlienCells.SITES && n < 6*AlienCells.SITES+4;
             double area = 0;
             for (int i=0; i<n; i++) {
@@ -24,7 +25,6 @@ public final class PatternMotionCheck {
                 assert tri >= -.005 : "Voronoi edge reverses";
                 area += tri;
             }
-            float width=1440,height=1000;
             assert Math.abs(area/(4*width*height)-1) < .00001 : "Area at tick "+tick+": "+area+" / "+(4.*width*height);
             sites.step(quiet);
         }

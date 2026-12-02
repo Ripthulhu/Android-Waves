@@ -64,7 +64,7 @@ void main() {
     vBarycentric[corner] = 1.;
     vStroke = vec2(0.);
     vec2 landscape = vec2(max(uSize.x,uSize.y), min(uSize.x,uSize.y));
-    float scale = max(landscape.x / 1920., landscape.y / 1080.);
+    float scale = uSize.x >= uSize.y ? uSize.y / 1080. : max(landscape.x / 1920., landscape.y / 1080.);
     if (gl_VertexID >= 3) {
         float coverage = mask(mid,i,area);
         float weight = corners.x*corners.y*corners.z;

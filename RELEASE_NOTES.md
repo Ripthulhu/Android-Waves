@@ -1,5 +1,4 @@
-# 0.5.31
+# 0.5.32
 
-- Music visualizers respond better at low volume. An optional boost adds up to 12 dB of response.
-- Fixed Canyon’s vertical tilt in portrait and refined trails and visualizer glows.
-- Waves now skips background redraws when colors and lighting stay steady.
+- Waves keeps its original height on wide landscape screens and gently stretches at the edges. Other visualizers also fit wide screens better.
+- Canyon runs more smoothly during music playback and when switching between presets with trails.

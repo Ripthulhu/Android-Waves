@@ -1,6 +1,7 @@
 #version 300 es
 precision highp float;
 precision highp int;
+#include "waveFrame.glsl"
 uniform highp sampler2D uControls;
 uniform vec4 uBasis[8];
 uniform vec4 uDerivative[8];
@@ -38,7 +39,7 @@ void main() {
   float cosine=facing*inversesqrt(max(dot(normal,normal),1e-20));
   float density=facing*inverseDistance*uMaterial.z;
   vLightParams=vec4(uMaterial.xy,cosine,1.0)*density;
-  gl_Position=vec4(p.xy*uSceneScale,p.zw);
+  gl_Position=fitWaveFrame(vec4(p.xy*uSceneScale,p.zw));
   vSourceClipX=p.x;
   gl_Position.x+=uPan*p.w;
   gl_Position.y+=uLift*p.w;

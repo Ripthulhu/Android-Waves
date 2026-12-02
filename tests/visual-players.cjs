@@ -6,7 +6,7 @@ const upstream = path.resolve(process.argv[2]);
 const { chromium } = require(require.resolve('playwright', { paths: [upstream] }));
 const assets = path.resolve(__dirname, '../app/src/main/assets');
 const readShader = name => fs.readFileSync(path.join(assets, 'shaders', name), 'utf8');
-const shader = name => readShader(name).replace('#include "displayColour.glsl"', () => readShader('displayColour.glsl'));
+const shader = name => readShader(name).replace(/^#include "([^"]+)"$/gm, (_, include) => readShader(include));
 
 async function main() {
     const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH,

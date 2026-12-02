@@ -9,6 +9,7 @@ layout(location=2) in vec2 aCorner;
 // Android portrait framing: widen travel after birth, preserving wave attachment.
 layout(location=3) in float aBirthY;
 uniform float uPortraitSpread;
+#include "waveFrame.glsl"
 out vec2 vUV;
 out vec2 vFocus;
 out float vFade;
@@ -635,7 +636,7 @@ void main() {
     o10.w=vv.w;
   }
   o0.y+=(aParticle.y-aBirthY)*uPortraitSpread*uModelviewProjection[1].y;
-  gl_Position=o0;
+  gl_Position=fitWaveFrame(o0);
   vBackdropTransmission=1.0;
   if(uAmbientEnabled && o0.w>0.000001)
     vBackdropTransmission=texture(uAmbient,0.5*(o0.xy/o0.w)+0.5).r;
