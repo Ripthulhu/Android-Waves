@@ -148,7 +148,8 @@ final class CanyonAudio {
             }
             if (idle) {
                 closeInput();
-                thread.quitSafely();
+                // A stop can queue another immediate read while this callback waits for the lock.
+                thread.quit();
                 return;
             }
             int delay = 5000;

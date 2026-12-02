@@ -16,7 +16,7 @@ final class MusicPlayback {
     private final AudioManager audio;
     private final Handler handler;
     private final Runnable onPlayersChanged;
-    private final Runnable retry = this::register;
+    private final Runnable retry = () -> register(true);
     private AudioManager.AudioPlaybackCallback callback;
     private boolean listening, playing, mediaPlaying;
     private long quietSince, mediaQuietSince;
@@ -40,10 +40,10 @@ final class MusicPlayback {
             return;
         }
         quietSince = mediaQuietSince = SystemClock.elapsedRealtime();
-        register();
+        register(false);
     }
 
-    private void register() {
+    private void register(boolean retrying) {
         callback = new AudioManager.AudioPlaybackCallback() {
             @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                 if (callback != this) return;
@@ -63,6 +63,7 @@ final class MusicPlayback {
         }
         // Register before querying so a player starting or stopping here is observed.
         update(null);
+        if (retrying) onPlayersChanged.run();
     }
 
     private void unregister(AudioManager.AudioPlaybackCallback previous) {

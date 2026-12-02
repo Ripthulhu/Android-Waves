@@ -2,6 +2,7 @@
 package org.lgxmb.wallpaper;
 
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.util.TypedValue;
 import android.view.InputDevice;
@@ -10,7 +11,6 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.LinearLayout;
-import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.widget.NestedScrollView;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
@@ -23,12 +23,13 @@ final class CanyonBrowser extends LinearLayout {
     private final SharedPreferences preferences;
     private final WaveRenderHost host;
     private final SurfaceView surface;
+    private final NestedScrollView options;
     private final MaterialButton groupButton, presetButton;
     private int group, preset, pointer = -1;
     private float startX, startY;
     private boolean stickHeld;
 
-    CanyonBrowser(AppCompatActivity activity, Runnable back) {
+    CanyonBrowser(MainActivity activity, Runnable back) {
         super(activity);
         setOrientation(VERTICAL);
         setBackgroundColor(MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurface, "Canyon"));
@@ -45,6 +46,11 @@ final class CanyonBrowser extends LinearLayout {
         toolbar.setNavigationContentDescription(R.string.back_to_settings);
         toolbar.setNavigationOnClickListener(v -> back.run());
         addView(toolbar);
+        Configuration window = getResources().getConfiguration();
+        boolean sideBySide = window.orientation == Configuration.ORIENTATION_LANDSCAPE && window.screenWidthDp >= 600;
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(sideBySide ? HORIZONTAL : VERTICAL);
+        addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
 
         host = new WaveRenderHost(activity, activity.getWindowManager().getDefaultDisplay(), WaveScene.Host.PREVIEW);
         host.previewCanyon(true);
@@ -53,11 +59,13 @@ final class CanyonBrowser extends LinearLayout {
         surface.getHolder().addCallback(host);
         surface.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         surface.setOnTouchListener((view, event) -> swipe(event));
-        addView(surface, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        body.addView(surface, sideBySide ? new LayoutParams(0, LayoutParams.MATCH_PARENT, 1)
+                : new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
 
         LinearLayout panel = new LinearLayout(activity);
         panel.setOrientation(VERTICAL);
         LinearLayout controls = new LinearLayout(activity);
+        controls.setOrientation(sideBySide ? VERTICAL : HORIZONTAL);
         controls.setPadding(dp(16), dp(8), dp(16), 0);
         groupButton = choice(controls, R.string.canyon_group);
         presetButton = choice(controls, R.string.canyon_preset);
@@ -77,18 +85,21 @@ final class CanyonBrowser extends LinearLayout {
                     }).setNegativeButton(android.R.string.cancel, null).show();
         });
         panel.addView(controls);
+        activity.addPresetAudioHint(panel, true);
         addHint(panel, R.string.canyon_scene_saves, 0);
         addHint(panel, R.string.canyon_controls, 12);
-        NestedScrollView options = new NestedScrollView(activity) {
+        options = new NestedScrollView(activity) {
             @Override protected void onMeasure(int width, int height) {
-                // Keep the scene visible when large text needs more room in landscape.
-                if (MeasureSpec.getMode(height) == MeasureSpec.AT_MOST)
+                // In a stacked window the controls and preview share the available height.
+                if (!sideBySide && MeasureSpec.getMode(height) == MeasureSpec.AT_MOST)
                     height = MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(height) * 2 / 3, MeasureSpec.AT_MOST);
                 super.onMeasure(width, height);
             }
         };
         options.addView(panel);
-        addView(options, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        int sideWidth = Math.min(300, window.screenWidthDp * 2 / 5);
+        body.addView(options, sideBySide ? new LayoutParams(dp(sideWidth), LayoutParams.MATCH_PARENT)
+                : new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         updateLabels();
     }
 
@@ -117,7 +128,8 @@ final class CanyonBrowser extends LinearLayout {
         button.setIconResource(R.drawable.ic_expand_more);
         button.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_END);
         column.addView(button, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        parent.addView(column, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        parent.addView(column, parent.getOrientation() == VERTICAL ? new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                : new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         return button;
     }
 
@@ -128,10 +140,8 @@ final class CanyonBrowser extends LinearLayout {
     }
 
     void fadeInControls() {
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if (child != surface) MainActivity.fadeIn(child);
-        }
+        MainActivity.fadeIn(getChildAt(0));
+        MainActivity.fadeIn(options);
     }
 
     void close() {

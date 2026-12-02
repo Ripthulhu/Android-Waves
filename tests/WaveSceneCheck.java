@@ -34,6 +34,7 @@ public final class WaveSceneCheck {
         gaiaDeck();
         gaiaTaps(reference);
         musicModes(reference);
+        roomVariants(reference);
         rapidVisualizerChanges(reference);
         batterySaver(reference);
         for (int mode : WallpaperSettings.MUSIC_MODES) {
@@ -45,6 +46,18 @@ public final class WaveSceneCheck {
         visualizerCycle();
         canyonTilt(reference);
         System.out.println("Shared scene handoff checks passed");
+    }
+
+    private static void roomVariants(JSONObject reference) throws Exception {
+        int mode = WallpaperSettings.MUSIC_FIBRE;
+        int count = WallpaperSettings.variantCount(mode);
+        WallpaperSettings saved = settings(Map.of(WallpaperSettings.variantKey(mode), count - 1));
+        WaveScene room = new WaveScene();
+        room.initialize(reference);
+        room.configure(saved);
+        room.nextSessionVariant(mode, count);
+        check(room.musicVariant(mode) == 0 && saved.musicVariant(mode) == count - 1,
+                "The microphone session should start from the saved variation and cycle it locally");
     }
 
     private static void displayLifetime() {

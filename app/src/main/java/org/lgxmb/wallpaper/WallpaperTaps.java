@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.lgxmb.wallpaper;
 
+import static android.app.WallpaperManager.FLAG_LOCK;
+import static android.app.WallpaperManager.FLAG_SYSTEM;
+
 import java.util.function.IntConsumer;
 
 /** Reconciles launcher commands with raw wallpaper gestures on the main thread. */
@@ -12,6 +15,10 @@ final class WallpaperTaps {
 
     WallpaperTaps(IntConsumer dispatch) { this.dispatch = dispatch; }
 
+    static boolean lockScreenOnly(int flags) {
+        return (flags & (FLAG_SYSTEM | FLAG_LOCK)) == FLAG_LOCK;
+    }
+
     void reset(boolean preferCommands) {
         commands = preferCommands;
         pending = false;
@@ -22,7 +29,9 @@ final class WallpaperTaps {
     void down() {
         touching = true;
         commanded = false;
-        multiFinished = fallbackSent = -1;
+        // While discovering the launcher's input, a late multi-touch command can overlap the next down.
+        if (commands) multiFinished = -1;
+        fallbackSent = -1;
     }
 
     boolean finish(int fingers, boolean multiple, long now) {
@@ -41,7 +50,7 @@ final class WallpaperTaps {
 
     boolean command(boolean multiple, long now) {
         // A primary command can arrive when the final finger of a multi-touch gesture lifts.
-        if (touching ? multiple : recent(multiFinished, now)) return false;
+        if ((touching && multiple) || recent(multiFinished, now)) return false;
         commands = true;
         pending = false;
         if (!(touching && commanded) && !recent(fallbackSent, now)) dispatch.accept(1);

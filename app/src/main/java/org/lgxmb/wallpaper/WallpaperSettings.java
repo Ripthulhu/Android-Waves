@@ -121,12 +121,16 @@ public final class WallpaperSettings {
     }
 
     static int nextVisualizer(int current, boolean[] unavailable) {
+        return nextVisualizer(current, unavailable, false);
+    }
+
+    static int nextVisualizer(int current, boolean[] unavailable, boolean spectrumOnly) {
         int index = 0;
         while (index < MUSIC_MODES.length && MUSIC_MODES[index] != current) index++;
         for (int count = 1; count < MUSIC_MODES.length; count++) {
             if (++index >= MUSIC_MODES.length) index = 1;
             int next = MUSIC_MODES[index];
-            if (!unavailable[next]) return next;
+            if (!unavailable[next] && (!spectrumOnly || usesSpectrum(next))) return next;
         }
         return current;
     }

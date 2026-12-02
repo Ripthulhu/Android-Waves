@@ -5,17 +5,21 @@ public final class UpgradeNoticeCheck {
         // Legacy versions have no saved release marker.
         assert UpgradeNotice.decide(0, false, true, false) == UpgradeNotice.SHOW;
         assert UpgradeNotice.decide(0, false, false, false) == UpgradeNotice.NONE;
-        assert UpgradeNotice.decide(0, false, true, true) == UpgradeNotice.RECORD_ONLY;
+        assert UpgradeNotice.decide(0, false, true, true) == UpgradeNotice.NONE;
         assert UpgradeNotice.decide(0, false, false, true) == UpgradeNotice.NONE;
         for (boolean launcher : new boolean[]{false, true}) {
             assert UpgradeNotice.decide(0, true, launcher, true) == UpgradeNotice.RECORD_ONLY;
             assert UpgradeNotice.decide(0, true, launcher, false) == UpgradeNotice.RECORD_ONLY;
         }
-        int release = UpgradeNotice.RELEASE;
-        assert UpgradeNotice.decide(release, false, true, false) == UpgradeNotice.NONE;
-        assert UpgradeNotice.decide(release + 1, false, true, false) == UpgradeNotice.NONE;
-        // The new variation gesture is also shown to people who saw the previous notice.
-        assert UpgradeNotice.decide(43, false, true, false) == UpgradeNotice.SHOW;
-        assert UpgradeNotice.decide(release - 1, false, true, false) == UpgradeNotice.SHOW;
+        int revision = UpgradeNotice.REVISION;
+        assert UpgradeNotice.decide(revision, false, true, false) == UpgradeNotice.NONE;
+        assert UpgradeNotice.decide(revision + 1, false, true, false) == UpgradeNotice.NONE;
+        // People who read the tap-controls notice get this one on their next launcher entry.
+        int controlsNotice = 45;
+        assert UpgradeNotice.decide(controlsNotice, false, false, false) == UpgradeNotice.NONE;
+        // An unfinished setup must leave the marker intact until that user's next ordinary launch.
+        assert UpgradeNotice.decide(controlsNotice, false, true, true) == UpgradeNotice.NONE;
+        assert UpgradeNotice.decide(controlsNotice, false, true, false) == UpgradeNotice.SHOW;
+        assert UpgradeNotice.decide(revision, false, true, false) == UpgradeNotice.NONE;
     }
 }

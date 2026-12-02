@@ -2,7 +2,7 @@
 precision highp float;
 precision highp int;
 in vec3 vEye, vRay, vStarRay;
-flat in vec3 vRight, vUp, vSun;
+flat in vec3 vSun;
 layout(location=0) out vec4 outColor;
 uniform highp sampler2D uSurface, uClouds, uCities, uWater;
 uniform vec2 uGain;
@@ -15,7 +15,6 @@ uniform vec2 uEarthTone; // adapted exposure and reference white
 const float PI = 3.14159265;
 const float atmosphereRadius = 1.019;
 const float cloudRadius = 1.0022;
-const vec2 mapOrigin = vec2(.125, 0.0);
 
 // NASA's equirectangular images run north to south in bitmap row order.
 vec2 atlas(vec3 n) {
@@ -28,6 +27,17 @@ uint cellHash(uvec2 p) {
 }
 
 vec3 linearToSrgb(vec3 radiance);
+
+// Broad water patches in Earth coordinates stay continuous across the poles and date line.
+float seaRoughness(vec3 n) {
+    vec2 p = vec2(n.x+.61*n.y*n.z, n.y-.47*n.x+.51*n.z)*vec2(48.,29.);
+    uvec2 cell = uvec2(ivec2(floor(p)));
+    vec2 t = smoothstep(vec2(0),vec2(1),fract(p));
+    uvec4 corners = uvec4(cellHash(cell),cellHash(cell+uvec2(1,0)),
+                          cellHash(cell+uvec2(0,1)),cellHash(cell+uvec2(1,1)));
+    vec4 values = vec4(corners >> 24u)*(2./255.)-1.;
+    return mix(mix(values.x,values.y,t.x),mix(values.z,values.w,t.x),t.y);
+}
 
 vec3 sky(vec3 ray, float pixelWidth) {
     vec2 uv = atlas(ray);
@@ -116,9 +126,13 @@ vec3 airLight(vec3 ray, float nearAir, float farAir, float facing, float impact,
     transmit = vec3(1);
     vec3 scatter = vec3(0);
     vec2 moment = vec2(0);
-    // A single interval undersamples the narrow shadow across long grazing rays.
-    // Fixed-length intervals grow continuously as the camera moves past the limb.
-    const float maxSpan = .07;
+    // At twilight a coarse interval can lose the sunlit part of dense, low air in
+    // one step, leaving a coloured stripe over the night side. Resolve that shadow.
+    float eyeSun = dot(vEye,vSun);
+    vec2 sunHeight = eyeSun + facing*vec2(nearAir,farAir);
+    const float topHorizon = sqrt(atmosphereRadius*atmosphereRadius-1.0);
+    float fromShadow = max(min(sunHeight.x,sunHeight.y),-max(sunHeight.x,sunHeight.y)-topHorizon);
+    float maxSpan = mix(.024,.07,smoothstep(.08,.22,fromShadow));
     for (float start=nearAir; start<farAir; start+=maxSpan) {
         float span = min(maxSpan,farAir-start);
         vec3 sampleAt = start + span*vec3(.1127017,.5,.8872983);
@@ -127,13 +141,18 @@ vec3 airLight(vec3 ray, float nearAir, float farAir, float facing, float impact,
         vec3 localDensity = exp(-max(height,0.0)/.0023);
         vec3 density = (span/.011)*localDensity*vec3(.2777778,.4444444,.2777778);
         vec3 columns = vec3(density.x,density.x+density.y,dot(density,vec3(1)));
-        vec3 cosine = (dot(vEye,vSun)+facing*sampleAt)/(1.0+height);
+        vec3 cosine = (eyeSun+facing*sampleAt)/(1.0+height);
         vec3 horizon = sqrt(max(height*(2.0+height),0.0))/(1.0+height);
         vec3 lit = smoothstep(vec3(-.015),vec3(.002),cosine+horizon);
-        vec3 mass = 2.0*localDensity/(sqrt(cosine*cosine+.0036)+cosine);
-        scatter.r += singleScatter(columns,mass,lit,.24,.047,transmit.r);
-        scatter.g += singleScatter(columns,mass,lit,.46,.11,transmit.g);
-        scatter.b += singleScatter(columns,mass,lit,.77,.19,transmit.b);
+        if (any(greaterThan(lit,vec3(0)))) {
+            vec3 mass = 2.0*localDensity/(sqrt(cosine*cosine+.0036)+cosine);
+            scatter.r += singleScatter(columns,mass,lit,.24,.047,transmit.r);
+            scatter.g += singleScatter(columns,mass,lit,.46,.11,transmit.g);
+            scatter.b += singleScatter(columns,mass,lit,.77,.19,transmit.b);
+        } else {
+            // Earth's shadow blocks incoming sunlight, but still attenuates the view ray.
+            transmit *= exp(-vec3(.24,.46,.77)*columns.z);
+        }
         moment += vec2(dot(sampleAt,density),columns.z);
     }
     vec3 airNormal = normalize(vEye+ray*(moment.x/max(moment.y,.000001)));
@@ -159,7 +178,7 @@ vec3 airLight(vec3 ray, float nearAir, float farAir, float facing, float impact,
     if (facing > .85 && depth < .017) {
         float bleed = smoothstep(-.004,.002,depth)*(1.0-smoothstep(.002,.017,depth));
         float emerging = smoothstep(-.009,.034,clearance);
-        vec3 solar = mix(vec3(1.40,.82,.38),vec3(1.85,2.6,1.9),emerging*sqrt(sunward));
+        vec3 solar = mix(vec3(1.40,.82,.38),vec3(2.15,2.05,1.25),emerging*sqrt(sunward));
         float visible = smoothstep(-.070,-.010,clearance)*(1.0-smoothstep(.061,.13,clearance))
                       * smoothstep(.85,.95,facing);
         // Even the top of the atmosphere is in shadow beyond this tangent.
@@ -167,7 +186,7 @@ vec3 airLight(vec3 ray, float nearAir, float farAir, float facing, float impact,
         visible *= smoothstep(-.19,-.09,dot(tangent,vSun)/max(impact,.001));
         float path = length(ray-vSun);
         vec3 beam = exp(-vec3(12.,20.,26.)*path-vec3(42.,95.,145.)*max(depth,0.0));
-        vec3 crest = vec3(1.45,1.85,2.1)*smoothstep(vec3(-.008,-.009,-.0095),
+        vec3 crest = vec3(1.55,1.45,1.05)*smoothstep(vec3(-.008,-.009,-.0095),
                 vec3(0),vec3(depth));
         air *= mix(vec3(1),crest,visible*(1.0-smoothstep(0.0,.012,depth)));
         air += solar*beam*(bleed*visible);
@@ -185,7 +204,7 @@ void main() {
     float impact2 = dot(closest,closest);
     float groundDistance = distanceToCentre - sqrt(max(0.0,1.0-impact2));
     vec3 n = normalize(vEye+groundDistance*ray);
-    vec2 uv = atlas(n) + mapOrigin;
+    vec2 uv = atlas(n);
     // Take derivatives before branching at the limb and unwrap longitude on the seam.
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     dx.x -= round(dx.x);
@@ -195,6 +214,7 @@ void main() {
     float angularWidth = .7*max(length(dFdx(ray)),length(dFdy(ray)));
     float edgeWidth = max(fwidth(impact)*.65,.0001);
     float planet = distanceToCentre > 0.0 ? 1.0-smoothstep(-edgeWidth,edgeWidth,impact-1.0) : 0.0;
+    float closeFlyover = 1.0-smoothstep(2.2*2.2,3.25*3.25,dot(vEye,vEye));
     float facing = dot(ray,vSun);
     vec3 space = planet < 1.0 && uGain.x > 0.0 && uStarLight.x > 0.0
                ? sky(starRay,starWidth)*(1.0-planet) : vec3(0);
@@ -206,31 +226,52 @@ void main() {
         float ocean = textureGrad(uWater,uv,dx,dy).r;
         vec3 cloudPosition = closest - sqrt(max(0.0,cloudRadius*cloudRadius-impact2))*ray;
         vec3 cloudNormal = normalize(cloudPosition);
-        float cloud = textureGrad(uClouds,atlas(cloudNormal)+mapOrigin,dx,dy).r;
+        float cloud = textureGrad(uClouds,atlas(cloudNormal),dx,dy).r;
         float light = dot(n,vSun);
-        float cloudOverSun = textureGrad(uClouds,atlas(normalize(n + vSun*(.0022/max(.19,light))))+mapOrigin,dx,dy).r;
+        float cloudOverSun = textureGrad(uClouds,atlas(normalize(n + vSun*(.0022/max(.19,light)))),dx,dy).r;
         float shadow = clamp(cloudOverSun-.8*cloud,0.0,1.0);
-        // The native cloud and ground materials share the same attenuated solar beam.
         vec3 direct = groundIrradiance(light)*mix(.06,1.0,smoothstep(-.03,.32,light));
         vec3 skylight = vec3(.19,.30,.56)*smoothstep(-.11,.07,light);
         float reflected = max(dot(reflect(-vSun,n),-ray),0.0);
         // Polar ice sits between land and open water in the original reflectance map.
         float ice = .443*smoothstep(.49,.95,min(surfaceSample.r,min(surfaceSample.g,surfaceSample.b)));
+        float seaLobe = pow(reflected,uGlintPower.x);
+        float patchWeight = closeFlyover*ocean*seaLobe*(1.-seaLobe);
+        if (patchWeight > .0001 && light > 0.) {
+            // Fade unresolved patches at grazing angles. The calibrated central peak stays fixed.
+            float footprint = angularWidth*groundDistance/max(.001,-dot(n,ray));
+            seaLobe += .46*patchWeight*(1.-smoothstep(.003,.012,footprint))*seaRoughness(n);
+        }
         float glint = mix(uEarthLighting.w*pow(reflected,uGlintPower.y),
-                          uEarthLighting.z*pow(reflected,uGlintPower.x),mix(ice,1.0,ocean));
+                          uEarthLighting.z*seaLobe,mix(ice,1.0,ocean));
         vec3 glintTint = vec3(.80,0,0)+(.5+.5*max(0.0,dot(n,-ray)))*vec3(.071,.788,.706);
         vec3 ground = (surface + vec3(.003,.016,.028)*ocean)*(direct+skylight+.007)
                 *(1.0-shadow)*uEarthLighting.x;
-        float city = textureGrad(uCities,uv,dx,dy).r * (1.0-smoothstep(-.22,.015,light));
-        // The isolated night-light map averages emitted light through the mip chain.
-        ground += vec3(.95,.51,.18)*city*.095;
-        vec3 clouds = (direct+.1*skylight)*uCloudLighting.x;
+        if (light < .015) {
+            // Both layers are linear emission, filtered before sampling. The bright
+            // centers show through dusk first; the amber outskirts emerge later.
+            vec2 lamps = textureGrad(uCities,uv,dx,dy).rg;
+            vec2 night = 1.0-smoothstep(vec2(-.22,-.15),vec2(-.035,.015),vec2(light));
+            // Use the shot's surface-light scale for lamps as well. A small floor
+            // keeps the network legible in shots that omit direct ground lighting.
+            vec3 emission = vec3(.081,.036,.009)*(lamps.r*night.r)
+                          + vec3(.168,.134,.084)*(lamps.g*night.g);
+            ground += emission*(.042+3.0*min(uEarthLighting.x,.08));
+        }
+        // The elevated cloud deck sees the Sun up to 3.8 degrees before the ground.
+        const float cloudHorizon = sqrt(1.0-1.0/(cloudRadius*cloudRadius));
+        float cloudSun = dot(cloudNormal,vSun);
+        float firstLight = smoothstep(-cloudHorizon,.018,cloudSun)*(1.0-smoothstep(.018,.19,cloudSun));
+        vec3 clouds = (direct+.1*skylight+vec3(.62,.32,.115)*(firstLight*closeFlyover))*uCloudLighting.x;
         vec3 reflection = glintTint*direct*glint*(1.0-shadow);
-        float cloudCover = uCloudLighting.y*cloud*cloud;
-        // The glint is on the surface, and the same cloud cover must attenuate its tone-map contribution.
-        surfaceLight = mix(ground+reflection,clouds,cloudCover)*planet;
-        reflectedSea = reflection*(ocean*planet*(1.0-cloudCover));
+        float cloudWeight = uCloudLighting.y*cloud*cloud;
+        // The preset controls cloud brightness. Dense clouds still hide the surface beneath them.
+        float denseCover = uCloudLighting.y > 0. ? smoothstep(.5,1.,cloud) : 0.;
+        float transmission = (1.-cloudWeight)*(1.-denseCover);
+        surfaceLight = ((ground+reflection)*transmission + clouds*cloudWeight)*planet;
+        reflectedSea = reflection*(ocean*planet*transmission);
     }
+    float rimShare = 0.;
     vec3 sunlight = (1.0-planet)*sunLight(ray,distanceToCentre > 0.0 ? closest : vEye,angularWidth);
     if (distanceToCentre > 0.0 && impact < atmosphereRadius) {
         float shell = sqrt(max(0.0,atmosphereRadius*atmosphereRadius-impact2));
@@ -245,6 +286,13 @@ void main() {
             air = mix(clearAir,air,planet);
         }
         surfaceLight += air;
+        // Only bright, sun-facing air at the limb feeds the optical glow with the solar disc.
+        float airShare = dot(air,vec3(1.0))/max(dot(surfaceLight,vec3(1.0)),.000001);
+        float brightRim = smoothstep(.92,.99,impact)*smoothstep(.85,.98,facing);
+        float radiance = max(air.r,max(air.g,air.b))*(uEarthTone.x/1.16);
+        // The visible shell covers more solid angle on approach. Compensate its glare energy.
+        float distanceFactor = clamp(.007*(dot(vEye,vEye)-1.0),0.0,.31);
+        rimShare = distanceFactor*airShare*brightRim*smoothstep(.45,1.65,radiance);
         sunlight *= transmit;
         space *= transmit;
     }
@@ -263,5 +311,5 @@ void main() {
     float shadow = planet * (1.0-smoothstep(10./255.,25./255.,max(display.r,max(display.g,display.b))));
     float threshold = fract(52.9829189*fract(dot(gl_FragCoord.yx,vec2(.06711056,.00583715))));
     display += (2.0*threshold-1.0)*shadow*min(display,vec3(1.5/255.));
-    outColor = vec4(space*uGain.x+display*uGain.y,solarShare);
+    outColor = vec4(space*uGain.x+display*uGain.y,mix(solarShare,1.0,rimShare));
 }

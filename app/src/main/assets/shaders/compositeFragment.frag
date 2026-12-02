@@ -33,8 +33,11 @@ float stepSize(int i) {
   if(i==4) return 4.0;
   return 2.0;
 }
-highp vec2 fxaaUV() {
-  float m=signalAt(vUV);
+vec4 ribbonSample(out highp vec2 uv) {
+  uv=vUV;
+  vec4 center=texture(uScene,vUV);
+  if(!uFilter) return center;
+  float m=min(center.a,1.0);
   float n=signalAt(vUV+vec2(0.0,uTexel.y));
   float s=signalAt(vUV-vec2(0.0,uTexel.y));
   float e=signalAt(vUV+vec2(uTexel.x,0.0));
@@ -43,7 +46,7 @@ highp vec2 fxaaUV() {
   float lo=min(m,min(min(n,s),min(e,w)));
   float contrast=hi-lo;
   if(contrast<max(uTuning.x,uTuning.y*hi)) {
-    return vUV;
+    return center;
   }
   float ne=signalAt(vUV+uTexel);
   float nw=signalAt(vUV+vec2(-uTexel.x,uTexel.y));
@@ -81,7 +84,8 @@ highp vec2 fxaaUV() {
   float sub=abs((2.0*(n+s+e+w)+ne+nw+se+sw)/12.0-m)/max(contrast,0.000001);
   sub=smoothstep(0.0,1.0,clamp(sub,0.0,1.0));
   float blend=max(edgeBlend,sub*sub*uTuning.z);
-  return vUV+normalStep*blend;
+  uv=vUV+normalStep*blend;
+  return texture(uScene,uv);
 }
 vec3 displayColour(vec3 rgb) {
   return max(rgb,vec3(0.0))*uBrightness;
@@ -102,8 +106,8 @@ void main() {
   vec3 scene=uHomeGlowEnabled?texture(uHomeGlow,vUV).rgb:vec3(0.0);
   bool inBand=vUV.y>=uBand.x&&vUV.y<=uBand.y;
   if(inBand) {
-    highp vec2 uv=uFilter?fxaaUV():vUV;
-    vec4 center=texture(uScene,uv);
+    highp vec2 uv;
+    vec4 center=ribbonSample(uv);
     vec3 ribbon=center.rgb;
     if(uSoftness>0.0&&center.a>0.0) {
       highp vec2 stepUV=uTexel*uSoftness;

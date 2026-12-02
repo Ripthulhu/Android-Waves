@@ -16,6 +16,8 @@ For automatic updates with Obtainium, add the repository URL. [GitHub source](ht
 
 In **Music**, start with Canyon’s **Voyage 01** and allow audio access to make the terrain react. Add the **Visualizer** tile from Music settings to open the current scene full screen, even while music is paused. The six add-on visualizers have 33 variations.
 
+For music playing in the room, open **Music → Visualize room music**. The phone mic listens only while that full-screen visualizer is in focus.
+
 Turn or tilt your phone to look around Canyon. Shake it to scatter sparkles, or swipe between home screens to pan the waves and stir the sparkles on supported launchers. Turn on **Motion → Also move the waves** to make the ribbons respond too.
 
 Android’s Battery Saver pauses the waves and disables visualizers.

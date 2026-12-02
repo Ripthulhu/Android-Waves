@@ -6,18 +6,20 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Display;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.Toast;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 
-public final class VisualizerActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
+public class VisualizerActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
     private BatterySaver batterySaver;
     private WaveRenderHost host;
     private SurfaceView surface;
@@ -29,7 +31,7 @@ public final class VisualizerActivity extends Activity implements SharedPreferen
         super.onCreate(state);
         batterySaver = new BatterySaver(this, this::updatePowerState);
         if (batterySaver.isOn()) {
-            finish();
+            finishWithMessage(R.string.fullscreen_battery_saver);
             return;
         }
         Window window = getWindow();
@@ -45,7 +47,7 @@ public final class VisualizerActivity extends Activity implements SharedPreferen
         bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         bars.hide(WindowInsetsCompat.Type.systemBars());
 
-        host = new WaveRenderHost(this, getWindowManager().getDefaultDisplay(), WaveScene.Host.FULLSCREEN);
+        host = createHost(getWindowManager().getDefaultDisplay());
         surface.getHolder().addCallback(host);
         preferences = WallpaperSettings.preferences(this);
         tap = new MultiFingerTap(ViewConfiguration.get(this).getScaledTouchSlop());
@@ -53,34 +55,50 @@ public final class VisualizerActivity extends Activity implements SharedPreferen
         surface.setOnClickListener(view -> host.onTap(1));
         surface.setOnTouchListener((view, event) -> {
             int fingers = tap.onTouchEvent(event);
-            if (fingers == 1 && view.isClickable()) view.performClick();
-            else if (fingers >= 2) host.onTap(fingers);
+            if (fingers == 3) nextVisualizer();
+            else if (fingers == 1 && view.isClickable()) view.performClick();
+            else if (fingers > 0) host.onTap(fingers); // The new family's click label can arrive after its first tap.
             return true;
         });
         ViewCompat.addAccessibilityAction(surface, getText(R.string.next_visualizer), (view, args) -> {
-            host.onTap(3);
+            nextVisualizer();
             return true;
         });
     }
 
+    WaveRenderHost createHost(Display display) {
+        return new WaveRenderHost(this, display, WaveScene.Host.FULLSCREEN);
+    }
+
+    private void nextVisualizer() {
+        host.onTap(3, this::updateGestureActions);
+    }
+
+    void finishWithMessage(int message) {
+        if (isFinishing() || isDestroyed()) return;
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        finish();
+    }
+
     @Override protected void onStart() {
         super.onStart();
+        if (host == null) return;
         batterySaver.start();
         preferences.registerOnSharedPreferenceChangeListener(this);
         updateGestureActions();
         updatePowerState();
     }
 
-    private void updatePowerState() {
-        if (isFinishing()) return;
-        if (batterySaver.isOn()) {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            host.setVisible(false);
-            finish();
-        } else {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            host.setVisible(true);
-        }
+    boolean canShowScene() { return true; }
+
+    final void updatePowerState() {
+        if (host == null) return;
+        boolean saving = batterySaver.isOn();
+        boolean show = !isFinishing() && !saving && canShowScene();
+        if (show) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        host.setVisible(show);
+        if (saving) finishWithMessage(R.string.fullscreen_battery_saver);
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
@@ -88,7 +106,8 @@ public final class VisualizerActivity extends Activity implements SharedPreferen
     }
 
     private void updateGestureActions() {
-        int mode = WallpaperSettings.read(preferences).musicVisualizer;
+        if (isFinishing() || isDestroyed()) return;
+        int mode = host.visualizerForGestures();
         surface.setContentDescription(mode == WallpaperSettings.MUSIC_OFF ? getText(R.string.fullscreen_visualizer)
                 : getResources().getStringArray(R.array.music_visualizers)[mode]);
         boolean canyon = mode == WallpaperSettings.MUSIC_CANYON;
@@ -117,9 +136,11 @@ public final class VisualizerActivity extends Activity implements SharedPreferen
     @Override protected void onStop() {
         batterySaver.stop();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        preferences.unregisterOnSharedPreferenceChangeListener(this);
-        host.setVisible(false);
-        tap.reset();
+        if (host != null) {
+            preferences.unregisterOnSharedPreferenceChangeListener(this);
+            host.setVisible(false);
+            tap.reset();
+        }
         super.onStop();
     }
 

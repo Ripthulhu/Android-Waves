@@ -56,9 +56,17 @@ public final class WallpaperSettingsCheck {
         }
         check(WallpaperSettings.nextVisualizer(current, unavailable) == WallpaperSettings.MUSIC_WAVE,
                 "Cycling past the last visualizer should wrap to the first");
+        int room = WallpaperSettings.MUSIC_FIBRE;
+        for (int mode : WallpaperSettings.MUSIC_MODES) {
+            if (!WallpaperSettings.usesSpectrum(mode)) continue;
+            room = WallpaperSettings.nextVisualizer(room, unavailable, true);
+            check(room == mode, "The room microphone should cycle through the audio-reactive scenes");
+        }
         unavailable[WallpaperSettings.MUSIC_WAVE] = unavailable[WallpaperSettings.MUSIC_CANYON] = true;
         check(WallpaperSettings.nextVisualizer(current, unavailable) == WallpaperSettings.MUSIC_GAIA,
                 "Cycling should skip unavailable visualizers across the wrap");
+        check(WallpaperSettings.nextVisualizer(room, unavailable, true) == WallpaperSettings.MUSIC_FILAMENTS,
+                "The room microphone should skip failed scenes and nonreactive scenes across the wrap");
         java.util.Arrays.fill(unavailable, true);
         check(WallpaperSettings.nextVisualizer(current, unavailable) == current,
                 "Keep the selection when every renderer is unavailable");

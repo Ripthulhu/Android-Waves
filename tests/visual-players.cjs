@@ -76,6 +76,7 @@ async function main() {
             gl.uniform3f(location('uProjection'),16/9*tangent,tangent,16/9*tangent);
             gl.uniform1f(location('uDistance'),7.12);
             gl.uniform2f(location('uSunAngles'),.009,.131);
+            gl.uniform2f(location('uSubsolar'),.75*Math.PI-.009,.131);
             gl.uniform3f(location('uCameraUp'),0,1,0);
             gl.uniform2f(location('uGain'),1,1);
             gl.uniform4f(location('uEarthLighting'),.038,2.176,.058,.036);
@@ -101,6 +102,86 @@ async function main() {
                 return {bright, sky, darkSky};
             }
             const day = frame(0), image = canvas.toDataURL(), night = frame(2.0);
+            // Known solstice subsolar positions (see GaiaSunCheck). Look down at the
+            // same two cities in both seasons and isolate their actual mapped lamps.
+            gl.viewport(0,0,9,9);
+            gl.uniform3f(location('uProjection'),.012,.012,.012);
+            gl.uniform1f(location('uDistance'),1.08);
+            gl.uniform4f(location('uEarthLighting'),0,0,0,0);
+            gl.uniform2f(location('uCloudLighting'),0,0);
+            const radians = Math.PI / 180;
+            for (const [june,lon,lat] of [[true,.464510,23.437826], [false,179.483853,-23.436705]]) {
+                const dec = radians * lat;
+                gl.uniform2f(location('uSubsolar'),radians*lon,dec);
+                for (const [city,east,north,isDay] of [['Tokyo',139.76,35.68,!june], ['São Paulo',-46.63,-23.55,june]]) {
+                    // In this fixture, shot +X points at the sun, +Y north and -Z east.
+                    const h = radians*(east-lon), p = radians*north;
+                    const x = Math.sin(p)*Math.sin(dec) + Math.cos(p)*Math.cos(dec)*Math.cos(h);
+                    const y = Math.sin(p)*Math.cos(dec) - Math.cos(p)*Math.sin(dec)*Math.cos(h);
+                    const z = -Math.cos(p)*Math.sin(h);
+                    camera(x,y,z);
+                    for (const follow of [0,1]) {
+                        gl.uniform1i(location('uFollowSun'),follow);
+                        gl.uniform2f(location('uSunAngles'),follow ? -Math.atan2(z,x) : 0,0);
+                        gl.drawArrays(gl.TRIANGLES,0,3);
+                        const pixel = new Uint8Array(4);
+                        gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                        if (isDay ? pixel[0]>2 : pixel[0]<15 || pixel[0]<pixel[2]+7)
+                            throw Error(city+' city lights at '+(june?'June noon':'December midnight')+' UTC: '+pixel);
+                    }
+                }
+            }
+            gl.uniform1i(location('uFollowSun'),0);
+            // Madrid and a smaller settlement south of it use the same emission atlas.
+            // Hold the exposure and material constant from local noon through night.
+            gl.uniform2f(location('uSunAngles'),0,0);
+            gl.uniform4f(location('uEarthLighting'),.038,2.176,0,0);
+            function iberianLights(east, north, hourAngle, distance=1.08, aperture=.012) {
+                const h = radians*hourAngle, p = radians*north;
+                camera(Math.cos(p)*Math.cos(h),Math.sin(p),-Math.cos(p)*Math.sin(h));
+                gl.uniform2f(location('uSubsolar'),radians*(east-hourAngle),0);
+                gl.uniform1f(location('uDistance'),distance);
+                gl.uniform3f(location('uProjection'),aperture,aperture,aperture);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const pixel = new Uint8Array(4);
+                gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                return pixel;
+            }
+            const madrid = iberianLights(-3.7,40.4,130), town = iberianLights(-4,39.82,130);
+            const orbit = iberianLights(-3.7,40.4,130,1.7,.06);
+            if (madrid[0] < 2*town[0] || madrid[2]/madrid[0] < town[2]/town[0]+.15
+                    || orbit[0] < 15 || iberianLights(-30,39,130)[0] > 2)
+                throw Error('Gaia night-light core, outer settlement or filtered city: '+[madrid,town,orbit]);
+            function linearLuminance(pixel) {
+                const linear = c => c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4;
+                return .2126*linear(pixel[0]/255)+.7152*linear(pixel[1]/255)+.0722*linear(pixel[2]/255);
+            }
+            const sunlit = linearLuminance(iberianLights(-3.1,40.5,0));
+            const orbitalLand = linearLuminance(iberianLights(-3.1,40.5,0,1.7,.06));
+            if (linearLuminance(madrid) > .65*sunlit || linearLuminance(town) > .12*sunlit
+                    || linearLuminance(orbit) > .65*orbitalLand)
+                throw Error('Gaia night lights overpower the sunlit Spanish plateau at the same exposure');
+            const duskCore = iberianLights(-3.7,40.4,94)[0], duskTown = iberianLights(-4,39.82,94)[0];
+            if (duskCore/madrid[0] < duskTown/town[0]+.2 || duskCore >= madrid[0] || duskTown >= town[0])
+                throw Error('Gaia dense lights should emerge earlier in twilight: '+[duskCore,duskTown]);
+            // Put the sun and camera overhead. Open water and lakes must share its
+            // reflection, including where the land mask crosses the longitude seam.
+            camera(1,0,0);
+            gl.uniform2f(location('uSunAngles'),0,0);
+            gl.uniform4f(location('uEarthLighting'),0,0,.025,0);
+            for (const [place,lon,lat,water] of [
+                ['Lake Victoria',33,-1,true], ['Kenyan highlands',35.5,-1,false],
+                ['Pacific',-145,0,true], ['Chukotka 179.7°E',179.7,66.5,false],
+                ['Chukotka 179.7°W',-179.7,66.5,false],
+            ]) {
+                gl.uniform2f(location('uSubsolar'),radians*lon,radians*lat);
+                gl.drawArrays(gl.TRIANGLES,0,3);
+                const pixel = new Uint8Array(4);
+                gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+                if (water ? pixel[0]<75 : pixel[0]>25) throw Error(place+' water reflection: '+pixel);
+            }
+            gl.uniform4f(location('uEarthLighting'),.038,2.176,.058,.036);
+            gl.uniform2f(location('uCloudLighting'),.305,.353);
             // A wide off-centre shot still needs to show Earth on a phone.
             canvas.width = 240;
             canvas.height = 532;
@@ -109,6 +190,7 @@ async function main() {
             gl.uniform1f(location('uDistance'),9.8);
             gl.uniform3f(location('uForward'),.37,0,-1);
             gl.uniform2f(location('uSunAngles'),Math.PI/2,0);
+            gl.uniform2f(location('uSubsolar'),Math.PI/4,0);
             function litArea(limit) {
                 gl.uniform3f(location('uProjection'),.225,.5,limit);
                 gl.drawArrays(gl.TRIANGLES,0,3);
@@ -119,29 +201,37 @@ async function main() {
                 return count;
             }
             if (litArea(.57) < litArea(.225) + 1500) throw Error('Portrait crop lost the Gaia limb');
-            // Track the visible solar source as the disc crosses the true horizon.
+            // Isolate the direct disc from the sunlit air as it crosses the true horizon.
             gl.activeTexture(gl.TEXTURE4);
             gl.getExtension('EXT_color_buffer_float');
             gl.uniform1f(location('uDistance'), 4.);
             gl.uniform3f(location('uProjection'),.012,.012,.012);
-            for (const format of [gl.RGBA16F, gl.RGB10_A2]) {
+            for (const format of [gl.RGBA16F, gl.RGBA8]) {
                 target(48,48,format);
                 gl.viewport(0,0,48,48);
-                let previous = 0;
-                for (const separation of [-.008,-.002,0,.002,.008]) {
+                gl.uniform4f(location('uEarthLighting'),.038,0,.058,.036);
+                const fixed = format === gl.RGBA8;
+                const data = fixed ? new Uint8Array(48*48*4) : new Float32Array(48*48*4);
+                const glareAt = separation => {
                     const angle = Math.asin(.25) + separation;
                     gl.uniform3f(location('uForward'),0,Math.sin(angle),-Math.cos(angle));
                     gl.uniform2f(location('uSunAngles'),-Math.PI/2,angle);
                     gl.drawArrays(gl.TRIANGLES,0,3);
-                    const fixed = format === gl.RGB10_A2;
-                    const data = fixed ? new Uint32Array(48*48) : new Float32Array(48*48*4);
-                    gl.readPixels(0,0,48,48,gl.RGBA,fixed ? gl.UNSIGNED_INT_2_10_10_10_REV : gl.FLOAT,data);
-                    let visible = 0;
-                    for (let i=0; i<48*48; i++) visible += fixed ? (data[i]>>>30)/3 : data[4*i+3];
+                    gl.readPixels(0,0,48,48,gl.RGBA,fixed ? gl.UNSIGNED_BYTE : gl.FLOAT,data);
+                    let share = 0;
+                    for (let i=3; i<data.length; i+=4) share += data[i];
+                    return fixed ? share/255 : share;
+                };
+                let previous = 0;
+                for (const separation of [-.008,-.002,0,.002,.008]) {
+                    const visible = glareAt(separation);
                     if (separation === -.008 ? visible !== 0 : visible <= previous)
                         throw Error('Gaia solar disc jumped at the horizon: '+visible+' after '+previous);
                     previous = visible;
                 }
+                // The lit rim can seed glare just before the disc itself clears Earth.
+                gl.uniform4f(location('uEarthLighting'),.038,2.176,.058,.036);
+                if (glareAt(-.008) <= 0) throw Error('Gaia sunrise lost the lit rim before first contact');
             }
             gl.bindFramebuffer(gl.FRAMEBUFFER,null);
             canvas.width = 640;
@@ -149,6 +239,7 @@ async function main() {
             gl.viewport(0,0,640,360);
             gl.uniform3f(location('uProjection'),16/9*tangent,tangent,16/9*tangent);
             gl.uniform2f(location('uSunAngles'),.009,.131);
+            gl.uniform2f(location('uSubsolar'),Math.PI/2-.009,.131);
             // A longitude wrap inside a pixel quad must not select the coarsest Earth mip.
             // Compare a green reference to a texture with red lower mips through the same lighting.
             gl.activeTexture(gl.TEXTURE0);
@@ -237,22 +328,67 @@ async function main() {
                     throw Error('Gaia ocean reflection at reference white '+white+': '+peak);
             }
             gl.uniform2f(location('uEarthTone'),1.16,3.289);
-            gl.activeTexture(gl.TEXTURE1);
-            gl.uniform2f(location('uCloudLighting'),.025,1);
-            const underClouds = [0,128,255].map(cloud => {
-                gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
-                    new Uint8Array([cloud,0,0,255]));
-                const red = [0,.025].map(glint => {
-                    gl.uniform4f(location('uEarthLighting'),0,0,glint,glint);
+            // Both sides of a coast must disappear behind a dense bank, even for
+            // shot 6b's low cloud brightness and blend. Thin cover still transmits detail.
+            for (const [brightness,blend] of [[.098,.143],[.305,.353]]) {
+                gl.uniform2f(location('uCloudLighting'),brightness,blend);
+                for (const water of [0,255]) {
+                    gl.activeTexture(gl.TEXTURE3);
+                    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
+                        new Uint8Array([water,0,0,255]));
+                    gl.activeTexture(gl.TEXTURE1);
+                    const contrast = [0,128,224,255].map(cloud => {
+                        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
+                            new Uint8Array([cloud,0,0,255]));
+                        const green = [0,1].map(surface => {
+                            gl.uniform4f(location('uEarthLighting'),surface*.038,0,surface*.025,surface*.025);
+                            gl.drawArrays(gl.TRIANGLES,0,3);
+                            gl.readPixels(320,180,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
+                            return peak[1];
+                        });
+                        return green[1]-green[0];
+                    });
+                    if (!(contrast[0]>contrast[1] && contrast[1]>contrast[2] && contrast[2]>=0 && contrast[3]===0))
+                        throw Error('Gaia surface visible under clouds: '+[water,blend,contrast]);
+                }
+            }
+            // Look straight down on an overcast patch as the Sun rises. Only close clouds
+            // should catch warm light while the ground is still on the night side.
+            gl.viewport(0,0,65,65);
+            gl.uniform4f(location('uEarthLighting'),0,0,0,0);
+            gl.uniform2f(location('uCloudLighting'),.305,1);
+            for (const height of [-.12,-.025,.4]) {
+                gl.uniform2f(location('uSunAngles'),Math.asin(height),0);
+                const [close,far] = [1.3,4].map(distance => {
+                    gl.uniform1f(location('uDistance'),distance);
                     gl.drawArrays(gl.TRIANGLES,0,3);
-                    gl.readPixels(320,180,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
-                    return peak[0];
+                    gl.readPixels(32,32,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
+                    return Array.from(peak);
                 });
-                return red[1]-red[0];
-            });
-            if (underClouds[0]<20 || underClouds[1]<=0 || underClouds[1]>=underClouds[0] || underClouds[2]!==0)
-                throw Error('Gaia ocean reflection did not fade under clouds: '+underClouds);
+                const gain = close.slice(0,3).map((value,c) => value-far[c]);
+                if (height === -.025 ? gain[0] < 8 || gain[0] <= gain[2] : gain.some(v => Math.abs(v)>1))
+                    throw Error('Gaia cloud-top light at solar height '+height+': '+gain);
+            }
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+            // With identical water everywhere, move the globe under a fixed reflection.
+            // Only the shoulders of the close highlight should vary with geography.
+            gl.uniform4f(location('uEarthLighting'),0,0,.025,0);
+            for (const [distance,sun,patches] of [[1.3,1.2,true],[1.3,Math.PI/2,false],[4,1.2,false]]) {
+                gl.uniform1f(location('uDistance'),distance);
+                gl.uniform2f(location('uSunAngles'),sun,0);
+                const red = [];
+                for (let meridian = 0; meridian < 360; meridian += 30) {
+                    gl.uniform2f(location('uSubsolar'),meridian*radians,0);
+                    gl.drawArrays(gl.TRIANGLES,0,3);
+                    gl.readPixels(32,32,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
+                    red.push(peak[0]);
+                }
+                const span = Math.max(...red) - Math.min(...red);
+                if (patches ? span < 3 || span > 28 : span > 1)
+                    throw Error('Gaia ocean at distance '+distance+' and sun angle '+sun+': '+red);
+            }
+            gl.uniform2f(location('uSubsolar'),Math.PI/2-.009,.131);
+            gl.viewport(0,0,640,360);
             gl.uniform2f(location('uCloudLighting'),.305,.353);
             gl.activeTexture(gl.TEXTURE3);
             gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
@@ -288,6 +424,27 @@ async function main() {
             const shadow = dusk.slice(0,3), horizon = dusk.slice(-4,-1);
             if (Math.max(...shadow) > 6 || horizon[2] < horizon[0]+6)
                 throw Error('Gaia atmosphere lost its twilight falloff: ' + shadow + ' to ' + horizon);
+            // Flight 4b looks through the Earth's shadow. Sample a strip of air above
+            // unlit ground so clouds, city lights and surface albedo cannot mask a colour stripe.
+            const flyoverField = Math.tan(15.246*radians/2);
+            gl.viewport(0,0,600,270);
+            gl.uniform3f(location('uProjection'),600/270*flyoverField,flyoverField,600/270*flyoverField);
+            gl.uniform3f(location('uEyeDirection'),-.974005,.213124,.067931);
+            gl.uniform3f(location('uForward'),.935038,-.023642,-.351073);
+            gl.uniform3f(location('uCameraUp'),-.279242,.555903,-.781399);
+            gl.uniform1f(location('uDistance'),2.595);
+            gl.uniform2f(location('uSunAngles'),326.799*radians,27.2*radians);
+            gl.uniform2f(location('uEarthTone'),1.02,2.689);
+            gl.uniform2f(location('uCloudLighting'),0,0);
+            gl.drawArrays(gl.TRIANGLES,0,3);
+            const shadowStrip = new Uint8Array(30*4);
+            gl.readPixels(350,108,1,30,gl.RGBA,gl.UNSIGNED_BYTE,shadowStrip);
+            // A dense integration of this strip has at most two codes of red over green.
+            if (shadowStrip[4*29] < shadowStrip[0]+20
+                    || shadowStrip.some((v,i) => i%4 === 0 && v > shadowStrip[i+1]+4))
+                throw Error('Gaia atmosphere has a separate colour band at the edge of night');
+            gl.viewport(0,0,640,360);
+            gl.uniform2f(location('uCloudLighting'),.305,.353);
             gl.uniform2f(location('uGain'),1,1);
             // The 7a sunrise from the recorded tour. At x=220 the Earth's edge is y=196
             // (GL origin). The warm band extends inward and fades into the dark planet.

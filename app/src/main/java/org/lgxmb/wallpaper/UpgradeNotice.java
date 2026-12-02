@@ -6,21 +6,21 @@ import android.content.SharedPreferences;
 enum UpgradeNotice {
     NONE, RECORD_ONLY, SHOW;
 
-    // Advance this only when the app has a new notice to show.
-    static final int RELEASE = 45;
+    // Independent of the APK version. Advance only when the notice changes.
+    static final int REVISION = 46;
     private static final String SEEN = "lastSeenUpgradeNotice";
 
     static boolean onLaunch(SharedPreferences preferences, boolean freshInstall,
                             boolean launcherEntry, boolean onboardingPending) {
         UpgradeNotice notice = decide(preferences.getInt(SEEN, 0), freshInstall, launcherEntry, onboardingPending);
-        if (notice != NONE) preferences.edit().putInt(SEEN, RELEASE).apply();
+        if (notice != NONE) preferences.edit().putInt(SEEN, REVISION).apply();
         return notice == SHOW;
     }
 
     static UpgradeNotice decide(int seen, boolean freshInstall, boolean launcherEntry, boolean onboardingPending) {
-        if (seen >= RELEASE) return NONE;
+        if (seen >= REVISION) return NONE;
         if (freshInstall) return RECORD_ONLY;
-        if (!launcherEntry) return NONE;
-        return onboardingPending ? RECORD_ONLY : SHOW;
+        if (!launcherEntry || onboardingPending) return NONE;
+        return SHOW;
     }
 }

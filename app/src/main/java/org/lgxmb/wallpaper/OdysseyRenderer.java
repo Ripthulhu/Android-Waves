@@ -54,6 +54,7 @@ final class OdysseyRenderer implements MusicEffect {
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
         glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        int lastPalette = -1;
         for (int layer : DRAW_ORDER) {
             if (layer == SHADE) {
                 shade.use();
@@ -80,15 +81,18 @@ final class OdysseyRenderer implements MusicEffect {
             }
             Grid grid = GRIDS[emitter.grid()];
             Pose pose = POSES[VIEWS[emitter.views()][preset]];
-            for (int p = 0; p < 5; p++) {
-                Material material = MATERIALS[PALETTES[emitter.palette()][p]];
-                colour(birthColours, 3*p, material.birth());
+            if (emitter.palette() != lastPalette) {
+                lastPalette = emitter.palette();
+                int[] palette = PALETTES[lastPalette];
+                for (int p = 0; p < palette.length; p++) {
+                    colour(birthColours, 3*p, MATERIALS[palette[p]].birth());
+                }
+                glUniform3fv(strips.location("uBirth[0]"), 5, birthColours, 0);
+                Material material = MATERIALS[palette[preset]];
+                int exit = material.exit();
+                glUniform4f(strips.location("uExit"), (exit >> 16) / 255f, (exit >> 8 & 255) / 255f,
+                        (exit & 255) / 255f, material.distance());
             }
-            glUniform3fv(strips.location("uBirth[0]"), 5, birthColours, 0);
-            Material material = MATERIALS[PALETTES[emitter.palette()][preset]];
-            int exit = material.exit();
-            glUniform4f(strips.location("uExit"), (exit >> 16) / 255f, (exit >> 8 & 255) / 255f,
-                    (exit & 255) / 255f, material.distance());
             strips.i("uLayer", layer);
             strips.i("uFirst", state.serial - state.count);
             strips.i("uKind", emitter.kind());

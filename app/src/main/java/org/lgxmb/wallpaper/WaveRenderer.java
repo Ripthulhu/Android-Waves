@@ -70,7 +70,7 @@ public final class WaveRenderer {
     private int indexCount, width, height;
     private Target waveTarget, monthlyTarget, backdropTarget;
     private Target musicTarget;
-    private long musicSecond = Long.MIN_VALUE;
+    private float musicDayTime = Float.NaN;
     private float uploadedMusic = Float.NaN;
     private float[] focus, particleSize, glare;
     private int uploadedOptics = -1;
@@ -175,8 +175,6 @@ public final class WaveRenderer {
         initializeWaves();
         width = newWidth;
         height = newHeight;
-        dispose(displayScene);
-        displayScene = new Target(width, height, opaqueFormat());
         resizeSceneTargets();
         scaleX = SceneProjection.scaleX(width, height);
         waveProgram.use();
@@ -233,7 +231,7 @@ public final class WaveRenderer {
         if (colourMonth != settings.colourMonth || timeMode != settings.timeMode) {
             colourMonth = settings.colourMonth;
             timeMode = settings.timeMode;
-            clockSecond = musicSecond = Long.MIN_VALUE;
+            clockSecond = Long.MIN_VALUE;
         }
         if (customPalette.set(settings.customPrimary, settings.customSecondary, settings.customTertiary)
                 && colourMonth == WallpaperSettings.COLOUR_CUSTOM) clockSecond = Long.MIN_VALUE;
@@ -279,14 +277,22 @@ public final class WaveRenderer {
     private void resizeSceneTargets() {
         int[] limit = new int[1];
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
-        float scale = Math.min(resolutionPercent / 100f, limit[0] / (float) Math.max(width, height));
+        float maxScale = limit[0] / (float) Math.max(width, height);
+        // A padded launcher surface can exceed the GPU's texture limit. The final pass fills the window.
+        displayScene = resizeTarget(displayScene, Math.min(1f, maxScale), opaqueFormat());
+        Target next = resizeTarget(waveTarget, Math.min(resolutionPercent / 100f, maxScale), sceneFormat());
+        if (next != waveTarget) {
+            dispose(transitionTarget);
+            transitionTarget = null;
+            waveTarget = next;
+        }
+    }
+
+    private Target resizeTarget(Target current, float scale, int format) {
         int w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
-        if (waveTarget != null && waveTarget.width == w && waveTarget.height == h) return;
-        dispose(transitionTarget);
-        transitionTarget = null;
-        Target next = new Target(w, h, sceneFormat());
-        dispose(waveTarget);
-        waveTarget = next;
+        if (current != null && current.width == w && current.height == h) return current;
+        dispose(current);
+        return new Target(w, h, format);
     }
 
     private void updatePan() {
@@ -579,7 +585,7 @@ public final class WaveRenderer {
 
         glDisable(GL_BLEND);
         int homeGlow = 0;
-        SceneProjection.waveBand(wave.controls, lift, height, waveBand);
+        SceneProjection.waveBand(wave.controls, lift, waveTarget.height, waveBand);
         if (uploadedMusic < 1 && screensaver.wave > 0) {
             glBindVertexArray(fullscreenVao);
             homeGlow = visualizerGlare.homeTexture(waveTarget, .07f * (1 - uploadedMusic), waveBand);
@@ -647,17 +653,14 @@ public final class WaveRenderer {
         glScissor(0, Math.max(0, rows), target.width, target.height - Math.abs(rows));
     }
 
-    private void updateMusicBackground() {
-        long second = System.currentTimeMillis() / 1000;
-        if (second == musicSecond) return;
-        musicSecond = second;
+    void updateMusicBackground() {
+        if (musicDayTime == clock.dayTime) return;
         if (musicProgram == null) try {
             musicProgram = program(assets, "fullscreenVertex.vert", "musicBackground.frag");
         } catch (Exception error) {
             throw new IllegalStateException("Could not prepare Purple Wave background", error);
         }
         if (musicTarget == null) musicTarget = targetWithFallback(64, 32, GL_RGBA16F);
-        clock.update(second * 1000, TimeZone.getDefault(), colourMonth, timeMode);
         musicTarget.bind();
         glDisable(GL_BLEND);
         glBindVertexArray(fullscreenVao);
@@ -665,13 +668,17 @@ public final class WaveRenderer {
         musicProgram.f("_Alpha", 1);
         musicProgram.f("_DayTime", clock.dayTime);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        musicDayTime = clock.dayTime;
     }
 
     void updateBackground(long second) {
         boolean cached = clockSecond != Long.MIN_VALUE;
         if (second == clockSecond || (cached && colourMonth != 0 && timeMode != 0)) return;
         clockSecond = second;
+        float previousMonth = clock.layers[0], previousBlend = clock.monthTime;
         clock.update(second * 1000, TimeZone.getDefault(), colourMonth, timeMode);
+        // With fixed lighting the automatic seasonal palette only advances at local midnight.
+        if (cached && timeMode != 0 && previousMonth == clock.layers[0] && previousBlend == clock.monthTime) return;
         boolean usesPalette = colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM;
         if (usesPalette) {
             float daylight = SystemPalette.daylight(clock.nightDayBlend);

@@ -12,6 +12,7 @@ import static android.opengl.GLES30.*;
 /** Earth visual player. Time is shared by the wallpaper and screensaver. */
 final class GaiaRenderer {
     private final int[] maps = new int[4];
+    private final GaiaSun sun = new GaiaSun();
     private final float[] pose = new float[11];
     private WaveRenderer.Program program;
 
@@ -88,6 +89,7 @@ final class GaiaRenderer {
         program.f3("uForward", pose[3], pose[4], pose[5]);
         program.f3("uCameraUp", pose[6], pose[7], pose[8]);
         program.f2("uSunAngles", (float) Math.toRadians(shot.sunYaw()), (float) Math.toRadians(shot.sunPitch()));
+        if (sun.update(System.currentTimeMillis())) program.f2("uSubsolar", sun.longitude, sun.latitude);
         program.i("uFollowSun", shot.followSun() ? 1 : 0);
         GaiaPaths.Light light = GaiaPaths.LIGHTS[flight.shotIndex()];
         GaiaPaths.Stars stars = GaiaPaths.STARS[flight.shotIndex()];

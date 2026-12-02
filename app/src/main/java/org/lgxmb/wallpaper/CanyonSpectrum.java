@@ -3,7 +3,7 @@ package org.lgxmb.wallpaper;
 
 import java.util.Arrays;
 
-/** Stock music analyzer, fed Android's unsigned eight-bit mono output samples. */
+/** Stock music analyzer for mono playback and microphone samples. */
 final class CanyonSpectrum {
     private static final int N = 512;
     private static final int MIN_CAPTURE_SIZE = 128; // Android Visualizer's minimum, in source samples.
@@ -19,6 +19,7 @@ final class CanyonSpectrum {
     private static final float LEVEL = (float) (3 / Math.log(513));
     private float[][] lowPass;
     private int filterRate;
+    private short[] playbackPcm = new short[0];
     private float playbackPeak;
     private long playbackTimeMs;
 
@@ -61,7 +62,13 @@ final class CanyonSpectrum {
     }
 
     void analyze(byte[] input, int rate, float[] output, boolean recoverPeaks) {
-        analyze(input, rate, output, recoverPeaks, 1);
+        ensurePlaybackBuffer(input.length);
+        for (int i = 0; i < input.length; i++) playbackPcm[i] = (short) (((input[i] & 255) - 128) << 8);
+        analyze(playbackPcm, rate, output, recoverPeaks, 1);
+    }
+
+    private void ensurePlaybackBuffer(int length) {
+        if (playbackPcm.length != length) playbackPcm = new short[length];
     }
 
     void resetPlaybackLevel() {
@@ -70,9 +77,11 @@ final class CanyonSpectrum {
     }
 
     void analyzePlayback(byte[] input, int rate, float[] output, long timeMs, int boostDb) {
+        ensurePlaybackBuffer(input.length);
         int low = 255, high = 0;
-        for (byte sample : input) {
-            int value = sample & 255;
+        for (int i = 0; i < input.length; i++) {
+            int value = input[i] & 255;
+            playbackPcm[i] = (short) ((value - 128) << 8);
             low = Math.min(low, value);
             high = Math.max(high, value);
         }
@@ -90,10 +99,10 @@ final class CanyonSpectrum {
         // Samples that span only a few codes carry mostly quantization error.
         float gain = Math.min(126 / playbackPeak, Math.max(1, (span - 2) * .5f));
         if (boostDb != 0) gain *= (float) Math.pow(10, boostDb / 20.0);
-        analyze(input, rate, output, true, gain);
+        analyze(playbackPcm, rate, output, true, gain);
     }
 
-    private void analyze(byte[] input, int rate, float[] output, boolean recoverPeaks, float gain) {
+    void analyze(short[] input, int rate, float[] output, boolean recoverPeaks, float gain) {
         if (rate <= 0 || input.length < MIN_CAPTURE_SIZE) {
             Arrays.fill(output, 0);
             return;
@@ -106,48 +115,52 @@ final class CanyonSpectrum {
         if (useEarlier) {
             // Short accents can land between the latest 512-sample windows of consecutive reads.
             transform(input, earlierEnd, step, gain);
-            writeCanyonLevels(earlier);
+            measureEdges(earlier);
             if (hasAddonBands) MusicBands.measure(magnitude, earlier);
         }
         transform(input, input.length, step, gain);
-        writeCanyonLevels(output);
-        if (hasAddonBands) MusicBands.measure(magnitude, output);
+        measureEdges(levels);
+        // The log scale is monotonic. Convert only the louder of the two measurements.
+        for (int i = 0; i < levels.length; i++) {
+            float peak = useEarlier ? Math.max(levels[i], earlier[i]) : levels[i];
+            levels[i] = LEVEL * (float) Math.log1p(512 * peak);
+        }
+        // Adjacent bands share a boundary. The renderer expects all lower edges, then all upper edges.
+        System.arraycopy(levels, 0, output, 0, 64);
+        System.arraycopy(levels, 1, output, 64, 64);
+        if (!hasAddonBands) return;
+        MusicBands.measure(magnitude, output);
         if (useEarlier) {
-            int count = hasAddonBands ? MusicBands.SNAPSHOT_SIZE : MusicBands.CANYON_LEVELS;
-            for (int i = 0; i < count; i++) {
-                output[i] = Math.max(output[i], earlier[i]);
+            for (int i = MusicBands.CANYON_LEVELS; i < MusicBands.SNAPSHOT_SIZE; i++) {
+                output[i] = Math.max(earlier[i], output[i]);
             }
         }
     }
 
     // Resample to the firmware's 48 kHz. Centre a short capture in the FFT window.
-    private void transform(byte[] input, int end, double step, float gain) {
+    private void transform(short[] input, int end, double step, float gain) {
         int count = (int) Math.min(N, 1 + Math.floor((end - 1) / step));
         int padding = (N - count) / 2;
         double start = Math.max(0, end - 1 - (count - 1) * step);
         if (count < N) Arrays.fill(real, 0);
         for (int i = 0; i < count; i++) {
-            double at = Math.min(end - 1, start + i * step);
-            int index = (int) at;
-            int b = input[index] & 255;
-            float sample = b - 128;
-            if (step > 1) {
-                sample = filteredSample(input, end, index, at - index);
-            } else if (at != index) {
-                int a = input[Math.max(0, index - 1)] & 255;
-                int c = input[Math.min(index + 1, end - 1)] & 255;
-                int d = input[Math.min(index + 2, end - 1)] & 255;
-                float f = (float) (at - index);
-                sample += .5f * f * ((c - a) + f * ((2*a - 5*b + 4*c - d) + f * (3*(b - c) - a + d)));
-            }
+            float sample = step == 1 ? input[end - count + i]
+                    : resample(input, end, Math.min(end - 1, start + i * step), step);
             int position = padding + i;
-            real[reverse[position]] = sample * window[position] / 128;
+            real[reverse[position]] = sample * window[position] / 32768;
         }
         Arrays.fill(imaginary, 0);
         for (int span = 2; span <= N; span *= 2) {
             int half = span / 2, stride = N / span;
             for (int base = 0; base < N; base += span) {
-                for (int j = 0; j < half; j++) {
+                // The first butterfly in each group has no phase rotation.
+                int odd = base + half;
+                float oddReal = real[odd], oddImaginary = imaginary[odd];
+                real[odd] = real[base] - oddReal;
+                imaginary[odd] = imaginary[base] - oddImaginary;
+                real[base] += oddReal;
+                imaginary[base] += oddImaginary;
+                for (int j = 1; j < half; j++) {
                     int a = base + j, b = a + half, k = j * stride;
                     float r = real[b] * cos[k] - imaginary[b] * sin[k];
                     float im = real[b] * sin[k] + imaginary[b] * cos[k];
@@ -161,6 +174,21 @@ final class CanyonSpectrum {
         float scale = gain / N;
         for (int i = 0; i < magnitude.length; i++)
             magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) * scale;
+    }
+
+    private float resample(short[] input, int end, double at, double step) {
+        int index = (int) at;
+        if (step > 1) return filteredSample(input, end, index, at - index);
+        int b = input[index];
+        float sample = b;
+        if (at != index) {
+            int a = input[Math.max(0, index - 1)];
+            int c = input[Math.min(index + 1, end - 1)];
+            int d = input[Math.min(index + 2, end - 1)];
+            float f = (float) (at - index);
+            sample += .5f * f * ((c - a) + f * ((2*a - 5*b + 4*c - d) + f * (3*(b - c) - a + d)));
+        }
+        return sample;
     }
 
     private void prepareLowPass(int rate, double step) {
@@ -184,18 +212,22 @@ final class CanyonSpectrum {
         filterRate = rate;
     }
 
-    private float filteredSample(byte[] input, int end, int index, double fraction) {
+    private float filteredSample(short[] input, int end, int index, double fraction) {
         float[] taps = lowPass[(int) (RESAMPLE_PHASES * fraction)];
         int start = index - taps.length / 2;
         float sample = 0;
+        if (start >= 0 && start + taps.length <= end) {
+            for (int i = 0; i < taps.length; i++) sample += input[start + i] * taps[i];
+            return sample;
+        }
         for (int i = 0; i < taps.length; i++) {
             int at = Math.max(0, Math.min(end - 1, start + i));
-            sample += ((input[at] & 255) - 128) * taps[i];
+            sample += input[at] * taps[i];
         }
         return sample;
     }
 
-    private void writeCanyonLevels(float[] output) {
+    private void measureEdges(float[] edges) {
         for (int i = 0; i < smooth.length; i++) {
             if (!needed[i]) continue;
             float sum = 0;
@@ -206,11 +238,7 @@ final class CanyonSpectrum {
         for (int i = 0; i < boundaries.length; i++) {
             float at = boundaries[i];
             int index = (int) at;
-            float value = smooth[index] + (at - index) * (smooth[Math.min(255, index + 1)] - smooth[index]);
-            levels[i] = LEVEL * (float) Math.log1p(512 * value);
+            edges[i] = smooth[index] + (at - index) * (smooth[Math.min(255, index + 1)] - smooth[index]);
         }
-        // Adjacent bands share a boundary. The renderer expects all lower edges, then all upper edges.
-        System.arraycopy(levels, 0, output, 0, 64);
-        System.arraycopy(levels, 1, output, 64, 64);
     }
 }

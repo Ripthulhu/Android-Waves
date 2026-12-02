@@ -3,11 +3,14 @@ package org.lgxmb.wallpaper;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -39,11 +42,11 @@ public final class VisualizerGestureTest {
             Intent intent = new Intent(context, VisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = (VisualizerActivity) instrumentation.startActivitySync(intent);
             awaitSurface(instrumentation, activity);
-            tapAndExpect(instrumentation, activity, prefs, 3, key, WallpaperSettings.MUSIC_FILAMENTS);
-            tapAndExpect(instrumentation, activity, prefs, 3, key, alien);
-            awaitVisualizer(activity, alien);
-            tapAndExpect(instrumentation, activity, prefs, 1, variationKey, 0);
-            tapAndExpect(instrumentation, activity, prefs, 1, variationKey, 1);
+            tapAndExpect(instrumentation, activity, prefs, key, WallpaperSettings.MUSIC_FILAMENTS, 3);
+            awaitVisualizer(activity, WallpaperSettings.MUSIC_FILAMENTS);
+            // Tap the incoming Alien variation before Filaments has finished fading.
+            tapAndExpect(instrumentation, activity, prefs, variationKey, 0, 3, 1);
+            tapAndExpect(instrumentation, activity, prefs, variationKey, 1, 1);
             assertEquals(alien, prefs.getInt(key, -1));
         } finally {
             if (activity != null) instrumentation.runOnMainSync(activity::finish);
@@ -53,6 +56,91 @@ public final class VisualizerGestureTest {
             if (hadVariation) restore.putInt(variationKey, originalVariation);
             else restore.remove(variationKey);
             assertTrue(restore.commit());
+        }
+    }
+
+    /** Run with -e roomTone true while feeding a test tone into the emulator's virtual mic. */
+    @Test public void roomAudioMovesCanyonAndStopsWhenTheNormalVisualizerOpens() throws Exception {
+        assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("roomTone")));
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        SharedPreferences prefs = WallpaperSettings.preferences(context);
+        String key = WallpaperSettings.MUSIC_VISUALIZER;
+        boolean hadMode = prefs.contains(key);
+        int original = prefs.getInt(key, WallpaperSettings.MUSIC_CANYON);
+        VisualizerActivity room = null, normal = null;
+        try {
+            assertTrue(prefs.edit().putInt(key, WallpaperSettings.MUSIC_OFF).commit());
+            room = (RoomVisualizerActivity) instrumentation.startActivitySync(
+                    new Intent(context, RoomVisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            awaitSurface(instrumentation, room);
+            awaitVisualizer(room, WallpaperSettings.MUSIC_CANYON);
+            WaveScene scene = sceneOf(room);
+            long deadline = SystemClock.uptimeMillis() + 10_000;
+            while (audio.getActiveRecordingConfigurations().isEmpty() && SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(20);
+            assertTrue("The phone's own mic should be active", audio.getActiveRecordingConfigurations().stream()
+                    .map(recording -> recording.getAudioDevice())
+                    .anyMatch(device -> device != null && device.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC));
+            android.util.Log.i("RoomVisualizerTest", "Ready for the test tone");
+            float peak = 0;
+            deadline = SystemClock.uptimeMillis() + 10_000;
+            do {
+                synchronized (scene) {
+                    if (scene.canyonTerrain != null) {
+                        for (float height : scene.canyonTerrain.rows) peak = Math.max(peak, height);
+                    }
+                }
+                if (peak > .05f) break;
+                SystemClock.sleep(32);
+            } while (SystemClock.uptimeMillis() < deadline);
+            assertTrue("Room sound should lift the terrain, peak " + peak, peak > .05f);
+
+            normal = (VisualizerActivity) instrumentation.startActivitySync(
+                    new Intent(context, VisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            awaitSurface(instrumentation, normal);
+            deadline = SystemClock.uptimeMillis() + 3000;
+            while (!audio.getActiveRecordingConfigurations().isEmpty() && SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(20);
+            assertTrue("Opening the ordinary visualizer must release the mic", audio.getActiveRecordingConfigurations().isEmpty());
+            assertEquals(WallpaperSettings.MUSIC_OFF, prefs.getInt(key, -1));
+        } finally {
+            if (normal != null) instrumentation.runOnMainSync(normal::finish);
+            if (room != null) instrumentation.runOnMainSync(room::finish);
+            SharedPreferences.Editor restore = prefs.edit();
+            if (hadMode) restore.putInt(key, original);
+            else restore.remove(key);
+            assertTrue(restore.commit());
+        }
+    }
+
+    /** Run with -e roomMute true on an otherwise silent emulator with RECORD_AUDIO granted. */
+    @Test public void systemMuteEndsAnActiveRoomSession() throws Exception {
+        assumeTrue("true".equals(InstrumentationRegistry.getArguments().getString("roomMute")));
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        assumeTrue("Start with the virtual microphone unmuted", !audio.isMicrophoneMute());
+        RoomVisualizerActivity room = (RoomVisualizerActivity) instrumentation.startActivitySync(
+                new Intent(context, RoomVisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            long deadline = SystemClock.uptimeMillis() + 10_000;
+            while (audio.getActiveRecordingConfigurations().isEmpty() && SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(20);
+            assertTrue("A quiet room should keep listening", !audio.getActiveRecordingConfigurations().isEmpty());
+            SystemClock.sleep(1250);
+            assertTrue("Silence by itself must leave room mode running", !room.isFinishing());
+            audio.setMicrophoneMute(true);
+            assertTrue("Emulator must apply the system mute", audio.isMicrophoneMute());
+            deadline = SystemClock.uptimeMillis() + 5000;
+            while ((!room.isFinishing() || !audio.getActiveRecordingConfigurations().isEmpty())
+                    && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(20);
+            assertTrue("System mute should close the silenced room session", room.isFinishing());
+            assertTrue("Closing the room should release the muted recorder", audio.getActiveRecordingConfigurations().isEmpty());
+        } finally {
+            audio.setMicrophoneMute(false);
+            instrumentation.runOnMainSync(room::finish);
         }
     }
 
@@ -77,12 +165,16 @@ public final class VisualizerGestureTest {
         assertTrue("Visualizer surface was never ready", ready.await(10, TimeUnit.SECONDS));
     }
 
-    private static void awaitVisualizer(VisualizerActivity activity, int mode) throws Exception {
+    private static WaveScene sceneOf(VisualizerActivity activity) throws Exception {
         Field hostField = VisualizerActivity.class.getDeclaredField("host");
         hostField.setAccessible(true);
         Field sceneField = WaveRenderHost.class.getDeclaredField("scene");
         sceneField.setAccessible(true);
-        WaveScene scene = (WaveScene) sceneField.get(hostField.get(activity));
+        return (WaveScene) sceneField.get(hostField.get(activity));
+    }
+
+    private static void awaitVisualizer(VisualizerActivity activity, int mode) throws Exception {
+        WaveScene scene = sceneOf(activity);
         long deadline = SystemClock.uptimeMillis() + 60_000;
         do {
             synchronized (scene) {
@@ -94,14 +186,16 @@ public final class VisualizerGestureTest {
     }
 
     private static void tapAndExpect(Instrumentation instrumentation, VisualizerActivity activity,
-                                     SharedPreferences prefs, int fingers, String key, int expected) throws Exception {
+                                     SharedPreferences prefs, String key, int expected, int... gestures) throws Exception {
         CountDownLatch changed = new CountDownLatch(1);
         SharedPreferences.OnSharedPreferenceChangeListener listener = (p, k) -> {
             if (key.equals(k)) changed.countDown();
         };
         prefs.registerOnSharedPreferenceChangeListener(listener);
         try {
-            instrumentation.runOnMainSync(() -> tap(activity, fingers));
+            instrumentation.runOnMainSync(() -> {
+                for (int fingers : gestures) tap(activity, fingers);
+            });
             // A cold software GPU compiles the first scene before the render thread handles input.
             assertTrue("Tap did not update " + key, changed.await(60, TimeUnit.SECONDS));
             assertEquals(expected, prefs.getInt(key, -1));

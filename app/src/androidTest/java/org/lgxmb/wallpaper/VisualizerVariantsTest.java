@@ -108,6 +108,35 @@ public final class VisualizerVariantsTest {
         }
     }
 
+    @Test public void oversizedWindowFitsCompositionAndWaveTextures() throws Exception {
+        int[] limit = new int[1];
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
+        int width = limit[0] + limit[0] / 2;
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        try {
+            // A shallow surface exercises the hardware limit with small allocations.
+            renderer.surfaceChanged(width, 24);
+            Field composition = WaveRenderer.class.getDeclaredField("displayScene");
+            Field wave = WaveRenderer.class.getDeclaredField("waveTarget");
+            composition.setAccessible(true);
+            wave.setAccessible(true);
+            WaveRenderer.Target scene = (WaveRenderer.Target) composition.get(renderer);
+            assertEquals(limit[0], scene.width);
+            assertEquals(16, scene.height);
+            WaveRenderer.Target full = (WaveRenderer.Target) wave.get(renderer);
+            assertEquals(scene.width, full.width);
+            assertEquals(scene.height, full.height);
+            prefs.edit().putInt(WallpaperSettings.RESOLUTION, 50).apply();
+            renderer.applySettings(WallpaperSettings.read(prefs));
+            assertSame(scene, composition.get(renderer));
+            WaveRenderer.Target half = (WaveRenderer.Target) wave.get(renderer);
+            assertEquals(width / 2, half.width);
+            assertEquals(12, half.height);
+        } finally {
+            renderer.release();
+        }
+    }
+
     @Test public void movingTheWaveCannotRevealRowsOutsideTheStockFrame() throws Exception {
         int width = 320, height = 180;
         WaveScene scene = new WaveScene();
@@ -190,9 +219,42 @@ public final class VisualizerVariantsTest {
         }
     }
 
+    @Test public void fixedLightingCachesSeasonalAndPurpleBackdrops() {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        long january = new GregorianCalendar(2026, Calendar.JANUARY, 31, 23, 59, 58).getTimeInMillis() / 1000;
+        long march = new GregorianCalendar(2026, Calendar.MARCH, 1, 0, 0).getTimeInMillis() / 1000;
+        int[] query = new int[1];
+        glGenQueries(1, query, 0);
+        try {
+            prefs.edit().putInt(WallpaperSettings.COLOUR_MONTH, 0).putInt(WallpaperSettings.TIME_MODE, 1).apply();
+            renderer.applySettings(WallpaperSettings.read(prefs));
+            assertTrue(backdropDrawn(renderer, january, query[0]));
+            assertTrue(drewSamples(query[0], renderer::updateMusicBackground));
+            assertFalse(backdropDrawn(renderer, january + 1, query[0]));
+            assertFalse(drewSamples(query[0], renderer::updateMusicBackground));
+            assertTrue("New month", backdropDrawn(renderer, january + 2, query[0]));
+            assertTrue("Same blend, different month after resume", backdropDrawn(renderer, march, query[0]));
+            assertTrue("Next day's blend", backdropDrawn(renderer, march + 86400, query[0]));
+            assertFalse("Purple only follows the light", drewSamples(query[0], renderer::updateMusicBackground));
+            prefs.edit().putInt(WallpaperSettings.TIME_MODE, 0).apply();
+            renderer.applySettings(WallpaperSettings.read(prefs));
+            assertTrue(backdropDrawn(renderer, march, query[0]));
+            assertTrue(drewSamples(query[0], renderer::updateMusicBackground));
+            assertTrue(backdropDrawn(renderer, march + 1, query[0]));
+            assertTrue(drewSamples(query[0], renderer::updateMusicBackground));
+        } finally {
+            glDeleteQueries(1, query, 0);
+            renderer.release();
+        }
+    }
+
     private static boolean backdropDrawn(WaveRenderer renderer, long second, int query) {
+        return drewSamples(query, () -> renderer.updateBackground(second));
+    }
+
+    private static boolean drewSamples(int query, Runnable draw) {
         glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
-        renderer.updateBackground(second);
+        draw.run();
         glEndQuery(GL_ANY_SAMPLES_PASSED);
         int[] result = new int[1];
         glGetQueryObjectuiv(query, GL_QUERY_RESULT, result, 0);
@@ -324,7 +386,7 @@ public final class VisualizerVariantsTest {
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
         WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
         try {
-            for (int shot : new int[]{22, 15, 7, 14, 20}) {
+            for (int shot : new int[]{22, 26, 15, 7, 14, 20}) {
                 AddonGlare.Profile profile = GaiaGlare.SHOTS[shot];
                 int previous = 0;
                 for (float gain : new float[]{1f, .25f, 0f}) {
@@ -365,17 +427,64 @@ public final class VisualizerVariantsTest {
         WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGB10_A2);
         WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
-        AddonGlare.Profile uniform = new AddonGlare.Profile(.6f, 0, 1, 1f, 1f);
+        AddonGlare.Profile uniform = new AddonGlare.Profile(.4f, 0, 1, 1f, 1f);
         try {
-            for (float share : new float[]{0f, .08f, .12f, .16f}) {
+            for (float share : new float[]{0f, .08f, .12f, .16f, .5f, 1f}) {
                 scene.bind();
-                glClearColor(.8f, .8f, .8f, share);
+                glClearColor(.8f, .4f, .2f, share);
                 glClear(GL_COLOR_BUFFER_BIT);
                 glare.add(scene, uniform, uniform.level(), 0, 1, AddonGlare.Source.GAIA);
-                float solar = .8f * share;
-                float ground = .8f * (1 - share) * .25f * .8f * .8f;
-                float expected = .8f + .6f * .6f * (ground + 3.4f * solar);
-                assertEquals("Partial solar disc " + share, 255 * expected, pixels(LONG, SHORT)[0] & 255, 2);
+                float coverage = Math.round(share * 255) / 255f;
+                float ground = .8f * .25f * .8f * .8f;
+                float solar = .8f * 6.25f;
+                float seed = Math.min(1f, ground + (solar - ground) * coverage);
+                float expected = .8f + uniform.level() * uniform.level() * seed;
+                byte[] result = pixels(LONG, SHORT);
+                for (int channel = 0; channel < 3; channel++) {
+                    // Fixed-point saturation must retain the source's 4:2:1 colour ratio.
+                    assertEquals("Solar share " + share + ", channel " + channel,
+                            255 * expected / (1 << channel), result[4 * ((SHORT / 2) * LONG + LONG / 2) + channel] & 255, 2);
+                }
+            }
+        } finally {
+            WaveRenderer.dispose(scene);
+            glare.release();
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaGlareConservesLightAcrossOddLevelsAndTheScreenEdge() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
+        AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
+        int width = 48, height = 27;
+        WaveRenderer.Target scene = new WaveRenderer.Target(width, height, GL_RGBA16F);
+        FloatBuffer frame = ByteBuffer.allocateDirect(width * height * 16).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        try {
+            // A zero-radius filter leaves only the area reductions, including 3 -> 1.
+            AddonGlare.Profile coarse = new AddonGlare.Profile(1, 0, 6, 16, .25f);
+            AddonGlare.Profile fine = new AddonGlare.Profile(1, 0, 1, 1, 2);
+            float[] kernel = new float[24];
+            AddonGlare.kernel(kernel, 0, fine.redRadius());
+            for (AddonGlare.Profile profile : new AddonGlare.Profile[]{coarse, fine}) {
+                for (int x : new int[]{0, width / 2}) {
+                    scene.bind();
+                    glClearColor(0, 0, 0, 0);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(x, height / 2, 1, 1);
+                    glClearColor(.125f, 0, 0, 1);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    glDisable(GL_SCISSOR_TEST);
+                    glare.add(scene, profile, 1, 0, 1, AddonGlare.Source.GAIA);
+                    glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, frame);
+                    double energy = -.125; // Remove the original point from the additive result.
+                    for (int i = 0; i < frame.capacity(); i += 4) energy += frame.get(i);
+                    // At the left edge only the centre and the positive half of the kernel are visible.
+                    double visible = profile == fine && x == 0 ? (1 + kernel[0]) * .5 : 1;
+                    assertEquals("Glare energy at x=" + x + " across " + profile.count() + " scales",
+                            .125 * 6.25 * visible, energy, .025);
+                }
             }
         } finally {
             WaveRenderer.dispose(scene);
@@ -711,30 +820,34 @@ public final class VisualizerVariantsTest {
             glUniform1f(glGetUniformLocation(p, "uDistance"), 1.08f);
             glUniform3f(glGetUniformLocation(p, "uProjection"), .18f, .1f, .18f);
             glUniform1i(glGetUniformLocation(p, "uFollowSun"), 0);
-            int sun = glGetUniformLocation(p, "uSunAngles");
             int lighting = glGetUniformLocation(p, "uEarthLighting");
             glUniform4f(lighting, .038f, 2.176f, .058f, .036f);
             glUniform2f(glGetUniformLocation(p, "uEarthTone"), 1.16f, 3.289f);
             glUniform2f(glGetUniformLocation(p, "uCloudLighting"), .305f, .353f);
             glUniform2f(glGetUniformLocation(p, "uGlintPower"), 10, 20);
-            glUniform2f(sun, -2.63545f, .71070f);
+            fixtureSun(p, -2.63545f, .71070f);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             byte[] day = pixels(LONG, SHORT);
-            glUniform2f(sun, .50615f, -.71070f);
+            fixtureSun(p, .50615f, -.71070f);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             byte[] night = pixels(LONG, SHORT);
             assertTrue("Daylight must resolve surface detail", channelRange(day) > 30);
             assertTrue("Night must change the mapped surface", differentPixels(day, night) > LONG * SHORT / 2);
-            int lamps = 0;
+            int lamps = 0, dimmerThanDaylight = 0;
             for (int i = 0; i < night.length; i += 4) {
                 int red = night[i] & 255, blue = night[i+2] & 255;
-                if (red > 68 && red > blue + 12) lamps++;
+                if (red > 32 && red > blue + 12) {
+                    lamps++;
+                    if (2 * red < (day[i] & 255)) dimmerThanDaylight++;
+                }
             }
-            assertTrue("New York's city lights should stand out in full night", lamps > LONG * SHORT / 100);
+            assertTrue("New York's warm city lights should stand out in full night", lamps > LONG * SHORT / 20);
+            assertTrue("City lights should be dimmer than the same ground in daylight at equal exposure",
+                    dimmerThanDaylight > .95 * lamps);
             // At dusk in the Sahara, isolate light reflected by the ground from the sky and clouds.
             glUniform3f(glGetUniformLocation(p, "uEyeDirection"), -.47410f, .39073f, .78903f);
             glUniform3f(glGetUniformLocation(p, "uForward"), .47410f, -.39073f, -.78903f);
-            glUniform2f(sun, .51343f, -.01172f);
+            fixtureSun(p, .51343f, -.01172f);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             byte[] twilight = pixels(LONG, SHORT);
             glUniform4f(lighting, 0, 2.176f, .058f, .036f);
@@ -746,6 +859,12 @@ public final class VisualizerVariantsTest {
             if (gaia != null) gaia.release();
             renderer.release();
         }
+    }
+
+    // The recorded fixture places world +Z at 45 degrees east, independent of the test clock.
+    private static void fixtureSun(int program, float yaw, float latitude) {
+        glUniform2f(glGetUniformLocation(program, "uSunAngles"), yaw, latitude);
+        glUniform2f(glGetUniformLocation(program, "uSubsolar"), (float) (Math.PI * .75) - yaw, latitude);
     }
 
     private void select(WaveRenderer renderer, WaveScene scene, int mode, int variant) {

@@ -47,8 +47,34 @@ public final class CanyonSpectrumCheck {
         analyzer.analyze(new byte[8], 48000, out);
         for (float value : out) assert value == 0;
         checkBetweenCaptures(analyzer);
+        checkRecoveredBandPeaks(analyzer);
         checkCaptureRates(analyzer);
         checkPlaybackLevel(analyzer);
+        checkMicrophonePcm(analyzer);
+    }
+
+    private static void checkMicrophonePcm(CanyonSpectrum analyzer) {
+        float[] bands = new float[MusicBands.SNAPSHOT_SIZE], expected = bands.clone();
+        for (int rate : new int[]{44_100, 48_000, 96_000}) {
+            byte[] wave = tone(rate, 6000, rate / 60);
+            short[] pcm = new short[wave.length];
+            for (int i = 0; i < pcm.length; i++) pcm[i] = (short) (((wave[i] & 255) - 128) << 8);
+            analyzer.analyze(wave, rate, expected, true);
+            analyzer.analyze(pcm, rate, bands, true, 1);
+            assert Arrays.equals(bands, expected) : "PCM16 should match the same playback signal at " + rate;
+
+            // This tone is quieter than one unsigned 8-bit sample step.
+            for (int i = 0; i < pcm.length; i++) pcm[i] = (short) ((wave[i] & 255) - 128);
+            analyzer.analyze(pcm, rate, bands, true, 1);
+            float quiet = bands[36];
+            assert quiet > 0 && quiet < expected[36] / 10 && peak(bands, 0) == 36 : "Quiet room levels";
+            analyzer.analyze(pcm, rate, bands, true, 2);
+            assert bands[36] > quiet : "Microphone response boost";
+
+            Arrays.fill(pcm, (short) 0);
+            analyzer.analyze(pcm, rate, bands, true, 2);
+            for (float value : bands) assert value == 0 : "Silent microphone";
+        }
     }
 
     private static void checkBetweenCaptures(CanyonSpectrum analyzer) {
@@ -63,6 +89,23 @@ public final class CanyonSpectrumCheck {
             for (float value : lastWindow) assert value == 0 : "The original window missed the note";
             assert recovered[3] > .5f : "Missing Canyon beat at " + rate;
             assert recovered[MusicBands.CANYON_LEVELS + 2] > .3f : "Missing add-on beat at " + rate;
+        }
+    }
+
+    private static void checkRecoveredBandPeaks(CanyonSpectrum analyzer) {
+        float[] earlier = new float[MusicBands.SNAPSHOT_SIZE], later = earlier.clone(), recovered = earlier.clone();
+        for (int rate : new int[]{44_100, 48_000, 96_000, 192_000}) {
+            byte[] capture = tone(rate, 187.5, rate <= 48_000 ? 1024 : 4096);
+            byte[] treble = tone(rate, 6000, capture.length);
+            int earlierEnd = capture.length - rate / 125;
+            System.arraycopy(treble, earlierEnd, capture, earlierEnd, capture.length - earlierEnd);
+            analyzer.analyze(Arrays.copyOf(capture, earlierEnd), rate, earlier);
+            analyzer.analyze(capture, rate, later);
+            analyzer.analyze(capture, rate, recovered, true);
+            assert earlier[3] > later[3] && later[36] > earlier[36] : "Each window supplies a peak at " + rate;
+            for (int i = 0; i < recovered.length; i++) {
+                assert recovered[i] == Math.max(earlier[i], later[i]) : "Recovered band " + i + " at " + rate;
+            }
         }
     }
 

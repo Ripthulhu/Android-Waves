@@ -1,4 +1,5 @@
-# 0.5.32
+# 0.5.33
 
-- Waves keeps its original height on wide landscape screens and gently stretches at the edges. Other visualizers also fit wide screens better.
-- Canyon runs more smoothly during music playback and when switching between presets with trails.
+- Gaia follows real-world daylight, with smoother twilight, brighter cloud tops, and more natural ocean reflections and city lights.
+- Visualize music playing in the room with your phone’s mic in full screen. Audio-reactive presets offer a prompt when music is paused.
+- Choose Light, Dark or Follow system. Setup and settings are easier to navigate, and home-screen taps are more reliable on One UI.

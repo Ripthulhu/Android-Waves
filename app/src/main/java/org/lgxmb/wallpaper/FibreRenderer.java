@@ -12,6 +12,7 @@ import org.json.JSONObject;
 import static android.opengl.GLES30.*;
 
 final class FibreRenderer implements MusicEffect {
+    private static final FloatBuffer FIELD = buffer(FibreField.generate(92, 1)).asReadOnlyBuffer();
     private final WaveRenderer.Program strands;
     private final float[][] backgrounds = new float[FibreMotion.VARIANTS][];
     private final int[] fieldTexture = new int[1];
@@ -47,7 +48,7 @@ final class FibreRenderer implements MusicEffect {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, FibreField.SIZE, FibreField.SIZE, 0, GL_RED, GL_FLOAT,
-                buffer(FibreField.generate(92, 1)));
+                FIELD.duplicate());
     }
 
     static FibreMotion.Layer layer(JSONObject record) throws JSONException {

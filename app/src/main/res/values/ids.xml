@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="settings_scroll" type="id" />
+    <item name="room_visualizer" type="id" />
+    <item name="preset_audio_hint" type="id" />
 </resources>

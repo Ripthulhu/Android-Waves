@@ -1,10 +1,17 @@
 package org.lgxmb.wallpaper;
 
+import static android.app.WallpaperManager.FLAG_LOCK;
+import static android.app.WallpaperManager.FLAG_SYSTEM;
+
 import java.util.ArrayList;
 import java.util.List;
 
 public final class WallpaperTapsCheck {
     public static void main(String[] args) {
+        assert WallpaperTaps.lockScreenOnly(FLAG_LOCK | 0x10);
+        assert !WallpaperTaps.lockScreenOnly(FLAG_SYSTEM);
+        assert !WallpaperTaps.lockScreenOnly(FLAG_SYSTEM | FLAG_LOCK | 0x10);
+        assert !WallpaperTaps.lockScreenOnly(0) : "An unspecified destination uses the normal keyguard check";
         List<Integer> delivered = new ArrayList<>();
         WallpaperTaps taps = new WallpaperTaps(delivered::add);
 
@@ -25,9 +32,23 @@ public final class WallpaperTapsCheck {
         taps.reset(false);
         taps.down();
         assert taps.command(false, 10);
+        assert taps.command(false, 10);
         assert !taps.finish(1, false, 11);
         taps.flush(500);
-        assert delivered.equals(List.of(1)) : "A command can precede raw finger-up";
+        assert delivered.equals(List.of(1)) : "Repeated commands before the raw finger-up count once";
+
+        delivered.clear();
+        taps.reset(false);
+        taps.down();
+        assert taps.finish(1, false, 100);
+        taps.down();
+        assert taps.finish(1, false, 180);
+        taps.flush(480);
+        taps.down();
+        assert !taps.finish(2, true, 600);
+        taps.down();
+        assert !taps.finish(3, true, 700);
+        assert delivered.equals(List.of(1, 1, 2, 3)) : "Raw-only launchers keep fast taps distinct and in order";
 
         delivered.clear();
         taps.reset(false);
@@ -44,6 +65,29 @@ public final class WallpaperTapsCheck {
         taps.flush(650);
         assert taps.command(false, 660);
         assert delivered.equals(List.of(1, 2, 1)) : "A late launcher command must not double-trigger the raw single";
+
+        delivered.clear();
+        taps.reset(false);
+        taps.down();
+        assert !taps.finish(2, true, 100);
+        taps.down();
+        assert !taps.command(false, 130) : "A trailing multi-touch command cannot establish launcher support during the next down";
+        assert taps.finish(1, false, 150);
+        taps.flush(450);
+        taps.down();
+        assert taps.finish(1, false, 500);
+        taps.flush(800);
+        assert delivered.equals(List.of(2, 1, 1)) : "A raw-touch launcher must keep handling later singles";
+
+        delivered.clear();
+        taps.reset(true);
+        taps.down();
+        assert !taps.finish(3, true, 100);
+        taps.down();
+        assert taps.command(false, 130);
+        assert !taps.finish(1, false, 150);
+        taps.flush(450);
+        assert delivered.equals(List.of(3, 1)) : "A known launcher can confirm a new single immediately after a multi";
 
         delivered.clear();
         taps.reset(false);

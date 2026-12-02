@@ -20,6 +20,7 @@ final class WaveScene {
     private final FrameTiming timing = new FrameTiming();
     private Object owner;
     private WallpaperSettings configured;
+    private int[] sessionVariants;
     private long lastFrameNs = Long.MIN_VALUE;
     private long presentationRevision;
     private float waveSpeed = 1, scrollStrength;
@@ -139,7 +140,19 @@ final class WaveScene {
 
     boolean isOwner(Object host) { return owner == host; }
 
-    int musicVariant(int mode) { return configured == null ? 0 : configured.musicVariant(mode); }
+    int musicVariant(int mode) {
+        if (sessionVariants != null) return sessionVariants[mode];
+        return configured == null ? 0 : configured.musicVariant(mode);
+    }
+
+    void nextSessionVariant(int mode, int count) {
+        if (sessionVariants == null) {
+            sessionVariants = new int[musicWeights.length];
+            if (configured != null) for (int i : WallpaperSettings.MUSIC_MODES)
+                sessionVariants[i] = configured.musicVariant(i);
+        }
+        sessionVariants[mode] = (sessionVariants[mode] + 1) % count;
+    }
 
     boolean canCycleVisualizer(Object host, Host role, int playingMode) {
         return isOwner(host) && !awaitingWallpaper && (role == Host.FULLSCREEN

@@ -7,6 +7,7 @@ import android.app.StatusBarManager;
 import android.Manifest;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -18,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.net.Uri;
 import android.provider.Settings;
 import android.text.Editable;
@@ -33,8 +35,11 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TableLayout;
+import android.widget.TableRow;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -69,6 +74,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static final String SETUP_PROGRESS = "setupProgress";
+    private static final String APP_THEME = "appTheme";
     private static final String AUDIO_REQUESTED = "audioRequested";
     private static final String SETUP_DONE = "done";
     private static final String WALLPAPER_RETURNED = "wallpaperReturned";
@@ -80,11 +86,16 @@ public class MainActivity extends AppCompatActivity {
     private Page entryPage, page;
     private FrameLayout pageHost;
     private boolean firstRunGuide, wallpaperReturned, resumed;
-    private int overviewPosition, musicPosition;
+    private int displayedAppTheme;
+    private int overviewPosition, musicPosition, noticePosition = -1;
     private NestedScrollView scroll;
-    private LinearLayout musicOptions, advancedAudioOptions;
+    private LinearLayout sceneOptions, musicOptions, advancedAudioOptions;
     private TextView visualizerDescription;
+    private MusicPlayback presetPlayback;
+    private View presetAudioHint;
+    private boolean presetIncludesMedia;
     private CanyonBrowser canyonBrowser;
+    private androidx.appcompat.app.AlertDialog colourDialog;
     private boolean audioGrantedWhenBuilt;
     private int pendingShizukuRequest;
     private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (request, result) -> {
@@ -116,6 +127,27 @@ public class MainActivity extends AppCompatActivity {
                 if (page == Page.ADVANCED_AUDIO) updateAdvancedAudioOptions();
                 else updateMusicOptions();
             });
+    private final ActivityResultLauncher<String> roomPermission = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(), granted -> {
+                if (page != Page.MUSIC) return;
+                updateMusicOptions();
+                if (granted) {
+                    openRoomVisualizer();
+                } else {
+                    Snackbar notice = Snackbar.make(pageHost, R.string.room_microphone_permission, Snackbar.LENGTH_LONG);
+                    if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                        notice.setAction(R.string.music_audio_manage, view -> openAppSettings());
+                    }
+                    notice.show();
+                }
+            });
+
+    @Override protected void attachBaseContext(Context base) {
+        int mode = base.getSharedPreferences("app", MODE_PRIVATE)
+                .getInt(APP_THEME, AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM);
+        AppCompatDelegate.setDefaultNightMode(mode);
+        super.attachBaseContext(base);
+    }
 
     @Override public void onCreate(Bundle state) {
         DynamicColors.applyToActivityIfAvailable(this);
@@ -129,6 +161,7 @@ public class MainActivity extends AppCompatActivity {
         pageHost.setBackgroundColor(colour(com.google.android.material.R.attr.colorSurface));
         setContentView(pageHost);
         preferences = WallpaperSettings.preferences(this);
+        presetPlayback = new MusicPlayback(this, new android.os.Handler(getMainLooper()), this::updatePresetAudioHint);
         appPreferences = getSharedPreferences("app", MODE_PRIVATE);
         String entry = entryName();
         entryPage = "ScreenSaverOptions".equals(entry) ? Page.SCREEN_SAVER : Page.OVERVIEW;
@@ -154,6 +187,7 @@ public class MainActivity extends AppCompatActivity {
             wallpaperReturned = state.getBoolean("wallpaperReturned");
             overviewPosition = state.getInt("overviewPosition");
             musicPosition = state.getInt("musicPosition");
+            noticePosition = state.getInt("noticePosition", -1);
             showPage(Page.valueOf(state.getString("page", entryPage.name())), state.getInt("scrollPosition"));
         }
         if (state != null && state.getBoolean("canyonBrowser")) {
@@ -186,13 +220,16 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        watchPresetPlayback();
         if (pendingShizukuRequest != 0 && ShizukuPlayback.isAuthorized()) setShizukuAudio(true);
         if (canyonBrowser != null) {
             canyonBrowser.setVisible(true);
             return;
         }
         // The system preview can open another settings screen above this one.
-        if (!preferences.getAll().equals(displayedPreferences)) {
+        boolean themeChanged = (page == Page.APPEARANCE || page == Page.SETUP_WALLPAPER)
+                && displayedAppTheme != AppCompatDelegate.getDefaultNightMode();
+        if (themeChanged || !preferences.getAll().equals(displayedPreferences)) {
             showPage(page, scroll.getScrollY());
         } else if (page == Page.ADVANCED_AUDIO) {
             updateAdvancedAudioOptions();
@@ -203,6 +240,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        presetPlayback.setListening(false);
         if (canyonBrowser != null) canyonBrowser.setVisible(false);
         super.onPause();
     }
@@ -214,12 +252,14 @@ public class MainActivity extends AppCompatActivity {
         state.putBoolean("wallpaperReturned", wallpaperReturned);
         state.putInt("overviewPosition", overviewPosition);
         state.putInt("musicPosition", musicPosition);
+        state.putInt("noticePosition", noticePosition);
         state.putInt("scrollPosition", canyonBrowser == null ? scroll.getScrollY() : musicPosition);
         state.putBoolean("canyonBrowser", canyonBrowser != null);
         state.putInt("pendingShizukuRequest", pendingShizukuRequest);
     }
 
     @Override protected void onDestroy() {
+        if (colourDialog != null) colourDialog.dismiss();
         if (Build.VERSION.SDK_INT >= 29) {
             Shizuku.removeRequestPermissionResultListener(shizukuPermission);
             Shizuku.removeBinderReceivedListener(shizukuStarted);
@@ -240,6 +280,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void showPage(Page destination, int position, boolean animate) {
         page = destination;
+        if (page != Page.MUSIC) {
+            presetAudioHint = null;
+            watchPresetPlayback();
+        }
+        sceneOptions = null;
         musicOptions = null;
         advancedAudioOptions = null;
         visualizerDescription = null;
@@ -273,7 +318,7 @@ public class MainActivity extends AppCompatActivity {
             case OVERVIEW -> overview(content);
             case APPEARANCE -> appearance(group(content), settings);
             case MUSIC -> {
-                music(group(content), settings);
+                music(content, settings);
                 visualizerGestures(content);
                 visualizerTileShortcut(content);
             }
@@ -323,6 +368,10 @@ public class MainActivity extends AppCompatActivity {
             showPage(Page.SETUP_WALLPAPER, 0);
         } else if (page == Page.ADVANCED_AUDIO) {
             showPage(Page.MUSIC, musicPosition);
+        } else if (page == Page.MUSIC && noticePosition >= 0) {
+            int position = noticePosition;
+            noticePosition = -1;
+            showPage(Page.WHATS_NEW, position);
         } else if (page == entryPage) {
             finish();
         } else {
@@ -343,19 +392,20 @@ public class MainActivity extends AppCompatActivity {
                 action(content, R.string.setup_preview_again,
                         com.google.android.material.R.attr.materialButtonOutlinedStyle, this::preview);
             } else {
-                action(content, R.string.preview, 0, this::preview);
+                wallpaperPreview(content);
             }
             action(content, wallpaperReturned ? R.string.setup_done : R.string.setup_skip,
                     androidx.appcompat.R.attr.borderlessButtonStyle, this::finishSetup);
+            appTheme(group(content));
             TextView canyon = text(content, R.string.setup_canyon,
                     com.google.android.material.R.style.TextAppearance_Material3_TitleMedium, 8);
             canyon.setPadding(0, dp(20), 0, dp(8));
             ViewCompat.setAccessibilityHeading(canyon, true);
             text(content, R.string.setup_canyon_help,
                     com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 10);
-            if (Build.VERSION.SDK_INT >= 29) helper(content, R.string.setup_shizuku_help);
             visualizerGestures(content);
             visualizerTileShortcut(content);
+            if (Build.VERSION.SDK_INT >= 29) helper(content, R.string.setup_shizuku_help);
         } else {
             screenSaverShortcut(content, 0);
             action(content, R.string.setup_done,
@@ -364,12 +414,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void whatsNew(LinearLayout content) {
-        text(content, R.string.update_music_help,
-                com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 10);
-        visualizerGestures(content);
-        action(content, R.string.open_music_settings, androidx.appcompat.R.attr.borderlessButtonStyle,
-                () -> showPage(Page.MUSIC, 0));
-        visualizerTileShortcut(content);
+        int body = com.google.android.material.R.style.TextAppearance_Material3_BodyLarge;
+        text(setting(section(content, R.string.appearance)), R.string.update_app_theme, body, 0);
+        LinearLayout music = setting(section(content, R.string.music_playback));
+        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) {
+            text(music, R.string.update_room_music, body, 12);
+        }
+        text(music, R.string.update_preset_audio, body, 0);
+        action(content, R.string.open_music_settings, androidx.appcompat.R.attr.borderlessButtonStyle, () -> {
+            noticePosition = scroll.getScrollY();
+            showPage(Page.MUSIC, 0);
+        });
         action(content, R.string.setup_done, 0, () -> showPage(entryPage, 0));
     }
 
@@ -385,10 +440,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void overview(LinearLayout content) {
-        TextView description = text(content, R.string.overview_help,
-                com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 14);
-        description.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
-        action(content, R.string.preview, 0, this::preview);
+        wallpaperPreview(content);
         LinearLayout settings = section(content, R.string.settings_heading);
         link(settings, R.string.appearance, R.string.overview_appearance, Page.APPEARANCE);
         link(settings, R.string.music_playback, R.string.overview_music, Page.MUSIC);
@@ -402,7 +454,33 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void wallpaperPreview(LinearLayout parent) {
+        LinearLayout panel = group(parent);
+        panel.setPadding(0, 0, 0, 0);
+        ImageView waves = new ImageView(this);
+        waves.setImageResource(R.drawable.waves_preview);
+        waves.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        panel.addView(waves, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(landscape ? 66 : 88)));
+        TextView label = text(panel, R.string.preview, com.google.android.material.R.style.TextAppearance_Material3_TitleSmall, 0);
+        label.setPaddingRelative(dp(16), dp(12), dp(16), dp(12));
+        label.setTextColor(colour(androidx.appcompat.R.attr.colorPrimary));
+        label.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_end, 0);
+        label.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(label.getCurrentTextColor()));
+        makeButton(panel);
+        panel.setContentDescription(getString(R.string.preview));
+        panel.setOnClickListener(v -> preview());
+    }
+
     private void link(LinearLayout parent, int title, int description, Page destination) {
+        link(parent, title, description, () -> {
+            if (destination == Page.ADVANCED_AUDIO) musicPosition = scroll.getScrollY();
+            else overviewPosition = scroll.getScrollY();
+            showPage(destination, 0);
+        });
+    }
+
+    private View link(LinearLayout parent, int title, int description, Runnable open) {
         LinearLayout row = setting(parent);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -419,11 +497,8 @@ public class MainActivity extends AppCompatActivity {
         row.addView(arrow, icon);
         describeSelector(row, title, 0, getString(description));
         makeButton(row);
-        row.setOnClickListener(view -> {
-            if (destination == Page.ADVANCED_AUDIO) musicPosition = scroll.getScrollY();
-            else overviewPosition = scroll.getScrollY();
-            showPage(destination, 0);
-        });
+        row.setOnClickListener(view -> open.run());
+        return row;
     }
 
     private MaterialButton action(LinearLayout parent, int title, int style, Runnable click) {
@@ -436,6 +511,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void appearance(LinearLayout parent, WallpaperSettings settings) {
+        appTheme(parent);
         colourSettings(parent, settings);
         selector(parent, R.string.time_of_day, R.string.time_help, WallpaperSettings.TIME_MODE,
                 settings.timeMode, R.array.time_modes, new int[]{0, 1, 2});
@@ -444,31 +520,65 @@ public class MainActivity extends AppCompatActivity {
                 WallpaperSettings.WAVE_POSITION, settings.wavePositionPercent, 20, 80);
     }
 
-    private void music(LinearLayout parent, WallpaperSettings settings) {
-        selector(parent, R.string.music_visualizer, R.string.music_visualizer_help, settings.musicVisualizer,
+    private void appTheme(LinearLayout parent) {
+        int[] modes = {AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, AppCompatDelegate.MODE_NIGHT_NO,
+                AppCompatDelegate.MODE_NIGHT_YES};
+        displayedAppTheme = AppCompatDelegate.getDefaultNightMode();
+        selector(parent, R.string.app_theme, 0, displayedAppTheme, R.array.app_themes,
+                modes, mode -> {
+                    displayedAppTheme = mode;
+                    appPreferences.edit().putInt(APP_THEME, mode).apply();
+                    AppCompatDelegate.setDefaultNightMode(mode);
+                });
+    }
+
+    private void music(LinearLayout content, WallpaperSettings settings) {
+        LinearLayout scene = group(content);
+        LinearLayout choice = selector(scene, R.string.music_visualizer, 0, settings.musicVisualizer,
                 R.array.music_visualizers, WallpaperSettings.MUSIC_MODES, mode -> {
                     preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode).apply();
                     updateMusicOptions();
                 });
-        LinearLayout description = setting(parent);
-        description.setPadding(dp(20), 0, dp(20), dp(8));
-        visualizerDescription = text(description, 0, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
+        visualizerDescription = text(choice, 0, com.google.android.material.R.style.TextAppearance_Material3_BodySmall, 0);
+        visualizerDescription.setPadding(0, dp(6), 0, 0);
         visualizerDescription.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        visualizerDescription.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        sceneOptions = column();
+        scene.addView(sceneOptions, fullWidth());
         musicOptions = column();
-        parent.addView(musicOptions, fullWidth());
+        musicOptions.setPadding(0, dp(18), 0, 0);
+        content.addView(musicOptions, fullWidth());
         updateMusicOptions();
-        if (Build.VERSION.SDK_INT >= 29) {
-            link(parent, R.string.music_advanced_audio, R.string.music_advanced_audio_help, Page.ADVANCED_AUDIO);
-        }
     }
 
     private void visualizerGestures(LinearLayout content) {
         LinearLayout guide = setting(section(content, R.string.visualizer_gestures));
-        int body = com.google.android.material.R.style.TextAppearance_Material3_BodyMedium;
-        text(guide, R.string.visualizer_gestures_where, body, 10);
-        text(guide, R.string.visualizer_gesture_one, body, 4);
-        text(guide, R.string.visualizer_gesture_two, body, 4);
-        text(guide, R.string.visualizer_gesture_three, body, 0);
+        TextView where = text(guide, R.string.visualizer_gestures_where,
+                com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
+        where.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
+        TableLayout gestures = new TableLayout(this);
+        gestures.setColumnStretchable(1, true);
+        gestures.setColumnShrinkable(1, true);
+        guide.addView(gestures, fullWidth());
+        gesture(gestures, R.string.one_finger, R.string.visualizer_gesture_one);
+        gesture(gestures, R.string.two_fingers, R.string.visualizer_gesture_two);
+        gesture(gestures, R.string.three_fingers, R.string.visualizer_gesture_three);
+    }
+
+    private void gesture(TableLayout table, int fingers, int effect) {
+        TableRow row = new TableRow(this);
+        row.setPadding(0, dp(5), 0, dp(5));
+        ViewCompat.setScreenReaderFocusable(row, true);
+        MaterialTextView label = new MaterialTextView(this);
+        label.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelLarge);
+        label.setText(fingers);
+        label.setPaddingRelative(0, 0, dp(14), 0);
+        row.addView(label);
+        MaterialTextView description = new MaterialTextView(this);
+        description.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
+        description.setText(effect);
+        row.addView(description);
+        table.addView(row);
     }
 
     private void visualizerTileShortcut(LinearLayout content) {
@@ -566,6 +676,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void installPage(View root, boolean animate) {
+        ViewCompat.setAccessibilityPaneTitle(root, getString(root instanceof CanyonBrowser ? R.string.canyon_title : pageTitle(page)));
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
@@ -579,7 +690,9 @@ public class MainActivity extends AppCompatActivity {
         if (motion && !surfaceChange) {
             MaterialFadeThrough transition = new MaterialFadeThrough();
             transition.setSecondaryAnimatorProvider(null);
-            transition.setDuration(240);
+            transition.addTarget(previous);
+            transition.addTarget(root);
+            transition.setDuration(180);
             TransitionManager.beginDelayedTransition(pageHost, transition);
         }
         pageHost.removeAllViews();
@@ -602,20 +715,34 @@ public class MainActivity extends AppCompatActivity {
         return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
+    private void openRoomVisualizer() {
+        if (getSystemService(PowerManager.class).isPowerSaveMode()) {
+            Snackbar.make(pageHost, R.string.fullscreen_battery_saver, Snackbar.LENGTH_LONG).show();
+        } else if (hasAudioPermission()) {
+            Intent room = new Intent(this, RoomVisualizerActivity.class);
+            if (canyonBrowser != null) room.putExtra(RoomVisualizerActivity.FROM_CANYON_BROWSER, true);
+            startActivity(room);
+        } else {
+            appPreferences.edit().putBoolean(AUDIO_REQUESTED, true).apply();
+            roomPermission.launch(Manifest.permission.RECORD_AUDIO);
+        }
+    }
+
     private void openAppSettings() {
         try {
             startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
         } catch (ActivityNotFoundException | SecurityException missing) {
-            Snackbar.make(scroll, R.string.canyon_app_settings_unavailable, Snackbar.LENGTH_LONG).show();
+            Snackbar.make(pageHost, R.string.canyon_app_settings_unavailable, Snackbar.LENGTH_LONG).show();
         }
     }
 
     private void updateMusicOptions() {
         if (musicOptions == null || canyonBrowser != null) return;
+        sceneOptions.removeAllViews();
         musicOptions.removeAllViews();
         WallpaperSettings settings = WallpaperSettings.read(preferences);
         audioGrantedWhenBuilt = hasAudioPermission();
-        visualizerDescription.setText(switch (settings.musicVisualizer) {
+        int description = switch (settings.musicVisualizer) {
             case WallpaperSettings.MUSIC_WAVE -> R.string.music_wave_help;
             case WallpaperSettings.MUSIC_CANYON -> R.string.music_canyon_help;
             case WallpaperSettings.MUSIC_GAIA -> R.string.music_gaia_help;
@@ -627,35 +754,85 @@ public class MainActivity extends AppCompatActivity {
             case WallpaperSettings.MUSIC_MODULAR -> R.string.music_modular_help;
             case WallpaperSettings.MUSIC_ODYSSEY -> R.string.music_odyssey_help;
             default -> R.string.music_off_help;
-        });
-        if (!WallpaperSettings.usesSpectrum(settings.musicVisualizer)) return;
+        };
+        visualizerDescription.setText(description);
         int mode = settings.musicVisualizer;
+        String family = getResources().getStringArray(R.array.music_visualizers)[mode];
+        describeSelector((View) visualizerDescription.getParent(), R.string.music_visualizer, description, family);
+        boolean reactive = WallpaperSettings.usesSpectrum(mode);
         int variants = WallpaperSettings.variantCount(mode);
         if (variants > 0) {
-            String family = getResources().getStringArray(R.array.music_visualizers)[mode];
             String[] labels = new String[variants];
             int[] values = new int[variants];
             for (int i = 0; i < variants; i++) {
                 labels[i] = getString(R.string.music_variant_name, family, i + 1);
                 values[i] = i;
             }
-            selector(musicOptions, R.string.music_variant, 0, settings.musicVariant(mode), labels, values,
+            selector(sceneOptions, R.string.music_variant, 0, settings.musicVariant(mode), labels, values,
                     index -> preferences.edit().putInt(WallpaperSettings.variantKey(mode), index).apply());
         }
         boolean canyon = settings.musicVisualizer == WallpaperSettings.MUSIC_CANYON;
-        LinearLayout row = setting(musicOptions);
-        if (canyon) action(row, R.string.canyon_browser,
+        if (canyon) action(setting(sceneOptions), R.string.canyon_browser,
                 com.google.android.material.R.attr.materialButtonOutlinedStyle, () -> openCanyon(true));
-        addAudioPermission(row, audioGrantedWhenBuilt);
-        slider(musicOptions, R.string.music_audio_response_boost, R.string.music_audio_response_boost_help,
-                WallpaperSettings.AUDIO_RESPONSE_BOOST, settings.audioResponseBoost, 0,
-                WallpaperSettings.MAX_AUDIO_RESPONSE_BOOST, R.string.decibel_label, R.string.decibel_value);
+        if (reactive) addPresetAudioHint(sceneOptions, false);
+        else {
+            presetAudioHint = null;
+            watchPresetPlayback();
+        }
+        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) {
+            int help = reactive ? R.string.room_visualizer_help : R.string.room_canyon_help;
+            link(sceneOptions, R.string.room_visualizer, help, this::openRoomVisualizer).setId(R.id.room_visualizer);
+        }
+        if (reactive || Build.VERSION.SDK_INT >= 29) {
+            LinearLayout playback = section(musicOptions, R.string.device_playback);
+            if (reactive) {
+                addAudioPermission(setting(playback), audioGrantedWhenBuilt);
+                slider(playback, R.string.music_audio_response_boost, R.string.music_audio_response_boost_help,
+                        WallpaperSettings.AUDIO_RESPONSE_BOOST, settings.audioResponseBoost, 0,
+                        WallpaperSettings.MAX_AUDIO_RESPONSE_BOOST, R.string.decibel_label, R.string.decibel_value);
+            }
+            if (Build.VERSION.SDK_INT >= 29)
+                link(playback, R.string.music_advanced_audio, R.string.music_advanced_audio_help, Page.ADVANCED_AUDIO);
+        }
         if (!canyon) return;
-        toggle(musicOptions, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
+        LinearLayout terrain = section(musicOptions, R.string.canyon_title);
+        toggle(terrain, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
                 WallpaperSettings.CANYON_SMOOTH_TERRAIN, settings.canyonSmoothTerrain);
-        selector(musicOptions, R.string.canyon_focus, R.string.canyon_focus_help,
+        selector(terrain, R.string.canyon_focus, R.string.canyon_focus_help,
                 WallpaperSettings.CANYON_FOCUS_SAMPLES, settings.canyonFocusSamples,
                 R.array.canyon_focus_samples, new int[]{1, 4, 12});
+    }
+
+    void addPresetAudioHint(LinearLayout parent, boolean inCanyonBrowser) {
+        LinearLayout hint = column();
+        hint.setId(R.id.preset_audio_hint);
+        hint.setPadding(dp(20), 0, dp(20), 0);
+        helper(hint, inCanyonBrowser ? R.string.canyon_audio_hint : R.string.preset_audio_hint);
+        if (inCanyonBrowser && getPackageManager().hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) {
+            MaterialButton mic = new MaterialButton(this, null, androidx.appcompat.R.attr.borderlessButtonStyle);
+            mic.setId(R.id.room_visualizer);
+            mic.setText(R.string.try_room_mic);
+            mic.setMinHeight(dp(48));
+            mic.setOnClickListener(v -> openRoomVisualizer());
+            hint.addView(mic, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        hint.setVisibility(View.GONE);
+        parent.addView(hint, fullWidth());
+        presetAudioHint = hint;
+        watchPresetPlayback();
+    }
+
+    private void watchPresetPlayback() {
+        boolean watch = resumed && presetAudioHint != null;
+        if (watch) presetIncludesMedia = WallpaperSettings.read(preferences).shizukuAudio;
+        presetPlayback.setListening(watch);
+        if (watch) updatePresetAudioHint();
+    }
+
+    private void updatePresetAudioHint() {
+        if (presetAudioHint == null) return;
+        presetAudioHint.setVisibility(presetPlayback.isPlaying(presetIncludesMedia) ? View.GONE : View.VISIBLE);
     }
 
     private void addAudioPermission(LinearLayout row, boolean granted) {
@@ -776,6 +953,7 @@ public class MainActivity extends AppCompatActivity {
         card.setCardElevation(0);
         card.setStrokeWidth(0);
         card.setRadius(dp(16));
+        card.setClipToOutline(true);
         LinearLayout group = column();
         group.setPadding(0, dp(4), 0, dp(4));
         card.addView(group);
@@ -860,9 +1038,9 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle(title)
                 .setSingleChoiceItems(options, current[0], (dialog, position) -> {
                     current[0] = position;
-                    onSelected.accept(values[position]);
                     valueText.setText(options[position]);
                     describeSelector(row, title, help, options[position]);
+                    onSelected.accept(values[position]);
                     dialog.dismiss();
                 })
                 .setNegativeButton(android.R.string.cancel, null).show());
@@ -883,7 +1061,7 @@ public class MainActivity extends AppCompatActivity {
         });
         TypedValue ripple = new TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
-        row.setBackgroundResource(ripple.resourceId);
+        row.setForeground(getDrawable(ripple.resourceId));
     }
 
     private void describeSelector(View row, int title, int help, String value) {
@@ -909,13 +1087,16 @@ public class MainActivity extends AppCompatActivity {
         value.setText(hexColour(selected));
         describeSelector(row, title, 0, hexColour(selected));
         makeButton(row);
-        row.setOnClickListener(view -> colourPicker(title, current[0], colour -> {
+        IntConsumer apply = colour -> {
             current[0] = colour;
             preferences.edit().putInt(key, colour).apply();
             swatch.setColor(colour);
             value.setText(hexColour(colour));
             describeSelector(row, title, 0, hexColour(colour));
-        }));
+        };
+        row.setOnClickListener(view -> colourPicker(title, key, current[0], null, apply));
+        Bundle draft = getSavedStateRegistry().consumeRestoredStateForKey(key);
+        if (draft != null) colourPicker(title, key, draft.getInt("colour", selected), draft, apply);
     }
 
     private GradientDrawable colourShape(int value) {
@@ -930,7 +1111,8 @@ public class MainActivity extends AppCompatActivity {
         return String.format(Locale.ROOT, "#%06X", colour & 0x00ffffff);
     }
 
-    private void colourPicker(int title, int selected, IntConsumer onSelected) {
+    private void colourPicker(int title, String key, int selected, Bundle draft, IntConsumer onSelected) {
+        if (colourDialog != null) return;
         LinearLayout content = column();
         content.setPadding(dp(24), dp(8), dp(24), 0);
         GradientDrawable preview = colourShape(selected);
@@ -943,8 +1125,8 @@ public class MainActivity extends AppCompatActivity {
         helper(content, R.string.colour_wheel_help);
         ColourWheel wheel = new ColourWheel(this);
         content.addView(wheel, fullWidth());
-        float[] hsv = new float[3];
-        Color.colorToHSV(selected, hsv);
+        float[] hsv = draft == null ? new float[3] : draft.getFloatArray("hsv");
+        if (draft == null) Color.colorToHSV(selected, hsv);
         wheel.setSelection(hsv[0], hsv[1]);
         TextView brightnessLabel = text(content, R.string.brightness,
                 com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 0);
@@ -1092,7 +1274,33 @@ public class MainActivity extends AppCompatActivity {
                     onSelected.accept(current[0]);
                     dialog.dismiss();
                 }));
+        colourDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            getSavedStateRegistry().unregisterSavedStateProvider(key);
+            colourDialog = null;
+        });
+        getSavedStateRegistry().registerSavedStateProvider(key, () -> {
+            Bundle saved = new Bundle();
+            saved.putInt("colour", current[0]);
+            saved.putFloatArray("hsv", hsv.clone());
+            saved.putBoolean("expanded", details.getVisibility() == View.VISIBLE);
+            saved.putString("hex", hex.getText().toString());
+            saved.putInt("cursor", hex.hasFocus() ? hex.getSelectionEnd() : -1);
+            saved.putInt("scroll", viewport.getScrollY());
+            return saved;
+        });
         dialog.show();
+        if (draft != null) {
+            if (draft.getBoolean("expanded")) precise.performClick();
+            String entered = draft.getString("hex");
+            if (entered != null && !entered.contentEquals(hex.getText())) hex.setText(entered);
+            int cursor = draft.getInt("cursor", -1);
+            if (cursor >= 0) {
+                hex.requestFocus();
+                hex.setSelection(Math.min(cursor, hex.length()));
+            }
+            viewport.post(() -> viewport.scrollTo(0, draft.getInt("scroll")));
+        }
     }
 
     private void slider(LinearLayout parent, int title, int help, String key, int selected, int minimum, int maximum) {

@@ -65,15 +65,25 @@ public final class WaveWallpaperService extends WallpaperService {
                         new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
                 launcher = home == null ? null : home.activityInfo.packageName;
             }
+            resetTaps();
+            host.setVisible(visible);
+        }
+
+        private void resetTaps() {
             main.removeCallbacks(rawSingleTap);
             tap.reset();
             gestures.reset(commandLaunchers.contains(launcher));
-            host.setVisible(visible);
         }
 
         @Override public void onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) gestures.down();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (!canTapWallpaper()) {
+                    resetTaps();
+                    return;
+                }
+                gestures.down();
+            }
             int fingers = tap.onTouchEvent(event);
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 if (gestures.finish(canTapWallpaper() ? fingers : 0, tap.multiple(), SystemClock.uptimeMillis())) {
@@ -95,7 +105,9 @@ public final class WaveWallpaperService extends WallpaperService {
         }
 
         private boolean canTapWallpaper() {
-            return !isPreview() && isVisible() && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+            if (isPreview() || !isVisible()) return false;
+            if (Build.VERSION.SDK_INT >= 34 && WallpaperTaps.lockScreenOnly(getWallpaperFlags())) return false;
+            return !getSystemService(KeyguardManager.class).isKeyguardLocked();
         }
 
         @Override public void onOffsetsChanged(float xOffset, float yOffset, float xStep, float yStep,
@@ -118,6 +130,7 @@ public final class WaveWallpaperService extends WallpaperService {
         }
 
         @Override public void onSurfaceDestroyed(SurfaceHolder holder) {
+            resetTaps();
             host.surfaceDestroyed(holder);
             super.onSurfaceDestroyed(holder);
         }

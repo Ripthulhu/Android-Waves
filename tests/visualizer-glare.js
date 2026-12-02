@@ -31,6 +31,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     // A dimmed Gaia shot keeps its halo in proportion. A negative threshold still leaves black space black.
     const gaiaSeed = program(vertex, gaiaSeedShader);
     const colour = make(1, 1, gl.RGBA16F), mask = make(1, 1, gl.RGBA16F);
+    const fixedMask = make(1, 1, gl.RGB10_A2);
     for (const [level, gain, threshold, expected] of [[0, 1, -.35, 0], [.4, 1, .55, 0],
             [.5, 1, .05, .025], [1, 1, .55, .1125], [.25, .25, .55, .028125]]) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, colour.framebuffer);
@@ -46,35 +47,60 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rgba);
         if (Math.abs(rgba[0] - expected) > .0001) throw Error('Gaia glare seed changed: ' + rgba);
     }
-    // Move the Earth's silhouette across a solar footprint. The direct source belongs to one level.
-    const sky = make(4,1,gl.RGB10_A2), strip = make(1,1,gl.RGB10_A2);
-    for (const visible of [0,1,2,3,4]) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer);
-        gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
-        gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(0,0,visible,1);
-        gl.clearBufferfv(gl.COLOR,0,[.8,.6,.4,1]);
-        gl.disable(gl.SCISSOR_TEST);
-        bind(0,sky);
-        gl.uniform1i(gaiaSeed('uHorizontal'),1);
-        gl.uniform1f(gaiaSeed('uWhite'),1);
-        gl.uniform1f(gaiaSeed('uFootprint'),4);
-        draw(strip,1,1);
-        bind(0,strip);
-        gl.uniform1i(gaiaSeed('uHorizontal'),0);
-        gl.uniform1f(gaiaSeed('uFootprint'),1);
-        for (const solarGain of [0,3.4]) {
-            gl.uniform1f(gaiaSeed('uSunGain'),solarGain);
+    // At 10 bits a just-above-threshold Earth highlight still has two codes of brightness.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, colour.framebuffer);
+    gl.clearBufferfv(gl.COLOR, 0, [.5,.5,.5,0]);
+    bind(0,colour);
+    gl.uniform1f(gaiaSeed('uWhite'),1);
+    gl.uniform1f(gaiaSeed('uThreshold'),.234375);
+    gl.uniform1i(gaiaSeed('uFixedPoint'),1);
+    draw(fixedMask,1,1);
+    const dim = new Uint32Array(1);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_INT_2_10_10_10_REV,dim);
+    if ((dim[0] & 1023) !== 2) throw Error('Gaia lost a dim Earth highlight at 10 bits');
+    // Reveal a 4×2 solar patch a column at a time. Even the coarsest level must see the visible fraction.
+    const seedProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    program(vertex, copyShader);
+    const copyProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    for (const format of [gl.RGB10_A2, gl.RGBA16F]) {
+        const fixed = format === gl.RGB10_A2;
+        const sky = make(8,4,fixed ? gl.RGBA8 : gl.RGBA16F), strip = make(2,4,format);
+        const fine = make(2,2,format);
+        for (const visible of [0,1,2,3,4]) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, sky.framebuffer);
+            gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(2,1,visible,2);
+            gl.clearBufferfv(gl.COLOR,0,[1,.6,.4,1]);
+            gl.disable(gl.SCISSOR_TEST);
+            gl.useProgram(seedProgram);
+            bind(0,sky);
+            gl.uniform1i(gaiaSeed('uHorizontal'),1);
+            gl.uniform1i(gaiaSeed('uFixedPoint'),fixed);
+            gl.uniform1f(gaiaSeed('uWhite'),1);
+            gl.uniform1f(gaiaSeed('uFootprint'),4);
+            draw(strip,2,4);
+            bind(0,strip);
+            gl.uniform1i(gaiaSeed('uHorizontal'),0);
+            gl.uniform1f(gaiaSeed('uFootprint'),2);
+            draw(fine,2,2);
+            gl.useProgram(copyProgram);
+            bind(0,fine);
             draw(mask,1,1);
             const rgba = new Float32Array(4);
             gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
-            for (const [ch,light] of [.8,.6,.4].entries()) {
-                const expected = solarGain ? visible/4*light : 0;
-                if (Math.abs(rgba[ch]-expected) > .002) throw Error('Gaia eclipse seed: '+rgba);
+            // The fixed target caps the peak while preserving the disc's colour.
+            // An exposed white pixel gets a 6.25 gain in the floating-point seed.
+            const solarGain = fixed ? 1 : 6.25;
+            for (const [ch,light] of [1,.6,.4].entries()) {
+                const expected = visible * 2 / (8 * 4) * solarGain * light;
+                if (Math.abs(rgba[ch]-expected) > .002)
+                    throw Error('Gaia eclipse lost light or colour at coarse scale: '+rgba);
             }
         }
     }
     // A bright brush backdrop stays unchanged when the music drives the glow.
+    gl.useProgram(seedProgram);
     gl.uniform1i(gaiaSeed('uGaia'), 0);
     gl.uniform1i(gaiaSeed('uBrushesOnly'), 1);
     gl.uniform1i(gaiaSeed('uHorizontal'), 1);

@@ -7,7 +7,6 @@ import static org.lgxmb.wallpaper.WallpaperSettings.*;
 
 /** Per-shot glare before scene transitions and display encoding. */
 final class AddonGlare {
-    private static final float GAIA_SUN_GAIN = 3.4f;
     enum Source { FRAME, BRUSHES, GAIA }
     record Profile(float level, float threshold, int first, int count, float power,
                    float redRadius, float greenRadius, float blueRadius) {
@@ -45,7 +44,7 @@ final class AddonGlare {
         };
     }
 
-    private final WaveRenderer.Program seed, blur, sum, copy;
+    private final WaveRenderer.Program seed, box, blur, sum, copy;
     private final WaveRenderer.Target[] levels = new WaveRenderer.Target[9], rows = new WaveRenderer.Target[9];
     private final WaveRenderer.Target[] horizontalSeeds = new WaveRenderer.Target[3];
     private final float[] filterWeights = new float[24], scaleWeights = new float[8];
@@ -57,6 +56,9 @@ final class AddonGlare {
         this.format = format;
         this.copy = copy;
         seed = renderer.program(assets, "fullscreenVertex.vert", "addonGlareSeed.frag");
+        box = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareDown.frag");
+        seed.use();
+        seed.i("uFixedPoint", format == GL_RGBA16F ? 0 : 1);
         blur = renderer.program(assets, "fullscreenVertex.vert", "addonGlareBlur.frag");
         sum = renderer.program(assets, "fullscreenVertex.vert", "addonGlareSum.frag");
         sum.use();
@@ -79,14 +81,8 @@ final class AddonGlare {
             levels[i] = new WaveRenderer.Target(sw, sh, format);
             rows[i] = new WaveRenderer.Target(sw, sh, format);
         }
-        WaveRenderer.Target horizontal = horizontalSeeds[p.first];
-        // Keep the solar mask's alpha precision through the first reduction on fixed-point GPUs.
-        int seedFormat = format == GL_RGB10_A2 ? source.format : format;
-        if (horizontal == null || horizontal.format != seedFormat) {
-            WaveRenderer.Target next = new WaveRenderer.Target(levels[p.first].width, height, seedFormat);
-            WaveRenderer.dispose(horizontal);
-            horizontalSeeds[p.first] = next;
-        }
+        if (horizontalSeeds[p.first] == null)
+            horizontalSeeds[p.first] = new WaveRenderer.Target(levels[p.first].width, height, format);
     }
 
     static int kernel(float[] weights, int channel, float sigma) {
@@ -128,7 +124,6 @@ final class AddonGlare {
         seed.f("uWhite", white);
         seed.i("uGaia", gaia ? 1 : 0);
         seed.i("uBrushesOnly", source == Source.BRUSHES ? 1 : 0);
-        seed.f("uSunGain", 0);
         seed.f("uThreshold", gaia ? threshold : threshold * white);
         seed.i("uHorizontal", 1);
         seed.f("uFootprint", (float) width / horizontal.width);
@@ -138,14 +133,19 @@ final class AddonGlare {
         draw(horizontal.texture, first);
 
         // Build the reduced images from the unblurred seed. Each size has its own pair of filters.
-        copy.use();
-        for (int i = p.first + 1; i < p.first + p.count; i++) draw(levels[i-1].texture, levels[i]);
-        if (gaia) {
-            seed.use();
-            seed.f("uSunGain", GAIA_SUN_GAIN);
-            draw(horizontal.texture, first);
+        for (int i = p.first + 1; i < p.first + p.count; i++) {
+            WaveRenderer.Target from = levels[i-1], to = levels[i];
+            // A bilinear tap drops the outer columns in an odd reduction such as 3 to 1.
+            if (gaia && (from.width > 2 * to.width || from.height > 2 * to.height)) {
+                box.use();
+                box.f2("uBoxSize", (float) from.width / to.width, (float) from.height / to.height);
+            } else {
+                copy.use();
+            }
+            draw(from.texture, to);
         }
         blur.use();
+        blur.i("uBounded", gaia ? 1 : 0);
         if (lastProfile != p) {
             int r = kernel(filterWeights, 0, p.redRadius);
             int g = kernel(filterWeights, 1, p.greenRadius);
@@ -165,7 +165,6 @@ final class AddonGlare {
         sum.i("uCount", p.count);
         sum.f("uGaiaWhite", gaia ? white : 0f);
         scaleWeights(p, level, scaleWeights);
-        if (gaia) scaleWeights[0] *= GAIA_SUN_GAIN;
         glUniform1fv(sum.location("uWeight[0]"), p.count, scaleWeights, 0);
         for (int i = 0; i < scaleWeights.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
