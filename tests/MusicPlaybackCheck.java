@@ -20,9 +20,19 @@ public final class MusicPlaybackCheck {
         assert !MusicPlayback.isPlaybackMedia(USAGE_VOICE_COMMUNICATION, CONTENT_TYPE_SPEECH);
         int off = WallpaperSettings.MUSIC_OFF, canyon = WallpaperSettings.MUSIC_CANYON;
         for (int mode : WallpaperSettings.MUSIC_MODES) {
-            assert MusicPlayback.needsPlayback(mode, false) == (mode != off);
-            assert MusicPlayback.needsPlayback(mode, true) == (mode != off
+            assert MusicPlayback.needsPlayback(mode, false, off) == (mode != off);
+            assert MusicPlayback.needsPlayback(mode, true, off) == (mode != off
                     && mode != WallpaperSettings.MUSIC_WAVE && mode != WallpaperSettings.MUSIC_GAIA);
+            if (WallpaperSettings.usesSpectrum(mode)) {
+                for (int target : new int[]{off, WallpaperSettings.MUSIC_WAVE, WallpaperSettings.MUSIC_GAIA}) {
+                    assert MusicPlayback.needsPlayback(target, true, mode);
+                    assert MusicPlayback.needsPlayback(target, false, mode);
+                    assert MusicPlayback.spectrumMode(target, mode, true) == mode;
+                    assert MusicPlayback.spectrumMode(target, mode, false) == off;
+                    assert MusicPlayback.spectrumMode(target, off, true) == off;
+                }
+                assert MusicPlayback.spectrumMode(mode, off, true) == mode;
+            }
         }
         assert MusicPlayback.playbackMode(canyon, off, false, 0) == off;
         assert MusicPlayback.playbackMode(canyon, canyon, false, 0) == canyon;

@@ -24,6 +24,7 @@ public final class WaveSceneCheck {
         displayLifetime();
         continuity(reference);
         viewportAndMotion(reference);
+        swipeWhileWavesAreHidden(reference);
         exitPresentation(reference);
         sparkleToggle(reference);
         shakeSpeed(reference);
@@ -405,6 +406,27 @@ public final class WaveSceneCheck {
         check(scene.scroll.pan(4, true, .3f) == pan, "Exit must retain the dream's last viewport");
     }
 
+    private static void swipeWhileWavesAreHidden(JSONObject reference) throws Exception {
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        scene.configure(settings(Map.of(WallpaperSettings.SCROLL_STRENGTH, 100)));
+        Object home = new Object();
+        scene.activate(home, WALLPAPER);
+        scene.setOffsets(home, 0, 0, .5f, 0);
+        scene.setVisualizer(home, WallpaperSettings.MUSIC_GAIA);
+        long time = FRAME;
+        for (int i = 0; i < 40; i++) scene.advance(home, time += FRAME);
+        check(scene.waveWeight() == 0, "Gaia must cover the waves before the swipe");
+        int revision = scene.wave.revision;
+        scene.setOffsets(home, 1, 0, .5f, 0);
+        for (int i = 0; i < 120; i++) scene.advance(home, time += FRAME);
+        check(scene.wave.revision == revision, "An off-screen swipe must leave wave physics paused");
+        scene.setVisualizer(home, WallpaperSettings.MUSIC_OFF);
+        scene.advance(home, time + FRAME);
+        check(scene.scroll.pan(4, true, 1) == -3 && scene.scroll.speed(1) == 1,
+                "Returning waves must use the current page without replaying an old swipe");
+    }
+
     private static void advanceExpected(WaveSimulation wave, ParticleSimulation particles) {
         float seconds = FRAME / 1_000_000_000f;
         wave.advance(seconds);
@@ -426,7 +448,7 @@ public final class WaveSceneCheck {
             scene.setCanyonGravity(home, 0, 6, 0, 7.8f, time, false);
             scene.advance(home, time, null, time);
         }
-        check(Math.abs(scene.canyonTiltX + .5f) < .001f && scene.canyonTiltY == 0,
+        check(Math.abs(scene.canyonTiltX + .5f) < .001f && scene.canyonPitch() == 0,
                 "Canyon must steer at the selected strength with sparkles and extra wave motion off");
         scene.activate(dream, DREAM);
         for (int i = 0; i < 6; i++) {
@@ -453,7 +475,7 @@ public final class WaveSceneCheck {
             scene.setCanyonGravity(dream, 1, 0, -6, 7.8f, time, true);
             scene.advance(dream, time, null, time);
         }
-        check(scene.canyonTiltX > .49f && scene.canyonTiltY == 0, "Landscape must also work with accelerometer input");
+        check(scene.canyonTiltX > .49f && scene.canyonPitch() == 0, "Landscape must also work with accelerometer input");
         scene.configure(settings(Map.of(WallpaperSettings.PHONE_MOTION, false)));
         for (int i = 0; i < 60; i++) {
             time += FRAME;
@@ -474,7 +496,7 @@ public final class WaveSceneCheck {
             scene.setCanyonRotationVector(dream, 0, center, side, side, center, time);
             scene.advance(dream, time, null, time);
         }
-        check(scene.canyonTiltX < -.32f && scene.canyonTiltX > -.35f && Math.abs(scene.canyonTiltY) < .001f,
+        check(scene.canyonTiltX < -.32f && scene.canyonTiltX > -.35f && Math.abs(scene.canyonPitch()) < .001f,
                 "An upright turn must steer horizontally at half strength while the screen saver owns the scene");
 
         float pitch = (float) Math.sin(Math.toRadians(10));
@@ -490,8 +512,13 @@ public final class WaveSceneCheck {
                 scene.setCanyonRotationVector(dream, rotation, x, y, 0, uprightW, time);
                 scene.advance(dream, time, null, time);
             }
-            check(scene.canyonTiltY < -.32f && scene.canyonTiltY > -.35f && Math.abs(scene.canyonTiltX) < .001f,
-                    "Pitch must steer the camera in the opposite direction at display rotation " + rotation);
+            scene.setDisplaySize(120, 240);
+            float portraitPitch = scene.canyonPitch();
+            scene.setDisplaySize(240, 120);
+            float landscapePitch = scene.canyonPitch();
+            check(portraitPitch > .32f && portraitPitch < .35f && landscapePitch < -.32f && landscapePitch > -.35f
+                            && Math.abs(scene.canyonTiltX) < .001f,
+                    "Only a portrait display reverses pitch at display rotation " + rotation);
 
             time += 600_000_000L;
             scene.setCanyonRotationVector(dream, rotation, 0, 0, 0, 1, time);
@@ -501,7 +528,7 @@ public final class WaveSceneCheck {
                 scene.setCanyonRotationVector(dream, rotation, y, -x, 0, uprightW, time);
                 scene.advance(dream, time, null, time);
             }
-            check(scene.canyonTiltX < -.32f && scene.canyonTiltX > -.35f && Math.abs(scene.canyonTiltY) < .001f,
+            check(scene.canyonTiltX < -.32f && scene.canyonTiltX > -.35f && Math.abs(scene.canyonPitch()) < .001f,
                     "Yaw must steer the camera in the opposite direction at display rotation " + rotation);
         }
     }
@@ -532,6 +559,8 @@ public final class WaveSceneCheck {
         check(midway[WallpaperSettings.MUSIC_CANYON] > .49f && midway[WallpaperSettings.MUSIC_CANYON] < .51f,
                 "Canyon must dissolve into the moving wave");
         scene.setVisualizer(dream, WallpaperSettings.MUSIC_GAIA);
+        check(scene.visibleSpectrumMode() == WallpaperSettings.MUSIC_CANYON,
+                "Keep Canyon listening while Gaia prepares and its fade is queued");
         check(Arrays.equals(midway, scene.musicWeights), "An interrupted fade must start from the displayed mix");
         for (int n = 0; n < 5; n++) scene.advance(dream, time += FRAME);
         float sum = 0;
@@ -547,6 +576,7 @@ public final class WaveSceneCheck {
         scene.advance(home, time += FRAME);
         check(scene.waveWeight() == 0 && scene.musicWeights[WallpaperSettings.MUSIC_GAIA] == 1
                         && Arrays.equals(frozen, scene.wave.controls), "An opaque Gaia should suspend the wave");
+        check(scene.visibleSpectrumMode() == WallpaperSettings.MUSIC_OFF, "The completed Gaia fade must release Canyon audio");
         scene.setVisualizer(home, WallpaperSettings.MUSIC_OFF);
         float[] before = new float[11], after = new float[11];
         scene.gaiaFlight.pose(before);
@@ -618,10 +648,11 @@ public final class WaveSceneCheck {
 
         scene.setVisualizer(dream, WallpaperSettings.MUSIC_OFF);
         scene.advance(dream, time += FRAME);
-        check(scene.hasMusicVisualizer() && scene.musicBands.bass < bass && scene.musicTime > phase,
+        check(scene.hasMusicVisualizer() && scene.visibleSpectrumMode() == mode
+                        && scene.musicBands.bass < bass && scene.musicTime > phase,
                 "Music stop must release the audio levels and keep HDR through the fade");
         for (int frame = 0; frame < 36; frame++) scene.advance(dream, time += FRAME);
-        check(!scene.hasMusicVisualizer() && !scene.hasBandEffect() && scene.waveWeight() == 1,
+        check(!scene.hasMusicVisualizer() && scene.visibleSpectrumMode() == WallpaperSettings.MUSIC_OFF && scene.waveWeight() == 1,
                 "The music scene must fade back to the regular waves");
     }
 

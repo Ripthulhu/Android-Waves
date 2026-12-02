@@ -14,7 +14,7 @@ final class CanyonTerrain {
     private final float[] audio = new float[SIZE];
     float fraction;
     long committed, revision;
-    double detailPhase;
+    double detailPhase, elapsedSeconds;
     private double lastDetailPosition;
     private float lastDetailScale = Float.NaN;
     private float spectrumWidth = Float.NaN;
@@ -32,6 +32,7 @@ final class CanyonTerrain {
     void advance(float seconds, float speed, float width, float detailScale, float[] spectrum) {
         float elapsed = Math.min(seconds, .1f);
         if (elapsed > 0) {
+            elapsedSeconds += elapsed;
             if (spectrum == null) {
                 // Keep moving through the last live levels while the input reconnects.
                 float decay = (float) Math.exp(-elapsed / .75f);

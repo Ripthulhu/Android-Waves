@@ -96,7 +96,12 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     const extract = program(vertex, downShader);
     for (const [width,height,rows] of [[3072,48,2], [1440,180,16], [1439,177,16]]) {
         const sw = Math.ceil(width/4), sh = Math.ceil(height/4);
-        const stripe = make(width,height,gl.RGBA8), seed = make(sw,sh,gl.RGBA16F);
+        // A 50% Home frame can reuse the larger allocation left by Purple Wave.
+        // Bright padding makes any sample outside the current viewport visible.
+        const capacity = width === 3072 ? 1 : 2;
+        const stripe = make(width,height,gl.RGBA8), seed = make(capacity*sw,capacity*sh,gl.RGBA16F);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,seed.framebuffer);
+        gl.clearBufferfv(gl.COLOR,0,[1,1,1,1]);
         const small = make(128,rows,gl.RGBA16F);
         const area = (width/128) * (height/rows);
         for (const knee of [[.08,.32],[.38,.68]]) for (let offset=0; offset<48; offset++) {

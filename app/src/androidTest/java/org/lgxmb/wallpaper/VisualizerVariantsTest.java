@@ -17,6 +17,8 @@ import java.nio.FloatBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
+import java.util.GregorianCalendar;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -58,6 +60,45 @@ public final class VisualizerVariantsTest {
         eglDestroyContext(display, context);
         eglTerminate(display);
         app.deleteSharedPreferences(FILE);
+    }
+
+    @Test public void paletteBackdropRedrawsOnlyWhenItsInputsChange() {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        long noon = new GregorianCalendar(2026, Calendar.JANUARY, 15, 12, 0).getTimeInMillis() / 1000;
+        long dusk = noon + 7 * 3600;
+        int[] query = new int[1];
+        glGenQueries(1, query, 0);
+        try {
+            for (int mode : new int[]{WallpaperSettings.COLOUR_SYSTEM, WallpaperSettings.COLOUR_CUSTOM}) {
+                prefs.edit().putInt(WallpaperSettings.COLOUR_MONTH, mode).apply();
+                renderer.applySettings(WallpaperSettings.read(prefs));
+                assertTrue("First frame", backdropDrawn(renderer, noon, query[0]));
+                assertFalse("Steady daylight", backdropDrawn(renderer, noon + 1, query[0]));
+                if (mode == WallpaperSettings.COLOUR_SYSTEM) {
+                    renderer.setSystemColours(0xffcc3355, 0xff225588, 0xff445566);
+                } else {
+                    prefs.edit().putInt(WallpaperSettings.CUSTOM_PRIMARY, 0xffcc3355).apply();
+                    renderer.applySettings(WallpaperSettings.read(prefs));
+                }
+                assertTrue("Palette edit in the same second", backdropDrawn(renderer, noon + 1, query[0]));
+                assertFalse("Recolored backdrop is cached", backdropDrawn(renderer, noon + 2, query[0]));
+                assertTrue("Dusk", backdropDrawn(renderer, dusk, query[0]));
+                assertTrue("Dusk fade advances each second", backdropDrawn(renderer, dusk + 1, query[0]));
+            }
+        } finally {
+            glDeleteQueries(1, query, 0);
+            renderer.release();
+        }
+    }
+
+    private static boolean backdropDrawn(WaveRenderer renderer, long second, int query) {
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+        renderer.updateBackground(second);
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+        int[] result = new int[1];
+        glGetQueryObjectuiv(query, GL_QUERY_RESULT, result, 0);
+        assertEquals(GL_NO_ERROR, glGetError());
+        return result[0] != 0;
     }
 
     @Test public void consciousPaintSurvivesRedrawGainsAndRotation() throws Exception {
@@ -112,6 +153,29 @@ public final class VisualizerVariantsTest {
         }
     }
 
+    @Test public void filamentsCrossingsDimWithTheScene() throws Exception {
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        FilamentsRenderer strands = new FilamentsRenderer(renderer, app.getAssets());
+        WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        try {
+            strands.draw(scene, 1, 1, SHORT, output);
+            byte[] full = pixels(LONG, SHORT);
+            strands.draw(scene, .5f, .5f, SHORT, output);
+            byte[] half = pixels(LONG, SHORT);
+            int bright = 0;
+            for (int i = 0; i < full.length; i++) {
+                if (i % 4 == 3 || (full[i] & 255) < 70) continue;
+                assertEquals("Dimmed strand", .5f * (full[i] & 255), half[i] & 255, 3);
+                bright++;
+            }
+            assertTrue("Visible strands", bright > 100);
+        } finally {
+            WaveRenderer.dispose(output);
+            renderer.release();
+        }
+    }
+
     @Test public void modularTrailsDecayOncePerSceneTick() throws Exception {
         WaveScene scene = new WaveScene();
         WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
@@ -134,14 +198,16 @@ public final class VisualizerVariantsTest {
                 assertTrue("Visible Modular bar", contrast > 32);
                 float base = Math.round(255 * bg[channel % 4]);
                 float keep = 1 - scene.modularMotion.clearAlpha(variant);
-                for (int ticks : new int[]{1, 1, 3}) {
+                float[] gains = {1, .5f, .75f};
+                int[] frames = {1, 1, 3};
+                for (int i = 0; i < frames.length; i++) {
                     // Simulate glare or another scene overwriting the shared output.
                     glClearColor(0, 1, 0, 1);
                     glClear(GL_COLOR_BUFFER_BIT);
-                    scene.modularMotion.frame = ticks;
-                    modular.draw(scene, 1, 1, SHORT, output);
-                    float expected = base + ((bars[channel] & 255) - base) * (float) Math.pow(keep, ticks);
-                    assertEquals("Preset " + variant + " at tick " + ticks, expected,
+                    scene.modularMotion.frame = frames[i];
+                    modular.draw(scene, gains[i], gains[i], SHORT, output);
+                    float expected = base + ((bars[channel] & 255) - base) * (float) Math.pow(keep, frames[i]);
+                    assertEquals("Preset " + variant + " at tick " + frames[i], expected * gains[i],
                             pixels(LONG, SHORT)[channel] & 255, 2);
                 }
                 scene.modularMotion.frame = 0;
@@ -187,6 +253,30 @@ public final class VisualizerVariantsTest {
                 AddonGlare.Profile profile = GaiaGlare.SHOTS[shot];
                 glare.add(scene, profile, profile.level(), profile.threshold(), 1f, AddonGlare.Source.GAIA);
                 for (byte value : pixels(LONG, SHORT)) assertEquals(0, value);
+            }
+        } finally {
+            WaveRenderer.dispose(scene);
+            glare.release();
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaFixedPointGlareKeepsPartialSunlight() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
+        AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGB10_A2);
+        WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        AddonGlare.Profile uniform = new AddonGlare.Profile(.6f, 0, 1, 1f, 1f);
+        try {
+            for (float share : new float[]{0f, .08f, .12f, .16f}) {
+                scene.bind();
+                glClearColor(.8f, .8f, .8f, share);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glare.add(scene, uniform, uniform.level(), 0, 1, AddonGlare.Source.GAIA);
+                float solar = .8f * share;
+                float ground = .8f * (1 - share) * .25f * .8f * .8f;
+                float expected = .8f + .6f * .6f * (ground + 3.4f * solar);
+                assertEquals("Partial solar disc " + share, 255 * expected, pixels(LONG, SHORT)[0] & 255, 2);
             }
         } finally {
             WaveRenderer.dispose(scene);

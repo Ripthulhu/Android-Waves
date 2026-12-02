@@ -71,6 +71,7 @@ final class ScrollMotion {
         float dt = Math.min(.1f, seconds);
         // The launcher already animates offsets; only the extra motion pulse needs smoothing.
         position = target;
+        if (filteredOffset == target && pulse == 0) return;
         float previous = filteredOffset;
         filteredOffset += (target - filteredOffset) * (1 - (float) Math.exp(-14 * dt));
         if (Math.abs(target - filteredOffset) < .0001f) filteredOffset = target;

@@ -76,6 +76,7 @@ public final class WaveRenderer {
     private int uploadedOptics = -1;
     private int uploadedParticleRevision = -1, uploadedParticleCount;
     private long clockSecond = Long.MIN_VALUE;
+    private float cachedDaylight;
     private int grid = 128, resolutionPercent = 100, particleLimit = 2000;
     private int colourMonth, timeMode;
     private float panDistance = .3f, brightness = 1;
@@ -238,7 +239,7 @@ public final class WaveRenderer {
 
     void drawInitialBackdrop(WallpaperSettings settings, int width, int height) {
         applyBackdropSettings(settings);
-        updateBackground();
+        updateBackground(System.currentTimeMillis() / 1000);
         float x = SceneProjection.scaleX(width, height);
         float y = SceneProjection.scaleY(width, height);
         float pan = scroll.pan(x, settings.panEnabled, settings.panDistancePercent / 100f);
@@ -448,8 +449,15 @@ public final class WaveRenderer {
     private int drawMusic(int mode, float opacity, boolean anotherLayer, float seconds, float[] spectrum) {
         boolean lastOpaqueLayer = opacity >= 1 && !anotherLayer;
         if (!lastOpaqueLayer || mode != WallpaperSettings.MUSIC_CANYON) {
-            if (transitionTarget == null)
-                transitionTarget = new Target(waveTarget.width, waveTarget.height, opaqueFormat());
+            // These glare masks carry continuous coverage. Use one format throughout their crossfade.
+            boolean coverage = scene.musicWeights[WallpaperSettings.MUSIC_GAIA] > 0
+                    || scene.musicWeights[WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT] > 0;
+            int format = coverage ? sceneFormat() : opaqueFormat();
+            if (transitionTarget == null || transitionTarget.format != format) {
+                Target next = new Target(waveTarget.width, waveTarget.height, format);
+                dispose(transitionTarget);
+                transitionTarget = next;
+            }
         }
         prepareMusic(mode);
         int source;
@@ -482,7 +490,7 @@ public final class WaveRenderer {
             canyon.resize(waveTarget.width, waveTarget.height);
             canyon.setPreset(canyonGroup, canyonPreset);
             source = canyon.draw(scene.frameStamp(), seconds, width, height, brightness * screensaver.background,
-                    brightness * screensaver.wave, spectrum, scene.canyonTiltX, scene.canyonTiltY,
+                    brightness * screensaver.wave, spectrum, scene.canyonTiltX, scene.canyonPitch(),
                     lastOpaqueLayer ? null : transitionTarget);
         }
         if (lastOpaqueLayer) return source;
@@ -525,7 +533,7 @@ public final class WaveRenderer {
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glColorMask(true, true, true, true);
-        updateBackground();
+        updateBackground(System.currentTimeMillis() / 1000);
         if (musicBlend > 0) {
             try {
                 if (sceneBlend == null) sceneBlend = program(assets, "fullscreenVertex.vert", "sceneBlend.frag");
@@ -645,19 +653,25 @@ public final class WaveRenderer {
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    private void updateBackground() {
-        long second = System.currentTimeMillis() / 1000;
-        if (second == clockSecond || (colourMonth != 0 && timeMode != 0 && clockSecond != Long.MIN_VALUE)) return;
+    void updateBackground(long second) {
+        boolean cached = clockSecond != Long.MIN_VALUE;
+        if (second == clockSecond || (cached && colourMonth != 0 && timeMode != 0)) return;
         clockSecond = second;
         clock.update(second * 1000, TimeZone.getDefault(), colourMonth, timeMode);
+        boolean usesPalette = colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM;
+        if (usesPalette) {
+            float daylight = SystemPalette.daylight(clock.nightDayBlend);
+            if (cached && daylight == cachedDaylight) return;
+            cachedDaylight = daylight;
+        }
         monthlyTarget.bind();
         glDisable(GL_BLEND);
         glBindVertexArray(fullscreenVao);
-        if (colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM) {
+        if (usesPalette) {
             SystemPalette palette = colourMonth == WallpaperSettings.COLOUR_CUSTOM ? customPalette : systemPalette;
             systemProgram.use();
             glUniform3fv(systemProgram.location("uPalette"), 3, palette.linear, 0);
-            systemProgram.f("uDaylight", SystemPalette.daylight(clock.nightDayBlend));
+            systemProgram.f("uDaylight", cachedDaylight);
         } else {
             monthlyProgram.use();
             bindTexture(0, GL_TEXTURE_2D_ARRAY, monthlyTexture);

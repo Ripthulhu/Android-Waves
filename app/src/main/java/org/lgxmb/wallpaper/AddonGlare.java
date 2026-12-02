@@ -32,7 +32,7 @@ final class AddonGlare {
             odyssey(1.361111f,.1f,7), odyssey(.958333f,.175f,7)};
     private static final Profile BRUSH = new Profile(.3f, .183333f, 1, 1.5f, 2.9f);
     private static final Profile[] CONSCIOUS = {BRUSH, new Profile(0,.183333f,1,1.5f,2.9f),
-            new Profile(0,1.358333f,7,0,2.9f), BRUSH, new Profile(1.2f,.183333f,1,1.5f,2.9f), BRUSH};
+            new Profile(0,1.358333f,1,0,2.9f), BRUSH, new Profile(1.2f,.183333f,1,1.5f,2.9f), BRUSH};
 
     static Profile profile(int mode, int variant) {
         return switch (mode) {
@@ -79,8 +79,13 @@ final class AddonGlare {
             levels[i] = new WaveRenderer.Target(sw, sh, format);
             rows[i] = new WaveRenderer.Target(sw, sh, format);
         }
-        if (horizontalSeeds[p.first] == null) {
-            horizontalSeeds[p.first] = new WaveRenderer.Target(levels[p.first].width, height, format);
+        WaveRenderer.Target horizontal = horizontalSeeds[p.first];
+        // Keep the solar mask's alpha precision through the first reduction on fixed-point GPUs.
+        int seedFormat = format == GL_RGB10_A2 ? source.format : format;
+        if (horizontal == null || horizontal.format != seedFormat) {
+            WaveRenderer.Target next = new WaveRenderer.Target(levels[p.first].width, height, seedFormat);
+            WaveRenderer.dispose(horizontal);
+            horizontalSeeds[p.first] = next;
         }
     }
 

@@ -647,6 +647,9 @@ public class MainActivity extends AppCompatActivity {
         if (canyon) action(row, R.string.canyon_browser,
                 com.google.android.material.R.attr.materialButtonOutlinedStyle, () -> openCanyon(true));
         addAudioPermission(row, audioGrantedWhenBuilt);
+        slider(musicOptions, R.string.music_audio_response_boost, R.string.music_audio_response_boost_help,
+                WallpaperSettings.AUDIO_RESPONSE_BOOST, settings.audioResponseBoost, 0,
+                WallpaperSettings.MAX_AUDIO_RESPONSE_BOOST, R.string.decibel_label, R.string.decibel_value);
         if (!canyon) return;
         toggle(musicOptions, R.string.canyon_smooth_terrain, R.string.canyon_smooth_terrain_help,
                 WallpaperSettings.CANYON_SMOOTH_TERRAIN, settings.canyonSmoothTerrain);
@@ -1093,6 +1096,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void slider(LinearLayout parent, int title, int help, String key, int selected, int minimum, int maximum) {
+        slider(parent, title, help, key, selected, minimum, maximum, R.string.percent_label, R.string.percent_value);
+    }
+
+    private void slider(LinearLayout parent, int title, int help, String key, int selected, int minimum, int maximum,
+                        int labelFormat, int valueFormat) {
         LinearLayout row = setting(parent);
         TextView label = text(row, 0, com.google.android.material.R.style.TextAppearance_Material3_BodyLarge, 0);
         Slider slider = new Slider(this);
@@ -1103,14 +1111,14 @@ public class MainActivity extends AppCompatActivity {
         slider.setValue(selected);
         slider.setTickVisible(false);
         slider.setContentDescription(getString(title));
-        slider.setLabelFormatter(value -> getString(R.string.percent_value, Math.round(value)));
+        slider.setLabelFormatter(value -> getString(valueFormat, Math.round(value)));
         slider.setMinimumHeight(dp(48));
         label.setLabelFor(slider.getId());
-        label.setText(getString(R.string.percent_label, getString(title), selected));
+        label.setText(getString(labelFormat, getString(title), selected));
         slider.addOnChangeListener((view, value, fromUser) -> {
-            int percent = Math.round(value);
-            label.setText(getString(R.string.percent_label, getString(title), percent));
-            if (fromUser) preferences.edit().putInt(key, percent).apply();
+            int amount = Math.round(value);
+            label.setText(getString(labelFormat, getString(title), amount));
+            if (fromUser) preferences.edit().putInt(key, amount).apply();
         });
         row.addView(slider, fullWidth());
         helper(row, help);

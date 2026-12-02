@@ -110,13 +110,22 @@ final class MusicPlayback {
 
     int mode(int selected, int previous, boolean includeMedia) {
         if (!listening) return WallpaperSettings.MUSIC_OFF;
-        if (includeMedia)
-            return playbackMode(selected, previous, mediaPlaying, SystemClock.elapsedRealtime() - mediaQuietSince);
-        return playbackMode(selected, previous, playing, SystemClock.elapsedRealtime() - quietSince);
+        long since = includeMedia ? mediaQuietSince : quietSince;
+        return playbackMode(selected, previous, isPlaying(includeMedia), SystemClock.elapsedRealtime() - since);
     }
 
-    static boolean needsPlayback(int selected, boolean manual) {
-        return manual ? WallpaperSettings.usesSpectrum(selected) : selected != WallpaperSettings.MUSIC_OFF;
+    boolean isPlaying(boolean includeMedia) {
+        return includeMedia ? mediaPlaying : playing;
+    }
+
+    static boolean needsPlayback(int selected, boolean manual, int visibleSpectrum) {
+        return visibleSpectrum != WallpaperSettings.MUSIC_OFF
+                || (manual ? WallpaperSettings.usesSpectrum(selected) : selected != WallpaperSettings.MUSIC_OFF);
+    }
+
+    static int spectrumMode(int playingMode, int visibleSpectrum, boolean audible) {
+        if (WallpaperSettings.usesSpectrum(playingMode)) return playingMode;
+        return audible ? visibleSpectrum : WallpaperSettings.MUSIC_OFF;
     }
 
     static int playbackMode(int selected, int previous, boolean playing, long quietMs) {

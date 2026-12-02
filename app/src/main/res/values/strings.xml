@@ -86,6 +86,8 @@
     <string name="music_audio_manage">Open app permissions</string>
     <string name="music_audio_granted">Audio access is on.</string>
     <string name="music_audio_denied">Allow audio access to make the scene respond to the music.</string>
+    <string name="music_audio_response_boost">Audio response boost</string>
+    <string name="music_audio_response_boost_help">Make visuals react more strongly without changing playback volume.</string>
     <string name="music_shizuku_help">Shizuku can help when the visualizer stays still on Bluetooth. Waves asks for approval once.</string>
     <string name="music_shizuku_on">Waves can use Shizuku when the visualizer stays still on Bluetooth.</string>
     <string name="music_shizuku_needs_approval">Approve Waves in Shizuku to resume the Bluetooth fallback.</string>
@@ -158,6 +160,8 @@
     <string name="fxaa_help">Uses FXAA to soften jagged edges. Turn it off to save a little GPU work.</string>
     <string name="percent_label">%1$s · %2$d%%</string>
     <string name="percent_value">%1$d%%</string>
+    <string name="decibel_label">%1$s · %2$d dB</string>
+    <string name="decibel_value">%1$d dB</string>
     <string-array name="colour_modes">
         <item>Seasonal</item><item>System colours</item><item>Monthly</item><item>Custom</item>
     </string-array>

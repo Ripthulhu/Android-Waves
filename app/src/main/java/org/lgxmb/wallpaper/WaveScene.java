@@ -40,7 +40,9 @@ final class WaveScene {
     FibreMotion fibreMotion;
     float visualizerDelta;
     CanyonTerrain canyonTerrain;
-    float canyonTiltX, canyonTiltY;
+    float canyonTiltX;
+    private float canyonTiltY;
+    private boolean portraitDisplay;
     private final PhoneMotion canyonMotion = new PhoneMotion(true);
     private int canyonRotation = -1;
     private float canyonTiltGain;
@@ -96,6 +98,14 @@ final class WaveScene {
     }
 
     long frameStamp() { return lastFrameNs; }
+
+    void setDisplaySize(int width, int height) {
+        portraitDisplay = width < height;
+    }
+
+    float canyonPitch() {
+        return portraitDisplay ? -canyonTiltY : canyonTiltY;
+    }
     long presentationRevision() { return presentationRevision; }
 
     Runnable wallpaperPresented(Object host, long stamp) {
@@ -168,11 +178,15 @@ final class WaveScene {
         return musicWeights[WallpaperSettings.MUSIC_OFF] + musicWeights[WallpaperSettings.MUSIC_WAVE];
     }
 
-    boolean hasBandEffect() {
+    private int visibleBandEffect() {
         for (int mode = WallpaperSettings.MUSIC_FILAMENTS; mode < musicWeights.length; mode++) {
-            if (musicWeights[mode] > 0) return true;
+            if (musicWeights[mode] > 0) return mode;
         }
-        return false;
+        return WallpaperSettings.MUSIC_OFF;
+    }
+
+    int visibleSpectrumMode() {
+        return musicWeights[WallpaperSettings.MUSIC_CANYON] > 0 ? WallpaperSettings.MUSIC_CANYON : visibleBandEffect();
     }
 
     boolean hasMusicVisualizer() {
@@ -282,7 +296,7 @@ final class WaveScene {
             canyonTiltX = canyonTiltY = 0;
         }
         if (musicWeights[WallpaperSettings.MUSIC_GAIA] > 0) gaiaFlight.advance(elapsed);
-        if (hasBandEffect()) {
+        if (visibleBandEffect() != WallpaperSettings.MUSIC_OFF) {
             musicBands.advance(elapsed, spectrum);
             musicTime += elapsed;
             for (int mode = WallpaperSettings.MUSIC_ALIEN_CONTACT; mode < musicWeights.length; mode++) {
@@ -291,12 +305,13 @@ final class WaveScene {
                 else advanceWithAudio(mode, elapsed, previous, frameNs, audioHistory);
             }
         }
+        // Launcher swipes can finish while another visualizer covers the waves.
+        scroll.advance(elapsed);
+        int navigation = scroll.consumeNavigationDirection();
         if (waveWeight() == 0) return;
         phoneMotion.advance(elapsed);
         wave.setPhoneMotion(phoneMotion.waveX, phoneMotion.waveY, phoneMotion.waveShake);
         if (samples == null) particles.clearPadSensors();
-        scroll.advance(elapsed);
-        int navigation = scroll.consumeNavigationDirection();
         if (navigation != 4) particles.navigate(navigation);
         float sceneSeconds = elapsed * waveSpeed * scroll.speed(scrollStrength);
         float waveSeconds = sceneSeconds * phoneMotion.speed();

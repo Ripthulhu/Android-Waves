@@ -48,6 +48,7 @@ public final class CanyonSpectrumCheck {
         for (float value : out) assert value == 0;
         checkBetweenCaptures(analyzer);
         checkCaptureRates(analyzer);
+        checkPlaybackLevel(analyzer);
     }
 
     private static void checkBetweenCaptures(CanyonSpectrum analyzer) {
@@ -60,9 +61,7 @@ public final class CanyonSpectrumCheck {
             analyzer.analyze(capture, rate, lastWindow);
             analyzer.analyze(capture, rate, recovered, true);
             for (float value : lastWindow) assert value == 0 : "The original window missed the note";
-            for (int i = 0; i < MusicBands.CANYON_LEVELS; i++) {
-                assert recovered[i] == 0 : "The earlier sample must not reshape Canyon";
-            }
+            assert recovered[3] > .5f : "Missing Canyon beat at " + rate;
             assert recovered[MusicBands.CANYON_LEVELS + 2] > .3f : "Missing add-on beat at " + rate;
         }
     }
@@ -80,6 +79,52 @@ public final class CanyonSpectrumCheck {
             analyzer.analyze(tone(rate, 42000, samples), rate, alias, true);
             assert alias[36] < .15f : "Ultrasonic alias at " + rate + ": " + alias[36];
         }
+    }
+
+    private static void checkPlaybackLevel(CanyonSpectrum analyzer) {
+        float[] full = new float[MusicBands.SNAPSHOT_SIZE], quiet = full.clone(), boosted = full.clone();
+        int canyon = 3, addon = MusicBands.CANYON_LEVELS + 2;
+        byte[] normalized = tone(48_000, 187.5, 1024);
+        for (int i = 0; i < normalized.length; i++) {
+            normalized[i] = (byte) (128 + Math.round(((normalized[i] & 255) - 128) * 126f / 96));
+        }
+        analyzer.analyze(normalized, 48_000, full, true);
+        analyzer.analyzePlayback(normalized, 48_000, quiet, 900, 0);
+        assert Arrays.equals(full, quiet) : "Full-scale captures already have the intended response";
+        for (int i = 0; i < normalized.length; i++) {
+            normalized[i] = (byte) Math.max(128, normalized[i] & 255);
+        }
+        analyzer.resetPlaybackLevel();
+        analyzer.analyze(normalized, 48_000, full, true);
+        analyzer.analyzePlayback(normalized, 48_000, quiet, 916, 0);
+        assert Arrays.equals(full, quiet) : "An asymmetric full-scale capture needs no extra gain";
+        analyzer.resetPlaybackLevel();
+
+        // The same 187.5 Hz signal after a 4x playback attenuation.
+        byte[] loud = tone(48_000, 187.5, 1024);
+        byte[] soft = loud.clone();
+        for (int i = 0; i < soft.length; i++) soft[i] = (byte) (128 + Math.round(((soft[i] & 255) - 128) / 4f));
+        analyzer.analyzePlayback(loud, 48_000, full, 1_000, 0);
+        analyzer.analyzePlayback(soft, 48_000, quiet, 1_016, 0);
+        assert quiet[canyon] < full[canyon] * .8f : "A short dip should still look quieter";
+        analyzer.analyzePlayback(soft, 48_000, quiet, 2_500, 0);
+        assert Math.abs(quiet[canyon] - full[canyon]) < .02f;
+        assert Math.abs(quiet[addon] - full[addon]) < .02f;
+        analyzer.analyzePlayback(soft, 48_000, boosted, 2_516, 6);
+        assert boosted[canyon] > quiet[canyon] && boosted[addon] > quiet[addon];
+
+        analyzer.analyzePlayback(loud, 48_000, full, 3_000, 0);
+        analyzer.resetPlaybackLevel();
+        analyzer.analyzePlayback(soft, 48_000, quiet, 3_016, 0);
+        assert Math.abs(quiet[canyon] - full[canyon]) < .02f : "New route should recover immediately";
+        for (int i = 0; i < soft.length; i++) soft[i] = (byte) (128 + Math.round(((loud[i] & 255) - 128) / 48f));
+        analyzer.resetPlaybackLevel();
+        analyzer.analyze(soft, 48_000, full, true);
+        analyzer.analyzePlayback(soft, 48_000, quiet, 3_032, 0);
+        assert Arrays.equals(full, quiet) : "Two-code excursions should stay quiet at the default setting";
+        Arrays.fill(soft, (byte) 128);
+        analyzer.analyzePlayback(soft, 48_000, boosted, 3_048, 12);
+        for (float value : boosted) assert value == 0 : "Boosted silence should stay silent";
     }
 
     private static byte[] tone(int rate, double hz, int count) {

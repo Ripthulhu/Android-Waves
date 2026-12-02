@@ -122,24 +122,30 @@ final class VisualizerGlare {
 
     private void seed(WaveRenderer.Target source, WaveRenderer.Target first, float[] band) {
         WaveRenderer.Target filtered = first;
+        int width = first.width, height = first.height;
         if (source.width > 4 * first.width || source.height > 4 * first.height) {
-            if (brightSeed == null) {
-                int w = (sourceWidth + 3) / 4, h = (sourceHeight + 3) / 4;
-                brightSeed = new WaveRenderer.Target(w, h, format);
+            width = (source.width + 3) / 4;
+            height = (source.height + 3) / 4;
+            // Home can use a smaller source than Purple Wave in the same frame.
+            if (brightSeed == null || brightSeed.width < width || brightSeed.height < height) {
+                WaveRenderer.Target next = new WaveRenderer.Target(width, height, format);
+                WaveRenderer.dispose(brightSeed);
+                brightSeed = next;
             }
             filtered = brightSeed;
         }
-        filtered.bind();
+        glBindFramebuffer(GL_FRAMEBUFFER, filtered.framebuffer);
+        glViewport(0, 0, width, height);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, source.texture);
         down.f2("uWaveBand", band == null ? 0 : band[0], band == null ? 1 : band[1]);
-        glUniform2i(down.location("uSeedSize"), filtered.width, filtered.height);
+        glUniform2i(down.location("uSeedSize"), width, height);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glUniform2i(down.location("uSeedSize"), 0, 0);
         if (filtered != first) {
             first.bind();
             glBindTexture(GL_TEXTURE_2D, filtered.texture);
-            down.f2("uBoxSize", (float)filtered.width / first.width, (float)filtered.height / first.height);
+            down.f2("uBoxSize", (float)width / first.width, (float)height / first.height);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             down.f2("uBoxSize", 0, 0);
         }

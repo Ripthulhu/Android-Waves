@@ -27,6 +27,9 @@ public final class AddonGlareCheck {
         var brushes = AddonGlare.profile(MUSIC_CONSCIOUS_THOUGHT, 0);
         AddonGlare.scaleWeights(brushes, brushes.level(), weights);
         assert brushes.count() == 1 && Math.abs(weights[0] - .09f) < 1e-6f;
+        var flash = AddonGlare.profile(MUSIC_CONSCIOUS_THOUGHT, 2);
+        AddonGlare.scaleWeights(flash, .75f, weights);
+        assert flash.count() == 1 && weights[0] == .75f * .75f;
         assert AddonGlare.profile(MUSIC_ALLSEEING, 4).first() == 2;
         assert AddonGlare.profile(MUSIC_ALLSEEING, 1).threshold() == .183333f;
         assert AddonGlare.profile(MUSIC_MODULAR, 1).threshold() == .116667f;

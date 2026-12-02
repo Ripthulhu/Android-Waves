@@ -19,6 +19,8 @@ final class CanyonSpectrum {
     private static final float LEVEL = (float) (3 / Math.log(513));
     private float[][] lowPass;
     private int filterRate;
+    private float playbackPeak;
+    private long playbackTimeMs;
 
     CanyonSpectrum() {
         for (int i = 0; i < N; i++) {
@@ -59,6 +61,39 @@ final class CanyonSpectrum {
     }
 
     void analyze(byte[] input, int rate, float[] output, boolean recoverPeaks) {
+        analyze(input, rate, output, recoverPeaks, 1);
+    }
+
+    void resetPlaybackLevel() {
+        playbackPeak = 0;
+        playbackTimeMs = 0;
+    }
+
+    void analyzePlayback(byte[] input, int rate, float[] output, long timeMs, int boostDb) {
+        int low = 255, high = 0;
+        for (byte sample : input) {
+            int value = sample & 255;
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+        }
+        // Some output effects still return attenuated samples. Normalize usable signal and
+        // hold recent peaks through short dips to preserve the shape of the beat.
+        int span = high - low;
+        if (span <= 2) {
+            Arrays.fill(output, 0);
+            return;
+        }
+        int peak = Math.max(128 - low, high - 128);
+        float previous = playbackPeak * (float) Math.exp(-(timeMs - playbackTimeMs) / 350.0);
+        playbackPeak = Math.max(peak, previous);
+        playbackTimeMs = timeMs;
+        // Samples that span only a few codes carry mostly quantization error.
+        float gain = Math.min(126 / playbackPeak, Math.max(1, (span - 2) * .5f));
+        if (boostDb != 0) gain *= (float) Math.pow(10, boostDb / 20.0);
+        analyze(input, rate, output, true, gain);
+    }
+
+    private void analyze(byte[] input, int rate, float[] output, boolean recoverPeaks, float gain) {
         if (rate <= 0 || input.length < MIN_CAPTURE_SIZE) {
             Arrays.fill(output, 0);
             return;
@@ -67,24 +102,26 @@ final class CanyonSpectrum {
         if (rate > 48_000 && rate != filterRate) prepareLowPass(rate, step);
         boolean hasAddonBands = output.length >= MusicBands.SNAPSHOT_SIZE;
         int earlierEnd = Math.max((int) Math.ceil(1 + (N - 1) * step), input.length - rate / 125);
-        boolean useEarlier = recoverPeaks && hasAddonBands && earlierEnd < input.length;
+        boolean useEarlier = recoverPeaks && earlierEnd < input.length;
         if (useEarlier) {
             // Short accents can land between the latest 512-sample windows of consecutive reads.
-            transform(input, earlierEnd, step);
-            MusicBands.measure(magnitude, earlier);
+            transform(input, earlierEnd, step, gain);
+            writeCanyonLevels(earlier);
+            if (hasAddonBands) MusicBands.measure(magnitude, earlier);
         }
-        transform(input, input.length, step);
-        if (hasAddonBands) {
-            MusicBands.measure(magnitude, output);
-            if (useEarlier) for (int i = MusicBands.CANYON_LEVELS; i < MusicBands.SNAPSHOT_SIZE; i++) {
+        transform(input, input.length, step, gain);
+        writeCanyonLevels(output);
+        if (hasAddonBands) MusicBands.measure(magnitude, output);
+        if (useEarlier) {
+            int count = hasAddonBands ? MusicBands.SNAPSHOT_SIZE : MusicBands.CANYON_LEVELS;
+            for (int i = 0; i < count; i++) {
                 output[i] = Math.max(output[i], earlier[i]);
             }
         }
-        writeCanyonLevels(output);
     }
 
     // Resample to the firmware's 48 kHz. Centre a short capture in the FFT window.
-    private void transform(byte[] input, int end, double step) {
+    private void transform(byte[] input, int end, double step, float gain) {
         int count = (int) Math.min(N, 1 + Math.floor((end - 1) / step));
         int padding = (N - count) / 2;
         double start = Math.max(0, end - 1 - (count - 1) * step);
@@ -121,8 +158,9 @@ final class CanyonSpectrum {
                 }
             }
         }
+        float scale = gain / N;
         for (int i = 0; i < magnitude.length; i++)
-            magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) / N;
+            magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) * scale;
     }
 
     private void prepareLowPass(int rate, double step) {

@@ -17,21 +17,20 @@ final class CanyonAudio {
     private static Capture shared;
     private final Context context;
     private Capture capture;
-    private boolean frameRateAudio;
     private boolean shizukuAudio;
 
     CanyonAudio(Context context) {
         this.context = context.getApplicationContext();
     }
 
-    void listenFor(int mode, boolean useShizuku) {
+    void listenFor(int mode, boolean useShizuku, int responseBoostDb) {
         if (!WallpaperSettings.usesSpectrum(mode)) {
             stop();
             return;
         }
-        boolean fast = WallpaperSettings.variantCount(mode) > 0;
         boolean sessionFallback = Build.VERSION.SDK_INT >= 29 && useShizuku;
-        if (capture != null && frameRateAudio == fast && shizukuAudio == sessionFallback) return;
+        if (capture != null && shizukuAudio == sessionFallback && capture.allowShizuku == sessionFallback
+                && capture.responseBoostDb == responseBoostDb) return;
         synchronized (CanyonAudio.class) {
             if (shared == null) shared = new Capture(context);
             if (capture == null) {
@@ -41,9 +40,8 @@ final class CanyonAudio {
                     capture.schedule(0);
                 }
             }
-            if (frameRateAudio != fast) capture.fastUsers += fast ? 1 : -1;
-            frameRateAudio = fast;
             shizukuAudio = sessionFallback;
+            capture.responseBoostDb = responseBoostDb;
             if (capture.allowShizuku != sessionFallback) {
                 capture.allowShizuku = sessionFallback;
                 capture.invalidateSession(false);
@@ -69,20 +67,22 @@ final class CanyonAudio {
     void stop(boolean keepShizuku) {
         if (capture == null) return;
         synchronized (CanyonAudio.class) {
-            if (frameRateAudio) capture.fastUsers--;
-            frameRateAudio = false;
             if (--capture.users == 0) capture.invalidateSession(keepShizuku);
             capture = null;
         }
     }
 
-    boolean snapshot(float[] output) {
-        if (capture != null) return capture.history.read(System.nanoTime(), 0, output);
+    boolean snapshot(long previousFrameNs, float[] output) {
+        if (capture != null) {
+            long now = System.nanoTime();
+            if (previousFrameNs < now - 100_000_000L) previousFrameNs = now;
+            return capture.history.readPeaks(previousFrameNs, now, 0, output);
+        }
         Arrays.fill(output, 0);
         return false;
     }
 
-    MusicSnapshots history() { return frameRateAudio ? capture.history : null; }
+    MusicSnapshots history() { return capture != null ? capture.history : null; }
 
     private static final class Capture implements Runnable {
         private final Context context;
@@ -92,8 +92,10 @@ final class CanyonAudio {
         private final PlaybackSessionFallback fallback = new PlaybackSessionFallback();
         private final MusicSnapshots history = new MusicSnapshots();
         private final float[] next = new float[MusicBands.SNAPSHOT_SIZE];
-        private int users, fastUsers;
-        private boolean allowShizuku, sessionLookup, resumeLookup;
+        private volatile int responseBoostDb;
+        private volatile boolean allowShizuku;
+        private int users;
+        private boolean sessionLookup, resumeLookup;
         private volatile long sourceRevision;
         private long observedRevision;
         private Visualizer effect;
@@ -134,7 +136,6 @@ final class CanyonAudio {
             boolean discoverSession;
             boolean lookupActive;
             boolean resume;
-            boolean fast;
             long revision;
             synchronized (CanyonAudio.class) {
                 idle = users == 0;
@@ -143,7 +144,6 @@ final class CanyonAudio {
                 lookupActive = sessionLookup;
                 resume = resumeLookup;
                 resumeLookup = false;
-                fast = fastUsers > 0;
                 revision = sourceRevision;
             }
             if (idle) {
@@ -164,10 +164,11 @@ final class CanyonAudio {
                 if (resume && discoverSession) fallback.resume();
                 if (effect != null
                         || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    readEffect(discoverSession, revision, now, fast);
+                    readEffect(discoverSession, revision, now);
                     reportedFailure = false;
                     retryDelay = 250;
-                    delay = 33;
+                    delay = samples == null ? 16 : CanyonSpectrum.captureIntervalMs(samples.length, sampleRate);
+                    delay = (int) Math.max(1, delay - (SystemClock.elapsedRealtime() - now));
                 }
             } catch (RuntimeException | LinkageError unavailable) {
                 if (!reportedFailure) Log.i("CanyonAudio", "Playback levels unavailable", unavailable);
@@ -183,14 +184,12 @@ final class CanyonAudio {
                 retryDelay = Math.min(5000, retryDelay * 2);
             }
             synchronized (CanyonAudio.class) {
-                // The add-on samples its layer inputs on a 60 Hz clock.
                 if (users == 0 || sourceRevision != revision) schedule(0);
-                else schedule(delay == 33 && fastUsers > 0 && samples != null
-                        ? CanyonSpectrum.captureIntervalMs(samples.length, sampleRate) : delay);
+                else schedule(delay);
             }
         }
 
-        private void readEffect(boolean discoverSession, long revision, long now, boolean fast) {
+        private void readEffect(boolean discoverSession, long revision, long now) {
             if (!prepareEffect(discoverSession, revision, now)
                     || (effectSession != 0 && !currentSession(revision))) return;
             // Android can report a successful, silent read after another client disables the effect.
@@ -212,7 +211,7 @@ final class CanyonAudio {
                 inputHasSignal |= signal;
                 if (!inputHasSignal) return;
             }
-            submitLevels(revision, fast);
+            submitLevels(revision, now);
         }
 
         private boolean currentSession(long revision) {
@@ -239,8 +238,8 @@ final class CanyonAudio {
             return true;
         }
 
-        private void submitLevels(long revision, boolean fast) {
-            spectrum.analyze(samples, sampleRate, next, fast);
+        private void submitLevels(long revision, long now) {
+            spectrum.analyzePlayback(samples, sampleRate, next, now, responseBoostDb);
             synchronized (CanyonAudio.class) {
                 if (users == 0 || sourceRevision != revision || (effectSession != 0 && !currentSession(revision))) return;
                 history.record(System.nanoTime(), next);
@@ -289,6 +288,7 @@ final class CanyonAudio {
                 effect = null;
             }
             samples = null;
+            spectrum.resetPlaybackLevel();
             effectSession = 0;
             inputHasSignal = false;
             reportedSignal = false;

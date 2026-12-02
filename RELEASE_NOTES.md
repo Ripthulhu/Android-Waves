@@ -1,5 +1,5 @@
-# 0.5.30
+# 0.5.31
 
-- Remastered Canyon with finer terrain, smoother motion, and richer HDR highlights.
-- Refined Gaia’s ocean reflections under clouds.
-- Improved audio responsiveness and smoothed playback resume.
+- Music visualizers respond better at low volume. An optional boost adds up to 12 dB of response.
+- Fixed Canyon’s vertical tilt in portrait and refined trails and visualizer glows.
+- Waves now skips background redraws when colors and lighting stay steady.

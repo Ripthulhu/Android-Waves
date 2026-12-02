@@ -13,11 +13,10 @@ final class PatternRenderer implements MusicEffect {
     private final float[][] palettes;
     private final int[] layout = new int[1], stencil = new int[1];
     private int stencilWidth, stencilHeight;
-    private final WaveRenderer.Program fade;
+    private final WaveRenderer.Program fade, present;
     private WaveRenderer.Target history;
     private long lastFrame = -1;
     private int lastVariant;
-    private float lastBackground, lastLight;
 
     static PatternRenderer allseeing(WaveRenderer renderer, AssetManager assets) throws Exception {
         return new PatternRenderer(renderer, assets, WallpaperSettings.MUSIC_ALLSEEING);
@@ -32,10 +31,13 @@ final class PatternRenderer implements MusicEffect {
         boolean modular = mode == WallpaperSettings.MUSIC_MODULAR;
         program = renderer.program(assets, modular ? "modular.vert" : "allseeing.vert", "patternStroke.frag");
         fade = modular ? renderer.program(assets, "fullscreenVertex.vert", "modularFade.frag") : null;
+        present = modular ? renderer.program(assets, "fullscreenVertex.vert", "consciousCanvas.frag") : null;
         int[][] banks = modular ? PatternPalette.MODULAR : PatternPalette.ALLSEEING;
         palettes = new float[banks.length][];
         for (int i = 0; i < banks.length; i++) palettes[i] = PatternPalette.unpack(banks[i]);
         if (modular) {
+            present.use();
+            present.i("uOpaque", 1);
             // Three RGBA texels per bar hold its home position, two widths per side and group offset.
             byte[] rows = WaveRenderer.read(assets, "modular-layout.bin");
             int bars = ModularRoutes.FIRST_BAR[5];
@@ -73,48 +75,53 @@ final class PatternRenderer implements MusicEffect {
         int variant = scene.musicVariant(mode);
         float[] ink = palettes[variant];
         ModularMotion motion = mode == WallpaperSettings.MUSIC_MODULAR ? scene.modularMotion : null;
-        float alpha = motion == null || light <= 0 ? 1 : motion.clearAlpha(variant);
+        if (light <= 0) {
+            glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            return;
+        }
+        float alpha = motion == null ? 1 : motion.clearAlpha(variant);
         if (alpha < .9999f) {
+            // Trails need continuous alpha, even on devices using an RGB10_A2 display target.
+            int format = target.format == GL_RGB10_A2 ? GL_RGBA8 : target.format;
             if (history == null || history.width != target.width || history.height != target.height
-                    || history.format != target.format) {
+                    || history.format != format) {
                 discardHistory();
-                history = new WaveRenderer.Target(target.width, target.height, target.format);
+                history = new WaveRenderer.Target(target.width, target.height, format);
             }
             history.bind();
-            if (lastFrame >= 0 && motion.frame >= lastFrame && lastVariant == variant
-                    && lastBackground == background && lastLight == light) {
+            if (lastFrame >= 0 && motion.frame >= lastFrame && lastVariant == variant) {
                 if (motion.frame == lastFrame) {
-                    copyHistory(target);
+                    presentHistory(target, ink, background, light);
                     return;
                 }
                 alpha = 1 - (float) Math.pow(1 - alpha, motion.frame - lastFrame);
             } else alpha = 1;
             lastFrame = motion.frame;
             lastVariant = variant;
-            lastBackground = background;
-            lastLight = light;
         } else {
             if (history != null) discardHistory();
             alpha = 1;
         }
-        glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
-        if (alpha == 1) glClear(GL_COLOR_BUFFER_BIT);
-        else {
+        if (alpha == 1) {
+            if (history != null) glClearColor(0,0,0,0);
+            else glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        } else {
             fade.use();
-            fade.f4("uBackground", ink[0]*background, ink[1]*background, ink[2]*background, alpha);
+            fade.f4("uBackground", 0,0,0,alpha);
             glEnable(GL_BLEND);
             glBlendEquation(GL_FUNC_ADD);
-            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
-        if (light <= 0) return;
         program.use();
         program.f2("uSize", target.width, target.height);
-        program.f("uLight", light);
-        program.f("uOpacity", MusicEffect.foregroundOpacity(background, light));
+        program.f("uLight", history != null ? 1 : light);
+        program.f("uOpacity", history != null ? 1 : MusicEffect.foregroundOpacity(background, light));
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
-        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         if (mode == WallpaperSettings.MUSIC_MODULAR) {
             if (scene.modularMotion != null) drawModular(scene.modularMotion, target, ink);
         } else if (scene.patternMotion != null) {
@@ -142,15 +149,20 @@ final class PatternRenderer implements MusicEffect {
             glBindTexture(GL_TEXTURE_2D, 0);
         }
         glDisable(GL_BLEND);
-        if (history != null) copyHistory(target);
+        if (history != null) presentHistory(target, ink, background, light);
     }
 
-    // Keep only the raw bars and cables. Glare and other scenes share the output target.
-    private void copyHistory(WaveRenderer.Target target) {
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.framebuffer);
-        glBlitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height,
-                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    // Apply display gains after accumulating the bars so a brightness fade preserves their trails.
+    private void presentHistory(WaveRenderer.Target target, float[] ink, float background, float light) {
         target.bind();
+        glDisable(GL_BLEND);
+        present.use();
+        present.f3("uBackground", ink[0]*background, ink[1]*background, ink[2]*background);
+        present.f2("uLight", light, MusicEffect.foregroundOpacity(background, light));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,history.texture);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        glBindTexture(GL_TEXTURE_2D,0);
     }
 
     @Override public void discardHistory() {

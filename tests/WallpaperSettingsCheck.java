@@ -39,6 +39,14 @@ public final class WallpaperSettingsCheck {
         check(defaults.musicVisualizer == WallpaperSettings.MUSIC_CANYON
                 && CanyonPresets.name(defaults.canyonGroup, defaults.canyonPreset).equals("Voyage 01"),
                 "Music starts with Canyon's Voyage 01");
+        check(defaults.audioResponseBoost == 0, "Audio response boost must default to 0 dB");
+        check(read(Map.of(WallpaperSettings.AUDIO_RESPONSE_BOOST, 6)).audioResponseBoost == 6,
+                "The saved audio response boost must survive a reload");
+        check(read(Map.of(WallpaperSettings.AUDIO_RESPONSE_BOOST, -1)).audioResponseBoost == 0
+                && read(Map.of(WallpaperSettings.AUDIO_RESPONSE_BOOST, 13)).audioResponseBoost == 12,
+                "Audio response boost must stay in the 0–12 dB range");
+        check(read(Map.of(WallpaperSettings.AUDIO_RESPONSE_BOOST, "6")).audioResponseBoost == 0,
+                "An invalid boost preference must use the default");
         int current = WallpaperSettings.MUSIC_OFF;
         boolean[] unavailable = new boolean[WallpaperSettings.MUSIC_MODES.length];
         for (int mode : WallpaperSettings.MUSIC_MODES) {

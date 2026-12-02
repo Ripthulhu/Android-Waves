@@ -33,7 +33,7 @@ final class FilamentsRenderer implements MusicEffect {
         strands.f("uStrandScale", displayScale * Math.min(destination.width, destination.height) / displayShortSide);
         strands.f("uPhase", (float) ((scene.musicTime % 120) / 120));
         strands.f3("uAudio", scene.musicBands.bass, scene.musicBands.mids, scene.musicBands.highs);
-        strands.f("uLight", strandLight);
+        strands.f2("uLight", strandLight, MusicEffect.foregroundOpacity(backgroundLight, strandLight));
         // Overlapping cores keep their hue when several strands cross the same pixel.
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);

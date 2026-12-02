@@ -33,7 +33,6 @@ final class CanyonRenderer {
     private final WaveRenderer.Target[] downsampled = new WaveRenderer.Target[4];
     private static final int[] DEPTH_ATTACHMENT = {GL_DEPTH_ATTACHMENT};
     private int latest = -1;
-    private long lastDrawNs;
     private final float[][] presets;
     private final FloatBuffer transfer = ByteBuffer.allocateDirect(SIZE * SIZE * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -242,12 +241,8 @@ final class CanyonRenderer {
         CanyonFlight flight = terrain.flight;
         float[] p = flight.sample(presets, group, index, dt);
         terrain.advance(dt, p[6], p[42], p[41], spectrum);
-        long now = System.nanoTime();
-        if (now - lastDrawNs > 250_000_000L) latest = -1;
-        lastDrawNs = now;
-        // A second surface can see a newly advanced shared scene with zero local delta.
-        boolean changed = feedback.updateView(frame, backgroundGain, terrainGain, tiltX, tiltY);
-        if (!changed && latest >= 0 && p[34] > 0 && dt == 0 && width == appliedWidth && height == appliedHeight)
+        boolean changed = feedback.updateView(terrain.elapsedSeconds, backgroundGain, terrainGain, tiltX, tiltY);
+        if (!changed && latest >= 0 && p[34] > 0 && width == appliedWidth && height == appliedHeight)
             return history[latest].texture;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, textures[0]);
@@ -297,12 +292,12 @@ final class CanyonRenderer {
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (SIZE - joinedRows) * (SIZE - 1));
         glDisable(GL_DEPTH_TEST);
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, DEPTH_ATTACHMENT, 0);
-        int texture = finishFrame(p, frame, dt, destination, skyRed, skyGreen, skyBlue, terrainGain);
+        int texture = finishFrame(p, frame, destination, skyRed, skyGreen, skyBlue, terrainGain);
         glBindVertexArray(0);
         return texture;
     }
 
-    private int finishFrame(float[] p, long frame, float dt, WaveRenderer.Target destination,
+    private int finishFrame(float[] p, long frame, WaveRenderer.Target destination,
                             float skyRed, float skyGreen, float skyBlue, float terrainGain) {
         boolean trails = p[34] > 0;
         if (trails) prepareHistory();
@@ -340,7 +335,7 @@ final class CanyonRenderer {
         boolean nativeResolution = output == null ? appliedWidth == image.width && appliedHeight == image.height
                 : output.width == image.width && output.height == image.height;
         finish.i("nativeResolution", nativeResolution ? 1 : 0);
-        float frames = Math.min(.1f, dt) * 60;
+        float frames = feedback.frames;
         float retention = trails && latest >= 0 && frames > 0 ? (float) Math.pow(p[34], frames) : 0;
         finish.f("retention", retention);
         finish.f3("skyColour", skyRed, skyGreen, skyBlue);

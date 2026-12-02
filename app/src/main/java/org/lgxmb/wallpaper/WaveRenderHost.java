@@ -4,6 +4,7 @@ package org.lgxmb.wallpaper;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Resources;
+import android.graphics.Point;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -89,6 +90,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private final SharedPreferences preferences;
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener;
     private final DisplayManager displayManager;
+    private final Point displaySize = new Point();
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {}
         @Override public void onDisplayRemoved(int id) {
@@ -96,8 +98,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         }
         @Override public void onDisplayChanged(int id) {
             if (screen != null && id == screen.getDisplayId()) {
-                timing.setRefreshRate(screen.getRefreshRate());
-                updateDisplayColour();
+                updateDisplay();
                 if (motionInput != MotionInput.OFF && screen.getRotation() != motionRotation) {
                     motionRotation = screen.getRotation();
                     if (motionInput == MotionInput.WAVE) startMotionSamples();
@@ -210,8 +211,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             }
             choreographer = Choreographer.getInstance();
             updateSystemColours(colours);
-            timing.setRefreshRate(screen.getRefreshRate());
-            updateDisplayColour();
+            updateDisplay();
             updateSettings();
         });
     }
@@ -439,9 +439,13 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
 
     private void scheduleFrame() {
         if (!framePosted && canRender()) {
-            synchronized (scene) { scene.activate(this, role); }
-            playback.setListening(!powerSaving && (canyonPreview || MusicPlayback.needsPlayback(settings.musicVisualizer,
-                    role == WaveScene.Host.FULLSCREEN)));
+            boolean observePlayback;
+            synchronized (scene) {
+                scene.activate(this, role);
+                observePlayback = canyonPreview || MusicPlayback.needsPlayback(settings.musicVisualizer,
+                        role == WaveScene.Host.FULLSCREEN, scene.visibleSpectrumMode());
+            }
+            playback.setListening(!powerSaving && observePlayback);
             updateMotionSensors();
             framePosted = true;
             choreographer.postFrameCallback(frame);
@@ -507,7 +511,12 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         return false;
     }
 
-    private void updateDisplayColour() {
+    @SuppressWarnings("deprecation")
+    private void updateDisplay() {
+        // A preview or padded wallpaper can have a different aspect from the display the user tilts.
+        screen.getRealSize(displaySize);
+        synchronized (scene) { scene.setDisplaySize(displaySize.x, displaySize.y); }
+        timing.setRefreshRate(screen.getRefreshRate());
         // The dream is composited through a TextureView, which accepts HDR from Android 13.
         boolean hdr = (role != WaveScene.Host.DREAM || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                 && supportsHdr10(screen);
@@ -588,13 +597,14 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                         boolean media = settings.shizukuAudio && WallpaperSettings.usesSpectrum(selected);
                         int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer,
                                 media);
-                        canyonAudio.listenFor(playing, settings.shizukuAudio);
+                        int outgoing = scene.visibleSpectrumMode();
+                        // Keep the outgoing layer reactive while the next scene loads and fades in.
+                        int audioMode = MusicPlayback.spectrumMode(playing, outgoing, playback.isPlaying(settings.shizukuAudio));
+                        canyonAudio.listenFor(audioMode, settings.shizukuAudio, settings.audioResponseBoost);
                         int mode = explicit ? selected : playing;
-                        if (WallpaperSettings.usesSpectrum(mode)
-                                || scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0
-                                || scene.hasBandEffect()) {
-                            waitingForCanyonAudio = !canyonAudio.snapshot(spectrum)
-                                    && playing == WallpaperSettings.MUSIC_CANYON;
+                        if (WallpaperSettings.usesSpectrum(mode) || outgoing != WallpaperSettings.MUSIC_OFF) {
+                            waitingForCanyonAudio = !canyonAudio.snapshot(scene.frameStamp(), spectrum)
+                                    && audioMode == WallpaperSettings.MUSIC_CANYON;
                         }
                         if (mode == WallpaperSettings.MUSIC_GAIA && (renderer == null || renderer.needsGaiaWarmup())) {
                             warmGaia = true;

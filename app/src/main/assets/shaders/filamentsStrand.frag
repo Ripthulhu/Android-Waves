@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 precision highp float;
 uniform vec3 uAudio;
-uniform float uLight;
+uniform vec2 uLight;
 uniform float uStrandScale;
 in float vOffset, vPulse;
 flat in vec3 vTint;
@@ -18,5 +18,5 @@ void main() {
     float crest = abs(fract(vPulse + 0.5) - 0.5);
     float glint = uAudio.z * (1.0 - smoothstep(0.005, 0.047, crest));
     vec3 tint = mix(0.76 * vTint, vTint * 1.12 + vec3(0.26), glint);
-    outColor = vec4(tint * alpha * uLight, alpha * min(uLight, 1.0));
+    outColor = vec4(tint * alpha * uLight.x, alpha * uLight.y);
 }

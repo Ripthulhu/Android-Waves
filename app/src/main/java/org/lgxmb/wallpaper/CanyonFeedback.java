@@ -4,14 +4,18 @@ package org.lgxmb.wallpaper;
 /** Tracks the frame in this surface's trail buffer and the preset's 60 Hz sampling clock. */
 final class CanyonFeedback {
     final float[] matrix = new float[4];
+    float frames;
     private double phase;
-    private long frame = Long.MIN_VALUE;
+    private double sceneSeconds = Double.NaN;
     private float backgroundGain, terrainGain, tiltX, tiltY;
 
-    boolean updateView(long stamp, float background, float terrain, float horizontal, float vertical) {
-        boolean changed = frame != stamp || backgroundGain != background || terrainGain != terrain
+    boolean updateView(double time, float background, float terrain, float horizontal, float vertical) {
+        // Both surfaces follow the same terrain clock, even when only the other surface advances it.
+        double elapsed = time - sceneSeconds;
+        frames = elapsed > 0 && elapsed <= .25 ? (float) (elapsed * 60) : 0;
+        boolean changed = sceneSeconds != time || backgroundGain != background || terrainGain != terrain
                 || tiltX != horizontal || tiltY != vertical;
-        frame = stamp;
+        sceneSeconds = time;
         backgroundGain = background;
         terrainGain = terrain;
         tiltX = horizontal;

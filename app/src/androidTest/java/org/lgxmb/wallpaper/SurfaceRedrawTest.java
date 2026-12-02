@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
@@ -27,6 +28,30 @@ import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public final class SurfaceRedrawTest {
+    @SuppressWarnings("deprecation")
+    @Test public void canyonPreviewTiltFollowsDisplayWhenSurfaceHasTheOppositeAspect() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        Point size = new Point();
+        display.getRealSize(size);
+        boolean portrait = size.x < size.y;
+        WaveRenderHost host = new WaveRenderHost(app, display, WaveScene.Host.PREVIEW);
+        try {
+            host.surfaceChanged(portrait ? 480 : 240, portrait ? 240 : 480);
+            FutureTask<Float> pitch = new FutureTask<>(() -> {
+                WaveScene scene = (WaveScene) hostField("scene").get(host);
+                Field tilt = WaveScene.class.getDeclaredField("canyonTiltY");
+                tilt.setAccessible(true);
+                tilt.setFloat(scene, .4f);
+                return scene.canyonPitch();
+            });
+            ((Handler) hostField("handler").get(host)).post(pitch);
+            assertEquals(portrait ? -.4f : .4f, pitch.get(5, TimeUnit.SECONDS), 0);
+        } finally {
+            host.close();
+        }
+    }
+
     @Test public void unsupportedWideOutputFallsBackToSrgb() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
