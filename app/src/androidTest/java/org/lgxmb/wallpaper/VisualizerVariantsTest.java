@@ -439,7 +439,7 @@ public final class VisualizerVariantsTest {
                 glare.add(scene, output, uniform, uniform.level(), 0, 1, AddonGlare.Source.GAIA);
                 float coverage = Math.round(share * 255) / 255f;
                 float ground = .8f * .25f * .8f * .8f;
-                float solar = .8f * 6.25f;
+                float solar = .8f * 5.5f;
                 float seed = Math.min(1f, ground + (solar - ground) * coverage);
                 float expected = .8f + uniform.level() * uniform.level() * seed;
                 byte[] result = pixels(LONG, SHORT);
@@ -488,7 +488,7 @@ public final class VisualizerVariantsTest {
                     // At the left edge only the centre and the positive half of the kernel are visible.
                     double visible = profile == fine && x == 0 ? (1 + kernel[0]) * .5 : 1;
                     assertEquals("Glare energy at x=" + x + " across " + profile.count() + " scales",
-                            .125 * 6.25 * visible, energy, .025);
+                            .125 * 3.8 * visible, energy, .025);
                 }
             }
         } finally {
@@ -520,7 +520,7 @@ public final class VisualizerVariantsTest {
             glare.gaiaCompose.f3("uForward", 0, 0, -1);
             glare.gaiaCompose.f3("uCameraUp", 0, 1, 0);
             glare.gaiaCompose.f("uDistance", 4);
-            glare.add(scene, output, shot6a, shot6a.level(), shot6a.threshold(), 1f, AddonGlare.Source.GAIA);
+            glare.add(scene, output, shot6a, shot6a.level(), shot6a.threshold(), 1f, AddonGlare.Source.GAIA_HDR);
             FloatBuffer core = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer();
             glReadPixels(LONG / 2, SHORT / 2, 1, 1, GL_RGBA, GL_FLOAT, core);
             assertEquals(GL_NO_ERROR, glGetError());

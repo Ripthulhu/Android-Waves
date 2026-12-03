@@ -7,7 +7,7 @@ import static org.lgxmb.wallpaper.WallpaperSettings.*;
 
 /** Per-shot glare before scene transitions and display encoding. */
 final class AddonGlare {
-    enum Source { FRAME, BRUSHES, GAIA }
+    enum Source { FRAME, BRUSHES, GAIA, GAIA_HDR }
     record Profile(float level, float threshold, int first, int count, float power,
                    float redRadius, float greenRadius, float blueRadius) {
         Profile(float level, float threshold, int count, float power, float radius) {
@@ -120,7 +120,8 @@ final class AddonGlare {
     WaveRenderer.Target add(WaveRenderer.Target scene, WaveRenderer.Target gaiaOutput,
                            Profile p, float level, float threshold, float white, Source source) {
         if (level <= 0 || white <= 0) return scene;
-        boolean gaia = source == Source.GAIA;
+        boolean gaiaHdr = source == Source.GAIA_HDR;
+        boolean gaia = source == Source.GAIA || gaiaHdr;
         glActiveTexture(GL_TEXTURE0);
         prepare(scene, p);
         glDisable(GL_BLEND);
@@ -169,6 +170,7 @@ final class AddonGlare {
         sum.use();
         sum.i("uCount", p.count);
         sum.f("uGaiaWhite", gaia ? white : 0f);
+        sum.i("uGaiaHdr", gaiaHdr ? 1 : 0);
         scaleWeights(p, level, scaleWeights);
         glUniform1fv(sum.location("uWeight[0]"), p.count, scaleWeights, 0);
         for (int i = 0; i < scaleWeights.length; i++) {
@@ -182,6 +184,8 @@ final class AddonGlare {
             if (gaia) {
                 gaiaCompose.use();
                 gaiaCompose.f("uWhite", white);
+                gaiaCompose.i("uHdr", gaiaHdr ? 1 : 0);
+                gaiaCompose.i("uFixedPoint", gaiaOutput.format == GL_RGBA8 ? 1 : 0);
                 glActiveTexture(GL_TEXTURE1);
                 glBindTexture(GL_TEXTURE_2D, scene.texture);
                 glActiveTexture(GL_TEXTURE0);

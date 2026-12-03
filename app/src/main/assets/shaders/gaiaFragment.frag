@@ -3,9 +3,11 @@ precision highp float;
 precision highp int;
 in vec3 vEye, vRay, vStarRay;
 flat in vec3 vSun;
+flat in float vSunClearance;
 layout(location=0) out vec4 outColor;
 uniform highp sampler2D uSurface, uClouds, uCities, uWater;
 uniform vec2 uGain;
+uniform bool uFixedPoint;
 uniform vec3 uStarLight; // catalogue brightness, power and whiteness
 uniform vec4 uEarthLighting; // ground albedo, atmospheric scattering, sea and land reflectivity
 uniform vec2 uCloudLighting; // reflectance and coverage of the high-detail cloud layer
@@ -160,8 +162,7 @@ vec3 airLight(vec3 ray, float nearAir, float farAir, float facing, float impact,
     float rayleigh = (.08+.56*limb*limb)*(1.0+facing*facing);
     float aerosol = .14 / pow(max(.06,1.55-1.45*facing),1.5);
     // The captured daybreak brightens the rim as the sun crosses the horizon.
-    float sunDistance = max(.001,-dot(vEye,vSun));
-    float clearance = (length(vEye+sunDistance*vSun)-1.0)/sunDistance;
+    float clearance = vSunClearance;
     float daybreak = smoothstep(-.070,0.0,clearance)*(1.0-smoothstep(0.0,.061,clearance));
     float sunward = exp(-7.0*length(ray-vSun));
     vec3 rim = 1.0 + vec3(2.4,1.1,.16)*daybreak*sunward*limb;
@@ -272,7 +273,9 @@ void main() {
         reflectedSea = reflection*(ocean*planet*transmission);
     }
     float rimShare = 0.;
-    vec3 sunlight = (1.0-planet)*sunLight(ray,distanceToCentre > 0.0 ? closest : vEye,angularWidth);
+    // Soften the solar silhouette on the sky side of the solid limb.
+    float solarVisibility = distanceToCentre > 0.0 ? smoothstep(0.0,edgeWidth,impact-1.0) : 1.0;
+    vec3 sunlight = solarVisibility*sunLight(ray,distanceToCentre > 0.0 ? closest : vEye,angularWidth);
     if (distanceToCentre > 0.0 && impact < atmosphereRadius) {
         float shell = sqrt(max(0.0,atmosphereRadius*atmosphereRadius-impact2));
         vec3 transmit;
@@ -311,5 +314,7 @@ void main() {
     float shadow = planet * (1.0-smoothstep(10./255.,25./255.,max(display.r,max(display.g,display.b))));
     float threshold = fract(52.9829189*fract(dot(gl_FragCoord.yx,vec2(.06711056,.00583715))));
     display += (2.0*threshold-1.0)*shadow*min(display,vec3(1.5/255.));
-    outColor = vec4(space*uGain.x+display*uGain.y,mix(solarShare,1.0,rimShare));
+    display = space*uGain.x + display*uGain.y;
+    if (uFixedPoint) display /= max(1.0, max(display.r, max(display.g, display.b)));
+    outColor = vec4(display,mix(solarShare,1.0,rimShare));
 }

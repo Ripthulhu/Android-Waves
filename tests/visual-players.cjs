@@ -227,6 +227,14 @@ async function main() {
                     const visible = glareAt(separation);
                     if (separation === -.008 ? visible !== 0 : visible <= previous)
                         throw Error('Gaia solar disc jumped at the horizon: '+visible+' after '+previous);
+                    const angle = Math.asin(.25) + separation;
+                    for (let y=0; y<48; y++) for (let x=0; x<48; x++) {
+                        const px = ((x+.5)/24-1)*.012, py = ((y+.5)/24-1)*.012;
+                        const z = -Math.cos(angle)+py*Math.sin(angle);
+                        const impactSquared = 16*(1-z*z/(1+px*px+py*py));
+                        if (impactSquared < 1 && data[4*(y*48+x)+3] !== 0)
+                            throw Error('Gaia solar disc leaked through Earth at '+[separation,x,y]);
+                    }
                     previous = visible;
                 }
                 // The lit rim can seed glare just before the disc itself clears Earth.
@@ -1522,13 +1530,14 @@ async function main() {
             checkCanyonMesh(gl, compile, shaders[5], shaders[6]);
             checkHomeColours(gl, program, target, home, months);
             checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4],
-                shaders[14], shaders[15], shaders[2], shaders[16]);
+                shaders[14], shaders[15], shaders[2], shaders[16], shaders[17]);
             checkAddonScenes(gl, program, target, addons, allseeingShapes);
             return {pixels, day, night, image, boxErrors, filteredErrors, focusFlash, error: gl.getError()};
         }, { shaders: ['fullscreenVertex.vert','musicBackground.frag','gaiaVertex.vert','gaiaFragment.frag',
                 'sceneBlend.frag','canyonTerrain.vert','canyonTerrain.frag','canyonFinish.frag','displayOutput.frag',
                 'canyonDownsample.frag','canyonFocus.frag','visualizerGlareDown.frag','visualizerGlareSum.frag',
-                'canyonCone.frag','visualizerGlareBlur.frag','addonGlareSeed.frag','gaiaGlareCompose.frag'].map(shader),
+                'canyonCone.frag','visualizerGlareBlur.frag','addonGlareSeed.frag','gaiaGlareCompose.frag',
+                'addonGlareSum.frag'].map(shader),
             maps: ['surface','clouds','cities','water'].map(name => fs.readFileSync(path.join(assets,'gaia',name+'.ktx')).toString('base64')),
             home: Object.fromEntries(['fullscreenVertex.vert','monthlyBackground.frag','systemBackground.frag','backdropFragment.frag',
                     'particleVertex.vert','particleFragment.frag','glareVertex.vert','glareFragment.frag',

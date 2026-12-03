@@ -9,6 +9,7 @@ uniform bool uFollowSun;
 out vec3 vEye, vRay, vStarRay;
 out vec2 vUV;
 flat out vec3 vSun;
+flat out float vSunClearance;
 
 void main() {
     vec2 screen = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0;
@@ -25,6 +26,8 @@ void main() {
     }
     float sunLatitude = cos(uSunAngles.y);
     vSun = vec3(sunLatitude*cos(sunYaw), sin(uSunAngles.y), sunLatitude*sin(sunYaw));
+    float sunDistance = max(.001, -dot(vEye, vSun));
+    vSunClearance = (length(vEye + sunDistance * vSun) - 1.0) / sunDistance;
     vec2 ray = screen*uProjection.xy;
     if (uProjection.z > uProjection.x) {
         // Some wide shots put the entire limb beyond a portrait crop.

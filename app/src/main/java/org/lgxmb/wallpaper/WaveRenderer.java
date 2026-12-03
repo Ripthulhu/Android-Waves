@@ -477,7 +477,8 @@ public final class WaveRenderer {
             AddonGlare.Profile p = GaiaGlare.SHOTS[scene.gaiaFlight.shotIndex()];
             // The waves are already composited, so their scratch target can hold Gaia's glare resolve.
             source = addonGlare.add(transitionTarget, waveTarget, p, p.level(), p.threshold(),
-                    gain * screensaver.wave, AddonGlare.Source.GAIA).texture;
+                    gain * screensaver.wave, output == Output.HDR10 ? AddonGlare.Source.GAIA_HDR
+                            : AddonGlare.Source.GAIA).texture;
         } else if (effects[mode] != null) {
             effects[mode].draw(scene, brightness * screensaver.background, brightness * screensaver.wave,
                     Math.min(width, height), transitionTarget);

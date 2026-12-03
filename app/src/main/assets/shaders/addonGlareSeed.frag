@@ -21,9 +21,10 @@ void main() {
                 // Gaia supplies display-encoded radiance. Derive the glare mask before averaging.
                 float peak = max(light.r, max(light.g, light.b)) / uWhite;
                 float energy = peak * peak;
-                // All eight scales receive the visible disc and the lit rim after occultation.
+                // Give the bright disc a tighter halo than the already diffuse atmospheric rim.
+                float glareGain = mix(5.5, 3.8, smoothstep(.31, .80, source.a));
                 light = mix(light * .25 * clamp(energy - uThreshold, 0., 1.),
-                            light * (6.25 / max(peak, 1.)), source.a);
+                            light * (glareGain / max(peak, 1.)), source.a);
                 if (uFixedPoint) {
                     float seedPeak = max(light.r, max(light.g, light.b));
                     light *= uWhite / max(seedPeak, uWhite);

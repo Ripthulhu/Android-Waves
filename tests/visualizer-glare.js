@@ -1,5 +1,5 @@
 function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader, copyShader,
-                              blurShader, gaiaSeedShader, gaiaVertex, gaiaComposeShader) {
+                              blurShader, gaiaSeedShader, gaiaVertex, gaiaComposeShader, addonSumShader) {
     const draw = (dest, width, height) => {
         gl.bindFramebuffer(gl.FRAMEBUFFER, dest.framebuffer);
         gl.viewport(0, 0, width, height);
@@ -91,8 +91,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             const rgba = new Float32Array(4);
             gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
             // The fixed target caps the peak while preserving the disc's colour.
-            // An exposed white pixel gets a 6.25 gain in the floating-point seed.
-            const solarGain = fixed ? 1 : 6.25;
+            const solarGain = fixed ? 1 : 3.8;
             for (const [ch,light] of [1,.6,.4].entries()) {
                 const expected = visible * 2 / (8 * 4) * solarGain * light;
                 if (Math.abs(rgba[ch]-expected) > .002)
@@ -131,7 +130,66 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
         if (Math.abs(rgba[4] - 1.6*gain) > .001 || Math.abs(rgba[6] - 1.1*gain) > .001)
             throw Error('Gaia glare washed out the rim after the sun moved away: '+rgba);
+        if (gain === 1) {
+            gl.uniform1i(compose('uFixedPoint'), 1);
+            draw(composite, 3, 1);
+            gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
+            if (Math.abs(rgba[4]-1) > .002 || Math.abs(rgba[5]-1.3/1.6) > .002
+                    || Math.abs(rgba[6]-1.1/1.6) > .002)
+                throw Error('Gaia fixed-point composition clipped the rim colour: '+rgba);
+            gl.uniform1i(compose('uFixedPoint'), 0);
+        }
     }
+    // Roll the camera so the samples fall above the rim, at the disc, and over the globe.
+    gl.uniform1i(compose('uHdr'), 1);
+    gl.uniform1f(compose('uWhite'), 1);
+    gl.uniform1f(compose('uDistance'), 4);
+    gl.uniform3f(compose('uCameraUp'), 1, 0, 0);
+    gl.uniform3f(compose('uProjection'), .045, .012, .045);
+    bind(1, rim);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 3, 1, gl.RGBA, gl.FLOAT,
+        new Float32Array([0, 0, 0, 0, 1.4, 1.4, 1.4, 1, 0, 0, 0, 0]));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, mask.framebuffer);
+    gl.clearBufferfv(gl.COLOR, 0, [1.4, 1.4, 1.4, 1]);
+    bind(0, mask);
+    draw(composite, 3, 1);
+    const sunrise = new Float32Array(12);
+    gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, sunrise);
+    if (!(sunrise[0] > sunrise[1] && sunrise[1] > sunrise[2]
+            && sunrise[8] < .85*sunrise[0] && sunrise[4] > 2))
+        throw Error('Gaia HDR sunrise lost its warm halo, horizon falloff or bright disc: '+sunrise);
+
+    // The old glare ceiling flattened every sample above diffuse white.
+    const addonSum = program(vertex, addonSumShader);
+    bind(0, rim);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 3, 1, gl.RGBA, gl.FLOAT,
+        new Float32Array([1.1, .95, .7, 1, 1.4, 1.1, .8, 1, 1.8, 1.4, .9, 1]));
+    gl.uniform1i(addonSum('uCount'), 1);
+    gl.uniform1f(addonSum('uWeight[0]'), 1);
+    gl.uniform1f(addonSum('uGaiaWhite'), 1);
+    const halo = new Float32Array(12);
+    draw(composite, 3, 1);
+    gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, halo);
+    if ([0, 4, 8].some(i => halo[i] !== 1)) throw Error('Gaia SDR halo exceeded white: '+halo);
+    gl.uniform1i(addonSum('uGaiaHdr'), 1);
+    draw(composite, 3, 1);
+    gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, halo);
+    if (!(1 < halo[0] && halo[0] + .1 < halo[4] && halo[4] + .1 < halo[8]))
+        throw Error('Gaia HDR halo flattened above white: '+halo);
+
+    // A bright texel in a coarse level must fade smoothly across its cell boundary.
+    const coarse = make(5, 1, gl.RGBA16F);
+    const strip = make(41, 1, gl.RGBA16F);
+    bind(0, coarse);
+    const pointSource = new Float32Array(20);
+    pointSource[8] = .8;
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 5, 1, gl.RGBA, gl.FLOAT, pointSource);
+    gl.uniform1i(addonSum('uGaiaHdr'), 0);
+    draw(strip, 41, 1);
+    const samples = new Float32Array(12);
+    gl.readPixels(19, 0, 3, 1, gl.RGBA, gl.FLOAT, samples);
+    if (samples[4] < .45 || samples[4] - samples[0] > .03 || Math.abs(samples[0] - samples[8]) > .002)
+        throw Error('Gaia coarse halo has a visible change of slope: '+samples);
     // A bright brush backdrop stays unchanged when the music drives the glow.
     gl.useProgram(seedProgram);
     gl.uniform1i(gaiaSeed('uGaia'), 0);

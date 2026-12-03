@@ -89,6 +89,7 @@ final class GaiaRenderer {
         program.f2("uCloudLighting", light.cloudBrightness(), light.cloudBlend());
         program.f2("uEarthTone", flight.exposure(), light.whiteLevel());
         program.f2("uGain", skyGain, earthGain);
+        program.i("uFixedPoint", destination.format == GL_RGBA8 ? 1 : 0);
         for (int i = 0; i < maps.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, maps[i]);

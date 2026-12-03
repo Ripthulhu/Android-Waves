@@ -1,4 +1,4 @@
-# 0.5.34
+# 0.5.35
 
-- Smooth Gaia’s sunrise and eclipse lighting where Earth’s horizon meets the sun.
-- Refresh the Gaia screenshots in the README.
+- Soften Gaia’s sun glow and keep Earth’s rim warm in HDR.
+- Preserve highlight color on devices using the 8-bit rendering fallback.

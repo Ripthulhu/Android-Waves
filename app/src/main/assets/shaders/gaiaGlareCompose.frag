@@ -3,24 +3,38 @@
 precision highp float;
 uniform highp sampler2D uGlare, uScene;
 uniform float uWhite;
+uniform bool uHdr, uFixedPoint;
 in vec2 vUV;
 in vec3 vRay, vEye;
 flat in vec3 vSun;
+flat in float vSunClearance;
 out vec4 pixel;
 
 void main() {
     vec4 scene = texture(uScene, vUV);
     vec3 glow = texture(uGlare, vUV).rgb;
     float veil = smoothstep(.50, .94, min(glow.r, min(glow.g, glow.b)) / uWhite);
-    if (veil > 0.0) {
-        float distanceToSunRay = max(.001, -dot(vEye, vSun));
-        float clearance = (length(vEye + distanceToSunRay * vSun) - 1.0) / distanceToSunRay;
-        // Confine the washout to the emerging sun, away from ocean reflections and detached rims.
-        veil *= smoothstep(-.009, .002, clearance) * (1.0 - smoothstep(.011, .040, clearance))
-              * (1.0 - smoothstep(.040, .100, length(normalize(vRay) - vSun)));
+    float knee = .18 * uWhite;
+    if (veil > 0.0 || (uHdr && any(greaterThan(glow, vec3(knee))))) {
+        vec3 ray = normalize(vRay);
+        float contact = smoothstep(-.009, .002, vSunClearance) * (1.0 - smoothstep(.011, .040, vSunClearance))
+                      * (1.0 - smoothstep(.040, .100, length(ray - vSun)));
+        veil *= contact;
+        if (uHdr && contact > 0.0) {
+            // Keep the glare warm and let its brightest part fall away over the dark globe.
+            float distanceToLimb = max(.001, -dot(vEye, ray));
+            float depth = (1.0 - length(vEye + distanceToLimb * ray)) / distanceToLimb;
+            float groundFalloff = smoothstep(-.004, .022, depth);
+            vec3 transmission = vec3(.98, .78, .50) * mix(1.0, .52, groundFalloff);
+            vec3 excess = max(glow - knee, 0.0);
+            glow -= contact * (1.0 - transmission) * excess * excess / (excess + .14 * uWhite);
+        }
     }
     // The glare washes out the rim underneath it. Preserve the exposed disc's HDR peak.
     float disc = smoothstep(.31, .80, scene.a);
     vec3 light = glow + scene.rgb * (1.0 - veil * (1.0 - disc));
-    pixel = vec4(mix(light, vec3(dot(light, vec3(.2126, .7152, .0722))), veil), scene.a);
+    light = mix(light, vec3(dot(light, vec3(.2126, .7152, .0722))), uHdr ? veil * disc : veil);
+    // Keep the rim's colour when the scene must fit in an 8-bit target.
+    if (uFixedPoint) light /= max(1.0, max(light.r, max(light.g, light.b)));
+    pixel = vec4(light, scene.a);
 }
