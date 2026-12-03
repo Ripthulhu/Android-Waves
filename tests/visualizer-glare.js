@@ -158,6 +158,17 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     if (!(sunrise[0] > sunrise[1] && sunrise[1] > sunrise[2]
             && sunrise[8] < .85*sunrise[0] && sunrise[4] > 2))
         throw Error('Gaia HDR sunrise lost its warm halo, horizon falloff or bright disc: '+sunrise);
+    gl.uniform1f(compose('uDistance'), 9);
+    bind(1, rim);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 0, 1, 1, gl.RGBA, gl.FLOAT,
+        new Float32Array([1.4, 1.3, 1.2, 1]));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, mask.framebuffer);
+    gl.clearBufferfv(gl.COLOR, 0, [1.4, 1.2, 1.0, 1]);
+    bind(0, mask);
+    draw(composite, 3, 1);
+    gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, sunrise);
+    if (Math.abs(sunrise[4]-sunrise[5]-.1) > .003 || Math.abs(sunrise[5]-sunrise[6]-.1) > .003)
+        throw Error('Gaia HDR glare tinted the exposed solar core: '+sunrise);
 
     // The old glare ceiling flattened every sample above diffuse white.
     const addonSum = program(vertex, addonSumShader);

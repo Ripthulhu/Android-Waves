@@ -30,10 +30,12 @@ void main() {
             glow -= contact * (1.0 - transmission) * excess * excess / (excess + .14 * uWhite);
         }
     }
-    // The glare washes out the rim underneath it. Preserve the exposed disc's HDR peak.
+    // At the disc, make HDR glare neutral and keep the sun's own tint away from the limb.
     float disc = smoothstep(.31, .80, scene.a);
-    vec3 light = glow + scene.rgb * (1.0 - veil * (1.0 - disc));
-    light = mix(light, vec3(dot(light, vec3(.2126, .7152, .0722))), uHdr ? veil * disc : veil);
+    vec3 surface = scene.rgb * (1.0 - veil * (1.0 - disc));
+    vec3 light = glow + surface;
+    vec3 neutral = uHdr ? glow + veil * surface : light;
+    light += (vec3(dot(neutral, vec3(.2126, .7152, .0722))) - neutral) * (uHdr ? disc : veil);
     // Keep the rim's colour when the scene must fit in an 8-bit target.
     if (uFixedPoint) light /= max(1.0, max(light.r, max(light.g, light.b)));
     pixel = vec4(light, scene.a);

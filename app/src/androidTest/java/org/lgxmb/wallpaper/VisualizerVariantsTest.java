@@ -519,6 +519,7 @@ public final class VisualizerVariantsTest {
             glare.gaiaCompose.f3("uEyeDirection", 0, 0, 1);
             glare.gaiaCompose.f3("uForward", 0, 0, -1);
             glare.gaiaCompose.f3("uCameraUp", 0, 1, 0);
+            glare.gaiaCompose.f3("uProjection", .25f, .14f, .25f);
             glare.gaiaCompose.f("uDistance", 4);
             glare.add(scene, output, shot6a, shot6a.level(), shot6a.threshold(), 1f, AddonGlare.Source.GAIA_HDR);
             FloatBuffer core = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asFloatBuffer();
