@@ -1,8 +1,10 @@
 # Android Waves
 
-Android Waves recreates the PS3 XMB’s waves, sparkles, and music visualizers as a live wallpaper and screen saver. The wave and sparkle animations were reconstructed from the original firmware.
+Android Waves recreates the PS3 XMB’s waves and sparkles as a live wallpaper and screen saver. Their motion was reconstructed from the original firmware.
 
 [Download the latest APK](https://github.com/Ripthulhu/Android-Waves/releases/latest) for Android 8.0+ and open **XMB Waves**. For automatic updates, add [this repository](https://github.com/Ripthulhu/Android-Waves) to Obtainium.
+
+**All 10 PS3 music visualizers are included.** Alongside the six shown below, you’ll find Alien Contact, Conscious Thought, Modular, and Fibre in **Music**.
 
 | Regular waves | Screen saver |
 | :---: | :---: |
