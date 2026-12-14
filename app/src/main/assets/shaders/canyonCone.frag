@@ -2,8 +2,7 @@
 precision highp float;
 uniform highp sampler2D source;
 uniform vec2 stockTexel;
-uniform float stepSize;
-uniform bool fineSeed;
+uniform vec2 ringAxis;
 in vec2 vUV;
 out vec4 pixel;
 
@@ -17,11 +16,7 @@ vec3 spread(vec2 axis) {
 }
 
 void main() {
-    vec3 colour = spread(vec2(stepSize));
-    if (fineSeed) {
-        // More angles at the same radius stabilize the seed without changing the lens.
-        colour += spread(vec2(.541196, 1.306563) * stepSize)
-                + spread(vec2(1.306563, .541196) * stepSize);
-    }
-    pixel = vec4(colour * (fineSeed ? 1. / 12. : .25), 1.);
+    vec2 diagonal = .70710678 * vec2(ringAxis.x - ringAxis.y, ringAxis.x + ringAxis.y);
+    vec3 ring = spread(ringAxis) + spread(diagonal);
+    pixel = vec4(.25 * colourAt(vec2(0.)) + (.75 / 8.) * ring, 1.);
 }

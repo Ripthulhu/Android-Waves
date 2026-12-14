@@ -1,4 +1,4 @@
-# 0.5.36
+# 1.0.0
 
-- Soften Gaia’s sun glow and keep Earth’s rim warm in HDR.
-- Preserve highlight color on devices using the 8-bit rendering fallback.
+- Smoother, rounder light around Canyon highlights, waves and music visualizers.
+- Three-finger taps keep switching visualizers during video playback.

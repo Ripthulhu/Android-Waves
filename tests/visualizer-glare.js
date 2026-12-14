@@ -195,12 +195,23 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     const pointSource = new Float32Array(20);
     pointSource[8] = .8;
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 5, 1, gl.RGBA, gl.FLOAT, pointSource);
+    const checkHalo = name => {
+        draw(strip, 41, 1);
+        const samples = new Float32Array(12);
+        gl.readPixels(19, 0, 3, 1, gl.RGBA, gl.FLOAT, samples);
+        if (samples[4] < .45 || samples[4] - samples[0] > .03 || Math.abs(samples[0] - samples[8]) > .002)
+            throw Error(name+' coarse halo has a visible change of slope: '+samples);
+    };
     gl.uniform1i(addonSum('uGaiaHdr'), 0);
-    draw(strip, 41, 1);
-    const samples = new Float32Array(12);
-    gl.readPixels(19, 0, 3, 1, gl.RGBA, gl.FLOAT, samples);
-    if (samples[4] < .45 || samples[4] - samples[0] > .03 || Math.abs(samples[0] - samples[8]) > .002)
-        throw Error('Gaia coarse halo has a visible change of slope: '+samples);
+    checkHalo('Gaia');
+    gl.uniform1f(addonSum('uGaiaWhite'), 0);
+    checkHalo('Add-on');
+    const waveSum = program(vertex, sumShader);
+    gl.uniform1fv(waveSum('uWeight[0]'), new Float32Array([1, 0, 0, 0, 0, 0]));
+    checkHalo('Purple Wave');
+    const homeHalo = program(vertex, downShader);
+    gl.uniform1f(homeHalo('uGain'), 1);
+    checkHalo('Home');
     // A bright brush backdrop stays unchanged when the music drives the glow.
     gl.useProgram(seedProgram);
     gl.uniform1i(gaiaSeed('uGaia'), 0);
@@ -249,7 +260,6 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             bind(0,seed);
             gl.uniform2i(extract('uSeedSize'),0,0);
             gl.uniform2f(extract('uBoxSize'),sw/128,sh/rows);
-            gl.uniform1f(extract('uGain'),1);
             draw(small,128,rows);
             gl.uniform2f(extract('uBoxSize'),0,0);
             const values = new Float32Array(128*rows*4);
@@ -259,6 +269,27 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             const ideal = (glint ? 1 : 2 * height) / area;
             if (Math.abs(energy - ideal) > ideal * .012)
                 throw Error('Moving highlight changed wave glow energy: ' + energy + ' expected ' + ideal);
+        }
+    }
+    // Move a glint across the odd-sized levels used on a tall phone.
+    for (const [width, reduced] of [[57,14], [57,28], [51,25], [25,12], [3,1]]) {
+        const row = make(width,1,gl.RGBA16F), small = make(reduced,1,gl.RGBA16F);
+        const values = new Float32Array(reduced*4);
+        gl.uniform2f(extract('uBoxSize'),width/reduced,1);
+        for (let x=0; x<width; x++) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER,row.framebuffer);
+            gl.clearBufferfv(gl.COLOR,0,[0,0,0,1]);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(x,0,1,1);
+            gl.clearBufferfv(gl.COLOR,0,[1,1,1,1]);
+            gl.disable(gl.SCISSOR_TEST);
+            bind(0,row);
+            draw(small,reduced,1);
+            gl.readPixels(0,0,reduced,1,gl.RGBA,gl.FLOAT,values);
+            let energy=0;
+            for (let i=0; i<values.length; i+=4) energy+=values[i];
+            if (Math.abs(energy*width/reduced - 1) > .012)
+                throw Error('Uneven glare reduction '+width+' to '+reduced+' at '+x);
         }
     }
     // Purple's bright backdrop continues outside the wave band. Allow one filter footprint at its edge.
@@ -332,10 +363,9 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             const w = Math.max(1, width >> (i + 2));
             const h = Math.max(1, height >> (i + 2));
             const image = make(w, h, format);
-            gl.uniform2f(down('uStep'), .33 / w, .33 / h);
+            if (i) gl.uniform2f(down('uBoxSize'), levels[i-1].width / w, levels[i-1].height / h);
             gl.uniform2f(down('uKnee'), .38, .68);
             gl.uniform2i(down('uSeedSize'), i ? 0 : w, i ? 0 : h);
-            gl.uniform1f(down('uGain'), 1);
             bind(0, i ? levels[i - 1].image : scene);
             draw(image, w, h);
             levels.push({image, width: w, height: h});

@@ -974,8 +974,8 @@ async function main() {
                 cones.forEach(({framebuffer},i) => {
                     gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
                     gl.bindTexture(gl.TEXTURE_2D,i ? cones[i-1].texture : seed);
-                    gl.uniform1f(coneFilter('stepSize'),.5 * 2**i);
-                    gl.uniform1i(coneFilter('fineSeed'),i===0 && samples===12);
+                    const radius=Math.sqrt(2/.75)*.5*2**i, angle=(i%2)*Math.PI/8;
+                    gl.uniform2f(coneFilter('ringAxis'),radius*Math.cos(angle),radius*Math.sin(angle));
                     gl.drawArrays(gl.TRIANGLES,0,3);
                 });
                 gl.useProgram(postProgram);
@@ -1072,6 +1072,23 @@ async function main() {
                     }
                 }
                 if (Math.abs(energy-16)>16*.08) throw Error('Canyon lost a bright reflection: '+energy);
+                // Equal-radius samples around the highlight should decay together.
+                const redAt = (x,y) => patch[(y*patchSize+x)*4];
+                const lightAt = (x,y) => {
+                    const ix=Math.floor(x), iy=Math.floor(y), fx=x-ix, fy=y-iy;
+                    return (1-fy)*((1-fx)*redAt(ix,iy)+fx*redAt(ix+1,iy))
+                         + fy*((1-fx)*redAt(ix,iy+1)+fx*redAt(ix+1,iy+1));
+                };
+                let spread=0;
+                for (const radius of [10,14,18,22,26,30]) {
+                    const ring = Array.from({length: 16}, (_,i) => {
+                        const angle = i*Math.PI/8;
+                        return lightAt(51.5+radius*Math.cos(angle),51.5+radius*Math.sin(angle));
+                    });
+                    spread = Math.max(spread, Math.max(...ring)-Math.min(...ring));
+                }
+                const angularError = spread/lightAt(51.5,51.5);
+                if (angularError > .12) throw Error('Canyon highlight formed a square halo: '+angularError);
                 return {rms:255*Math.sqrt(error/(2*area*area)), peak:255*peak};
             }
             const boxErrors=[4,12].map(phaseError);

@@ -62,13 +62,17 @@ final class VisualizerGlare {
         down.use();
         down.f2("uKnee", .08f, .32f);
         down.i("uSparseWave", 1);
-        down.f("uGain", 1);
         // The Home halo only needs the broad blur. Reuse scratch levels from the music scenes.
         seed(wave, levels[0], band);
-        downsample(levels[0].texture, levels[2]);
+        downsample(levels[0], levels[2]);
+        downsample(levels[2], levels[3]);
+        // Resolve the coarse halo in scratch space so the screen pass still needs one lookup.
+        levels[1].bind();
+        glBindTexture(GL_TEXTURE_2D, levels[3].texture);
+        down.f2("uBoxSize", 0, 0);
         down.f("uGain", amount);
-        downsample(levels[2].texture, levels[3]);
-        return levels[3].texture;
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        return levels[1].texture;
     }
 
     void add(WaveRenderer.Target scene, float amount, float brightness, float[] band) {
@@ -89,12 +93,11 @@ final class VisualizerGlare {
     private void filter(WaveRenderer.Target source, float amount, float brightness, float[] band) {
         glDisable(GL_BLEND);
         down.use();
-        down.f("uGain", 1);
         down.f2("uKnee", .38f * brightness, .68f * brightness);
         down.i("uSparseWave", 0);
         seed(source, levels[0], band);
         for (int level = 1; level < levels.length; level++)
-            downsample(levels[level - 1].texture, levels[level]);
+            downsample(levels[level - 1], levels[level]);
 
         blur.use();
         for (int i = 0; i < waveRows.length; i++) {
@@ -147,15 +150,13 @@ final class VisualizerGlare {
             glBindTexture(GL_TEXTURE_2D, filtered.texture);
             down.f2("uBoxSize", (float)width / first.width, (float)height / first.height);
             glDrawArrays(GL_TRIANGLES, 0, 3);
-            down.f2("uBoxSize", 0, 0);
         }
     }
 
-    private void downsample(int texture, WaveRenderer.Target target) {
+    private void downsample(WaveRenderer.Target source, WaveRenderer.Target target) {
         target.bind();
-        down.f2("uStep", .33f / target.width, .33f / target.height);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture);
+        down.f2("uBoxSize", (float) source.width / target.width, (float) source.height / target.height);
+        glBindTexture(GL_TEXTURE_2D, source.texture);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 

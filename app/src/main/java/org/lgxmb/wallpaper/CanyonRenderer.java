@@ -425,8 +425,10 @@ final class CanyonRenderer {
         for (int i = 0; i < cones.length; i++) {
             cones[i].bind();
             glBindTexture(GL_TEXTURE_2D, i == 0 ? seed : cones[i - 1].texture);
-            coneFilter.f("stepSize", .5f * (1 << i));
-            coneFilter.i("fineSeed", i == 0 && focusSamples == 12 ? 1 : 0);
+            // Stagger the ring and preserve the old lens variance (0.75 * radius² / 2).
+            float radius = .81649658f * (1 << i);
+            if ((i & 1) == 0) coneFilter.f2("ringAxis", radius, 0);
+            else coneFilter.f2("ringAxis", .92387953f * radius, .38268343f * radius);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
     }

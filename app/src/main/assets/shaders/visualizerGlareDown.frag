@@ -5,13 +5,14 @@ precision highp int;
 uniform highp sampler2D uSource;
 uniform ivec2 uSeedSize;
 uniform vec2 uBoxSize;
-uniform vec2 uStep;
 uniform vec2 uKnee;
 uniform vec2 uWaveBand;
 uniform bool uSparseWave;
 uniform float uGain;
 in vec2 vUV;
 out vec4 pixel;
+
+#include "glareSample.glsl"
 
 vec3 brightPart(vec3 colour) {
     float peak = max(colour.r, max(colour.g, colour.b));
@@ -83,8 +84,5 @@ void main() {
         pixel = vec4(light / (uBoxSize.x * uBoxSize.y), 1.);
         return;
     }
-    vec2 diagonal = uStep * vec2(1., -1.);
-    vec3 light = texture(uSource, vUV + uStep).rgb + texture(uSource, vUV - uStep).rgb
-               + texture(uSource, vUV + diagonal).rgb + texture(uSource, vUV - diagonal).rgb;
-    pixel = vec4(.25 * uGain * light, 1.);
+    pixel = vec4(uGain * glareSample(uSource, vUV), 1.);
 }

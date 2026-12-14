@@ -457,7 +457,7 @@ public final class VisualizerVariantsTest {
         }
     }
 
-    @Test public void gaiaGlareConservesLightAcrossOddLevelsAndTheScreenEdge() throws Exception {
+    @Test public void glareConservesLightAcrossOddLevelsAndTheScreenEdge() throws Exception {
         WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
         WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
         AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
@@ -471,24 +471,28 @@ public final class VisualizerVariantsTest {
             AddonGlare.Profile fine = new AddonGlare.Profile(1, 0, 1, 1, 2);
             float[] kernel = new float[24];
             AddonGlare.kernel(kernel, 0, fine.redRadius());
-            for (AddonGlare.Profile profile : new AddonGlare.Profile[]{coarse, fine}) {
-                for (int x : new int[]{0, width / 2}) {
-                    scene.bind();
-                    glClearColor(0, 0, 0, 0);
-                    glClear(GL_COLOR_BUFFER_BIT);
-                    glEnable(GL_SCISSOR_TEST);
-                    glScissor(x, height / 2, 1, 1);
-                    glClearColor(.125f, 0, 0, 1);
-                    glClear(GL_COLOR_BUFFER_BIT);
-                    glDisable(GL_SCISSOR_TEST);
-                    glare.add(scene, output, profile, 1, 0, 1, AddonGlare.Source.GAIA);
-                    glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, frame);
-                    double energy = -.125; // Remove the original point from the additive result.
-                    for (int i = 0; i < frame.capacity(); i += 4) energy += frame.get(i);
-                    // At the left edge only the centre and the positive half of the kernel are visible.
-                    double visible = profile == fine && x == 0 ? (1 + kernel[0]) * .5 : 1;
-                    assertEquals("Glare energy at x=" + x + " across " + profile.count() + " scales",
-                            .125 * 3.8 * visible, energy, .025);
+            for (AddonGlare.Source source : new AddonGlare.Source[]{AddonGlare.Source.GAIA, AddonGlare.Source.FRAME}) {
+                boolean gaia = source == AddonGlare.Source.GAIA;
+                for (AddonGlare.Profile profile : new AddonGlare.Profile[]{coarse, fine}) {
+                    if (!gaia && profile == fine) continue; // Only Gaia bounds the kernel at the screen edge.
+                    for (int x : new int[]{0, width / 2}) {
+                        scene.bind();
+                        glClearColor(0, 0, 0, 0);
+                        glClear(GL_COLOR_BUFFER_BIT);
+                        glEnable(GL_SCISSOR_TEST);
+                        glScissor(x, height / 2, 1, 1);
+                        glClearColor(.125f, 0, 0, 1);
+                        glClear(GL_COLOR_BUFFER_BIT);
+                        glDisable(GL_SCISSOR_TEST);
+                        glare.add(scene, output, profile, 1, 0, 1, source);
+                        glReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, frame);
+                        double energy = -.125; // Remove the original point from the additive result.
+                        for (int i = 0; i < frame.capacity(); i += 4) energy += frame.get(i);
+                        // At the left edge only the centre and the positive half of the kernel are visible.
+                        double visible = profile == fine && x == 0 ? (1 + kernel[0]) * .5 : 1;
+                        assertEquals(source + " glare energy at x=" + x + " across " + profile.count() + " scales",
+                                .125 * (gaia ? 3.8 : 1) * visible, energy, .025);
+                    }
                 }
             }
         } finally {

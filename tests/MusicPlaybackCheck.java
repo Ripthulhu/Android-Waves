@@ -19,6 +19,12 @@ public final class MusicPlaybackCheck {
         assert !MusicPlayback.isPlaybackMedia(USAGE_NOTIFICATION, CONTENT_TYPE_MUSIC);
         assert !MusicPlayback.isPlaybackMedia(USAGE_VOICE_COMMUNICATION, CONTENT_TYPE_SPEECH);
         int off = WallpaperSettings.MUSIC_OFF, canyon = WallpaperSettings.MUSIC_CANYON;
+        // A media player can keep a non-reactive scene visible without keeping the audio capture open.
+        boolean media = MusicPlayback.isPlaybackMedia(USAGE_MEDIA, CONTENT_TYPE_MOVIE);
+        for (int target : new int[]{WallpaperSettings.MUSIC_GAIA, WallpaperSettings.MUSIC_WAVE}) {
+            assert MusicPlayback.playbackMode(target, canyon, media, 1000) == target;
+            assert MusicPlayback.spectrumMode(target, off, media) == off;
+        }
         for (int mode : WallpaperSettings.MUSIC_MODES) {
             assert MusicPlayback.needsPlayback(mode, false, off) == (mode != off);
             assert MusicPlayback.needsPlayback(mode, true, off) == (mode != off

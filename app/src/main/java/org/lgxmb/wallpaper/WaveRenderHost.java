@@ -268,8 +268,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                 if (fingers == 3) {
                     int current = visualizerForGestures();
                     // A failed renderer falls back to Waves while its music can still be playing.
-                    boolean media = settings.shizukuAudio && WallpaperSettings.usesSpectrum(current);
-                    int playing = microphone == null ? playback.mode(current, mode, media) : current;
+                    int playing = microphone == null ? playback.mode(current, mode, settings.shizukuAudio) : current;
                     if (!scene.canCycleVisualizer(this, role, playing)) return;
                     int next = WallpaperSettings.nextVisualizer(current, disabledVisualizers, microphone != null);
                     if (next == current) return;
@@ -658,8 +657,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                             waitingForCanyonAudio = readRoomAudio(selected, outgoing);
                         } else {
                             boolean explicit = canyonPreview || role == WaveScene.Host.FULLSCREEN;
-                            boolean media = settings.shizukuAudio && WallpaperSettings.usesSpectrum(selected);
-                            int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer, media);
+                            // Cycling through Gaia or Purple Wave must not change which players count as active.
+                            int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer,
+                                    settings.shizukuAudio);
                             // Keep the outgoing layer reactive while the next scene loads and fades in.
                             int audioMode = MusicPlayback.spectrumMode(playing, outgoing, playback.isPlaying(settings.shizukuAudio));
                             canyonAudio.listenFor(audioMode, settings.shizukuAudio, settings.audioResponseBoost);

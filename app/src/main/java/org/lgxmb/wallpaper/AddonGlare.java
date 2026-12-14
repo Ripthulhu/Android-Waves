@@ -142,7 +142,7 @@ final class AddonGlare {
         for (int i = p.first + 1; i < p.first + p.count; i++) {
             WaveRenderer.Target from = levels[i-1], to = levels[i];
             // A bilinear tap drops the outer columns in an odd reduction such as 3 to 1.
-            if (gaia && (from.width > 2 * to.width || from.height > 2 * to.height)) {
+            if (from.width > 2 * to.width || from.height > 2 * to.height) {
                 box.use();
                 box.f2("uBoxSize", (float) from.width / to.width, (float) from.height / to.height);
             } else {

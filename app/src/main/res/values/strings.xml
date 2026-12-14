@@ -86,8 +86,8 @@
     <string name="canyon_smooth_terrain">Smooth ridgelines</string>
     <string name="canyon_smooth_terrain_help">Rounds off angular peaks with a finer terrain mesh.</string>
     <string name="canyon_focus">Depth of field</string>
-    <string name="canyon_focus_help">Each preset sets its own focus distance. Choose Off for sharper terrain, or 12 samples for smoother blurred highlights.</string>
-    <string-array name="canyon_focus_samples"><item>Off</item><item>4 samples</item><item>12 samples</item></string-array>
+    <string name="canyon_focus_help">Each preset sets its own focus distance. High preserves more detail in the blur.</string>
+    <string-array name="canyon_focus_samples"><item>Off</item><item>Balanced</item><item>High</item></string-array>
     <string name="canyon_title">Canyon</string>
     <string name="back_to_settings">Back to settings</string>
     <string name="canyon_group">Group</string>

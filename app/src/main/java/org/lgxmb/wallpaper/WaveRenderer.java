@@ -1004,7 +1004,7 @@ public final class WaveRenderer {
                 glGetError();
             }
             vs = shader(GL_VERTEX_SHADER, shaderSource(assets, vertex, "waveFrame.glsl"));
-            fs = shader(GL_FRAGMENT_SHADER, shaderSource(assets, fragment, "displayColour.glsl"));
+            fs = shader(GL_FRAGMENT_SHADER, shaderSource(assets, fragment, "displayColour.glsl", "glareSample.glsl"));
             if (cacheGaia) glProgramParameteri(id, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
             glAttachShader(id, vs); glAttachShader(id, fs); glLinkProgram(id);
             glGetProgramiv(id, GL_LINK_STATUS, status, 0);
@@ -1026,11 +1026,14 @@ public final class WaveRenderer {
         finally { if (vs != 0) glDeleteShader(vs); if (fs != 0) glDeleteShader(fs); }
     }
 
-    private static String shaderSource(AssetManager assets, String file, String include) throws Exception {
+    private static String shaderSource(AssetManager assets, String file, String... includes) throws Exception {
         String source = new String(read(assets, "shaders/" + file), StandardCharsets.UTF_8);
-        String directive = "#include \"" + include + "\"";
-        if (!source.contains(directive)) return source;
-        return source.replace(directive, new String(read(assets, "shaders/" + include), StandardCharsets.UTF_8));
+        for (String include : includes) {
+            String directive = "#include \"" + include + "\"";
+            if (source.contains(directive))
+                source = source.replace(directive, new String(read(assets, "shaders/" + include), StandardCharsets.UTF_8));
+        }
+        return source;
     }
 
     private Program ownProgram(int id) {
