@@ -1,37 +1,31 @@
 # Android Waves
 
-A faithful recreation of the PS3 XMB’s waves, sparkles, and music visualizers as a live wallpaper and screen saver for Android. The wave and sparkle motion was reconstructed from the original firmware.
+Android Waves recreates the PS3 XMB’s waves, sparkles, and music visualizers as a live wallpaper and screen saver. The wave and sparkle animations were reconstructed from the original firmware.
 
-Install the APK on Android 8.0 or later, then open **XMB Waves** for setup. [Download the latest release](https://github.com/Ripthulhu/Android-Waves/releases/latest)
+[Download the latest APK](https://github.com/Ripthulhu/Android-Waves/releases/latest) for Android 8.0+ and open **XMB Waves**. For automatic updates, add [this repository](https://github.com/Ripthulhu/Android-Waves) to Obtainium.
 
-For automatic updates with Obtainium, add the repository URL. [GitHub source](https://github.com/Ripthulhu/Android-Waves)
-
-| Waves | Canyon · Voyage 02 |
-| --- | --- |
-| ![Pale ribbons and sparkles crossing a violet background](screenshots/waves.webp) | ![Rows of teal-lit ridges receding into a dark canyon](screenshots/canyon.webp) |
-| **Gaia · Ocean flyover** | **Gaia · Sunrise** |
-| ![Sunlight reflecting off the ocean through gaps in the clouds](screenshots/gaia.webp) | ![The sun cresting Earth’s curved horizon above a thin golden rim](screenshots/gaia-sunrise.webp) |
+| Waves | Gaia · Sunrise |
+| :---: | :---: |
+| ![Silvery ribbons and sparkles sweeping across a deep blue sky](screenshots/waves.webp) | ![The sun rising over Earth’s golden rim](screenshots/gaia-sunrise.webp) |
+| **Canyon · Voyage 02** | **Odyssey** |
+| ![A green wave of light crossing rows of teal ridges](screenshots/canyon.webp) | ![Blue, violet, and green rays converging on the horizon](screenshots/odyssey.webp) |
 | **Filaments** | **Allseeing** |
-| ![Fine gold, blue and green ribbons crossing in the dark](screenshots/filaments.webp) | ![A red spiral surrounded by interwoven teal rings](screenshots/allseeing.webp) |
+| ![Fine gold, blue, and mint threads weaving through the dark](screenshots/filaments.webp) | ![A golden center surrounded by green rings and red sparks](screenshots/allseeing.webp) |
 
-[See Gaia’s eclipse shot](screenshots/gaia-eclipse.webp)
+*Version 1.0.0 on a Pixel 10 Pro XL* · [Volcano 03](screenshots/canyon-volcano.webp) · [Earth from orbit](screenshots/gaia.webp) · [Gaia’s eclipse](screenshots/gaia-eclipse.webp)
 
 ## Music and motion
 
-In **Music**, start with Canyon’s **Voyage 01** and allow audio access to make the terrain react. Add the **Visualizer** tile from Music settings to open the current scene full screen, even while music is paused. The six add-on visualizers have 33 variations.
+In **Music**, try **Canyon → Voyage 01** and play a track. Allow microphone permission so Android can share playback levels. The phone mic itself is only active while **Music → Visualize room music** is open full screen and in focus.
 
-For music playing in the room, open **Music → Visualize room music**. The phone mic listens only while that full-screen visualizer is in focus.
+Tilt your phone to look around Canyon or shake it to scatter sparkles. On supported launchers, swipe between home screens to pan the waves. Turn on **Motion → Also move the waves** to make them respond to tilt.
 
-Turn or tilt your phone to look around Canyon. Shake it to scatter sparkles, or swipe between home screens to pan the waves and stir the sparkles on supported launchers. Turn on **Motion → Also move the waves** to make the ribbons respond too.
+## Tap controls
 
-Android’s Battery Saver pauses the waves and disables visualizers.
+Add the **Visualizer** tile to Quick Settings to open the current scene full screen. While a visualizer plays, tap anywhere in full screen or on empty space on your home screen.
 
-### Tap controls
+- **One finger** advances the Canyon preset, Gaia camera angle, or visualizer variation.
+- **Two fingers together** pick another Canyon group at random.
+- **Three fingers together** switch visualizers.
 
-Tap in full screen, or tap an empty spot on your home screen while a visualizer is playing. For a multi-finger tap, touch with your fingers together.
-
-| Tap with | What happens |
-| --- | --- |
-| **1 finger** | Next Canyon preset, Gaia camera angle, or visualizer variation |
-| **2 fingers** | Next Canyon group |
-| **3 fingers** | Switch visualizers |
+Battery Saver pauses the waves and turns off visualizers.
