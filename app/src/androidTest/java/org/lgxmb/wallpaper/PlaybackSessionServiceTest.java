@@ -14,6 +14,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
@@ -72,19 +73,13 @@ public final class PlaybackSessionServiceTest {
             assertTrue("Reading must honor the absolute deadline", SystemClock.elapsedRealtime() - start < 4_000);
             IBinder busy = binder(out -> queued.incrementAndGet());
             start = SystemClock.elapsedRealtime();
-            for (int i = 0; i < 4; i++) assertEquals("", readPolicy(busy));
+            for (int i = 0; i < 4; i++) assertEquals("", readPolicy(busy, false));
             assertTrue("Busy lookups must return promptly", SystemClock.elapsedRealtime() - start < 1_000);
         } finally {
             release.countDown();
         }
         IBinder recovered = binder(out -> out.write('y'));
-        String answer;
-        long deadline = SystemClock.elapsedRealtime() + 2_000;
-        do {
-            SystemClock.sleep(25);
-            answer = readPolicy(recovered);
-        } while (answer.isEmpty() && SystemClock.elapsedRealtime() < deadline);
-        assertEquals("y", answer);
+        assertEquals("y", readPolicy(recovered));
         assertEquals("Busy calls must never enter the producer", 0, queued.get());
     }
 
@@ -103,13 +98,27 @@ public final class PlaybackSessionServiceTest {
     }
 
     private static String readPolicy(IBinder policy) throws Exception {
+        return readPolicy(policy, true);
+    }
+
+    private static String readPolicy(IBinder policy, boolean waitForWorker) throws Exception {
         Method read = PlaybackSessionService.class.getDeclaredMethod("readPolicy", IBinder.class);
         read.setAccessible(true);
-        try {
-            return (String) read.invoke(null, policy);
-        } catch (InvocationTargetException failed) {
-            if (failed.getCause() instanceof Exception) return ""; // findSession rejects a failed lookup.
-            throw failed;
+        long deadline = SystemClock.elapsedRealtime() + 2_000;
+        for (;;) {
+            try {
+                return (String) read.invoke(null, policy);
+            } catch (InvocationTargetException failed) {
+                // A completed Future can wake the reader before the worker accepts its next handoff.
+                // Only retry submissions that never started, except when testing immediate rejection.
+                if (waitForWorker && failed.getCause() instanceof RejectedExecutionException) {
+                    if (SystemClock.elapsedRealtime() >= deadline) throw failed;
+                    SystemClock.sleep(10);
+                    continue;
+                }
+                if (failed.getCause() instanceof Exception) return ""; // findSession rejects a failed lookup.
+                throw failed;
+            }
         }
     }
 }

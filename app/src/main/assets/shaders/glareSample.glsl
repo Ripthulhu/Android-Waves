@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-vec3 glareSample(highp sampler2D level, vec2 uv) {
-    vec2 size = vec2(textureSize(level, 0));
+// Query the bound sampler directly. SwiftShader can report a stale size for a function parameter on the first frame.
+#define glareSample(level, uv) sampleGlareLevel(level, uv, vec2(textureSize(level, 0)))
+
+vec3 sampleGlareLevel(highp sampler2D level, vec2 uv, vec2 size) {
     if (min(size.x, size.y) >= 64. || max(size.x, size.y) == 1.)
         return texture(level, uv).rgb;
 
