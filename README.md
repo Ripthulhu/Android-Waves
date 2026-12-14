@@ -6,7 +6,7 @@ Android Waves recreates the PS3 XMB’s waves, sparkles, and music visualizers a
 
 | Regular waves | Screen saver |
 | :---: | :---: |
-| ![Silver waves and sparkles sweeping across the blue daytime wallpaper](screenshots/waves.webp) | ![The same waves dimmed against a black background with bright sparkles](screenshots/screensaver.webp) |
+| ![Pale blue waves and sparkles sweeping across a deep blue gradient](screenshots/waves.webp) | ![The same waves dimmed against a black background with bright sparkles](screenshots/screensaver.webp) |
 | **Purple wave** | **Gaia · Sunrise** |
 | ![Pink and violet ribbons rising through a field of sparkles](screenshots/purple-wave.webp) | ![The sun rising over Earth’s golden rim](screenshots/gaia-sunrise.webp) |
 | **Canyon · Voyage 02** | **Odyssey** |
