@@ -4,15 +4,19 @@ Android Waves recreates the PS3 XMB’s waves, sparkles, and music visualizers a
 
 [Download the latest APK](https://github.com/Ripthulhu/Android-Waves/releases/latest) for Android 8.0+ and open **XMB Waves**. For automatic updates, add [this repository](https://github.com/Ripthulhu/Android-Waves) to Obtainium.
 
-| Waves | Gaia · Sunrise |
+| Regular waves | Screen saver |
 | :---: | :---: |
-| ![Silvery ribbons and sparkles sweeping across a deep blue sky](screenshots/waves.webp) | ![The sun rising over Earth’s golden rim](screenshots/gaia-sunrise.webp) |
+| ![Silver waves and sparkles sweeping across the blue daytime wallpaper](screenshots/waves.webp) | ![The same waves dimmed against a black background with bright sparkles](screenshots/screensaver.webp) |
+| **Purple wave** | **Gaia · Sunrise** |
+| ![Pink and violet ribbons rising through a field of sparkles](screenshots/purple-wave.webp) | ![The sun rising over Earth’s golden rim](screenshots/gaia-sunrise.webp) |
 | **Canyon · Voyage 02** | **Odyssey** |
 | ![A green wave of light crossing rows of teal ridges](screenshots/canyon.webp) | ![Blue, violet, and green rays converging on the horizon](screenshots/odyssey.webp) |
 | **Filaments** | **Allseeing** |
 | ![Fine gold, blue, and mint threads weaving through the dark](screenshots/filaments.webp) | ![A golden center surrounded by green rings and red sparks](screenshots/allseeing.webp) |
 
 *Version 1.0.0 on a Pixel 10 Pro XL* · [Volcano 03](screenshots/canyon-volcano.webp) · [Earth from orbit](screenshots/gaia.webp) · [Gaia’s eclipse](screenshots/gaia-eclipse.webp)
+
+To use the screen saver, choose **XMB Waves** in Android’s screen saver settings and select when it runs.
 
 ## Music and motion
 
