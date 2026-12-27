@@ -19,6 +19,21 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     };
     const blurLevels = (levels, format) => {
         const blur = program(vertex, blurShader);
+        // The 14:17:27 transition has red, green and blue radii of 4, 4 and 5.
+        const weights = new Float32Array(24);
+        [1.682857, 1.904, 2.147619].forEach((sigma, c) => {
+            const count = Math.floor(3 * sigma);
+            let sum = 0;
+            for (let i = 0; i < count; ++i) {
+                const value = Math.exp(-.5 * i * i / (sigma * sigma));
+                weights[i*3+c] = value;
+                sum += i ? 2 * value : value;
+            }
+            for (let i = 0; i < count; ++i) weights[i*3+c] /= sum;
+        });
+        gl.uniform3fv(blur('uWeight[0]'), weights);
+        gl.uniform1i(blur('uBounded'), 0);
+        gl.uniform1i(blur('uRadius'), 5);
         for (const {image, width, height} of levels) {
             const row = make(width, height, format);
             bind(0, image);
@@ -307,6 +322,32 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     const ink = new Float32Array(4);
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, ink);
     if (Math.abs(ink[0] - .5*(214/255-.183333)) > .001) throw Error('Paper brightened brush edge: '+ink);
+    // A row of Conscious Thought 5 ink becomes a column in portrait. The green
+    // seed must be identical after thresholding along that row in canvas space.
+    for (const turn of [0, 1]) {
+        const w = turn ? 2 : 4, h = turn ? 4 : 2;
+        const tile = make(w, h, gl.RGBA8);
+        const first = make(turn ? 2 : 1, turn ? 1 : 2, gl.RGBA16F);
+        const rgba = new Uint8Array(32);
+        for (let i=0; i<8; i++) {
+            const painted = turn ? i%2===1 : i<4;
+            rgba.set(painted ? [88,89,89,255] : [58,13,35,0], i*4);
+        }
+        bind(0, tile);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        gl.uniform1i(gaiaSeed('uTranspose'), turn);
+        gl.uniform1i(gaiaSeed('uHorizontal'), 1);
+        gl.uniform1f(gaiaSeed('uFootprint'), 4);
+        draw(first, turn ? 2 : 1, turn ? 1 : 2);
+        bind(0, first);
+        gl.uniform1i(gaiaSeed('uHorizontal'), 0);
+        gl.uniform1f(gaiaSeed('uFootprint'), 2);
+        draw(mask, 1, 1);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, ink);
+        if (Math.abs(ink[1] - .5*(89/255 - .183333)) > .001)
+            throw Error('Brush glare changed on rotation: '+turn+', '+ink);
+    }
+    gl.uniform1i(gaiaSeed('uTranspose'), 0);
     // Odyssey 1 threshold follows the row reduction and precedes the column
     // reduction. A 15-pixel red stripe tile must go dark. Green is a flat field,
     // blue a single point that still contributes at the finer footprints.

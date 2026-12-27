@@ -4,8 +4,8 @@ precision highp float;
 precision highp int;
 uniform highp sampler2D uGlare, uScene, uClouds;
 uniform float uStarGain, uCloudBlend;
-uniform float uWhite;
-uniform bool uHdr, uFixedPoint;
+uniform float uWhite, uDistance;
+uniform bool uHdr, uFixedPoint, uDistantCrescent;
 in vec2 vUV;
 in vec3 vRay, vEye, vStarRay;
 flat in vec3 vSun;
@@ -44,8 +44,23 @@ void main() {
     float disc = smoothstep(.31, .80, scene.a);
     vec3 surface = scene.rgb * (1.0 - max(veil, blueVeil) * (1.0 - disc));
     vec3 light = glow + surface;
+    // In distant 8b the red halo reaches SDR white before the narrow crest.
+    // Recover its warm highlight only where the halo overlaps luminous air.
+    // Fade out on approach, well before the disc touches the limb.
+    if (uDistantCrescent && !uHdr && !uFixedPoint && uDistance > 4.) {
+        vec3 ray = normalize(vRay);
+        float impact = length(vEye - dot(vEye, ray) * ray);
+        float rim = smoothstep(4., 8., uDistance) * smoothstep(.95, .98, impact)
+                  * (1. - smoothstep(1.01, atmosphereRadius, impact))
+                  * smoothstep(.30, .60, glow.r / uWhite) * smoothstep(0., .16, surface.g / uWhite);
+        light.gb += vec2(.65, .40) * rim * max(light.rr - light.gb, 0.);
+    }
     vec3 neutral = uHdr ? glow + veil * surface : light;
-    float neutralWeight = uHdr ? disc : max(veil, blueGlow * disc);
+    // In clear sky, even a trace of sunlight supplies the entire solar share.
+    // Fade whitening with actual brightness at the feather. Keep the veil intact.
+    float peak = max(scene.r, max(scene.g, scene.b));
+    float whiteDisc = disc * smoothstep(0.0, uWhite, peak);
+    float neutralWeight = uHdr ? whiteDisc : max(veil, blueGlow * whiteDisc);
     light += (vec3(dot(neutral, vec3(.2126, .7152, .0722))) - neutral) * neutralWeight;
     // Gaia's star batches use a per-channel maximum over the finished glare.
     light = max(light, starField(uStarGain, uCloudBlend));

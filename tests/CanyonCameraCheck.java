@@ -86,6 +86,7 @@ public final class CanyonCameraCheck {
 
     private static void checkStockTransitions(float[][] rows) {
         checkAutomaticTurns(rows);
+        checkGroupHeading(rows);
         checkSkyTransitions(rows);
         CanyonCamera camera = new CanyonCamera();
         // Blue 03 stock projection (RSX draw 917). Wide views retain this centre at the same height.
@@ -148,6 +149,25 @@ public final class CanyonCameraCheck {
                 require(Math.abs(sampled - CanyonPalette.reflection(row, c, angle)) < .003, "palette interpolation");
             }
         }
+    }
+
+    private static void checkGroupHeading(float[][] rows) {
+        // Draw 867, 14:19:48. The eye fixes the blend phases independently of the view matrix.
+        CanyonFlight flight = new CanyonFlight();
+        CanyonCamera camera = new CanyonCamera();
+        float[] p = null;
+        for (int i = 0; i < 120 + 964; i++) flight.sample(rows, 6, 2, 1f / 60);
+        for (int i = 0; i < 154; i++) p = flight.sample(rows, 4, 2, 1f / 60);
+        camera.place(p, flight.orientation, 16f / 9, 0, 0);
+        require(Math.abs(camera.eye[0] - 85.96225) < .001 && Math.abs(camera.eye[1] - 19.724) < .001 &&
+                Math.abs(camera.eye[2] - 88.62279) < .001, "Blue to Volcano eye");
+        require(Math.abs(camera.forward[0] + .59712595) < .00001 &&
+                Math.abs(camera.forward[1] + .78856432) < .00001 &&
+                Math.abs(camera.forward[2] - .1469928) < .00001, "Blue to Volcano heading");
+        double[] heading = flight.orientation.clone();
+        flight.sample(rows, 4, 2, 0);
+        camera.place(p, flight.orientation, .45f, .5f, -.5f);
+        require(Arrays.equals(heading, flight.orientation), "tilt and redraw leave flight orientation alone");
     }
 
     private static void checkAutomaticTurns(float[][] rows) {

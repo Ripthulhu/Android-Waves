@@ -177,7 +177,9 @@ public final class PhoneMotionResponseCheck {
                 int i = drawn++;
                 if (state[at + 3] == state[at + 7]) {
                     // First draw follows the integration step, even under abrupt motion.
-                    float firstY = (float) (particles.birthHeights[i] + state[at + 5] * dtY);
+                    double exact = particles.birthHeights[i] + state[at + 5] * dtY;
+                    float firstY = (float) exact;
+                    if (Math.abs(firstY) > Math.abs(exact)) firstY = Math.nextAfter(firstY, 0d);
                     near(particles.instances[i * 8 + 1], firstY, 0);
                     alignedBirths++;
                 }

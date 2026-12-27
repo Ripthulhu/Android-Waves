@@ -53,10 +53,26 @@ final class FibreRenderer implements MusicEffect {
         glUniform4fv(strands.location("uSeeds[0]"), 50, bank.seeds, 0);
         glGenTextures(1, fieldTexture, 0);
         glBindTexture(GL_TEXTURE_2D, fieldTexture[0]);
-        uploadField();
+        // A cell carries its four corners, so one unfiltered read retains the worker's
+        // float precision without relying on GL_OES_texture_float_linear.
+        int n = FibreField.SIZE;
+        FloatBuffer cells = ByteBuffer.allocateDirect(n * n * 4 * Float.BYTES)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        for (int y = 0; y < n; y++) {
+            int top = y * n, bottom = Math.min(y + 1, n - 1) * n;
+            for (int x = 0; x < n; x++) {
+                int right = Math.min(x + 1, n - 1);
+                cells.put(FIELD.get(top + x)).put(FIELD.get(top + right));
+                cells.put(FIELD.get(bottom + x)).put(FIELD.get(bottom + right));
+            }
+        }
+        cells.flip();
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, n, n, 0, GL_RGBA, GL_FLOAT, cells);
     }
 
-    // Fibre and Odyssey's radial shade use the same native seed and filtering.
+    // Odyssey's radial shade still uses the scalar field and hardware filtering.
     static void uploadField() {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);

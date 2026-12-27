@@ -134,7 +134,7 @@ final class ModularMotion {
         private final MusicEnvelope alpha = new MusicEnvelope();
         private float alphaHold;
         private final MusicEnvelope patchTrigger = new MusicEnvelope();
-        private int cooldown, routeCursor, groupSeed;
+        private int cooldown, choiceSeed;
         private boolean gate, groupGate;
 
         Layer(int index) {
@@ -184,7 +184,7 @@ final class ModularMotion {
                     if (entering[i]) settle(i);
                     else {
                         hold[i] -= .016f;
-                        if (hold[i] < 1e-6f) hold[i] = 0;
+                        if (hold[i] < 0) hold[i] = 0;
                     }
                 }
                 pose.coverage = Math.max(pose.coverage, strength * pose.entry[i]);
@@ -224,27 +224,28 @@ final class ModularMotion {
             float mapped = detector == MusicBands.K ? Math.min(1, 2*input) : input;
             boolean high = patchTrigger.trigger(patchGate ? mapped : 0, false,
                     detector == MusicBands.S ? 1 : 10, 50, 0) >= 1;
-            if (high && !gate && cooldown == 0) {
-                trigger();
-                cooldown = 7; // 0.1 seconds, decremented by 0.016 per tick.
-            }
+            if (high && !gate) trigger();
             gate = high;
         }
 
         void trigger() {
+            if (cooldown > 0) return;
+            cooldown = 7; // 0.1 seconds, decremented by 0.016 per tick.
             short[] routes = ModularRoutes.CONNECTIONS[index];
             int size = routes.length / 4;
+            int start = pick(0, size);
+            int step = pick(1, size);
+            // Both draws advance the layer seed, even on a miss. Odd-sized
+            // lists walk by one. An odd step can revisit a subset of an even list.
+            step = (size & 1) == 0 ? step | 1 : 1;
             for (int i=0; i<size && active < POOL; i++) {
-                int base = 4*((routeCursor+i)%size);
+                int base = 4*((start+i*step)%size);
                 int from = routes[base+2], to = routes[base+3];
                 if (entry[from] < 1 || entry[to] < 1 || hold[from] <= 0 || hold[to] <= 0) continue;
-                int a = routes[base], b = routes[base+1];
-                if (patchSlot(a,b) >= 0) continue;
-                // Keep both anchors at home through the tick freeing this slot.
-                float lifetime = (growth + HOLD + RETRACT) * .016f;
-                hold[from] = Math.max(hold[from], lifetime);
-                hold[to] = Math.max(hold[to], lifetime);
-                routeCursor = (base / 4 + 1) % size;
+                int a = member(routes[base]), b = member(routes[base+1]);
+                float depart = .30f + 1f / (detector == MusicBands.K ? 4 : 3);
+                hold[from] = Math.min(holdLimit(from), hold[from] + depart);
+                hold[to] = Math.min(holdLimit(to), hold[to] + (depart + 1f/3));
                 int c = 0;
                 while (c < contactCount && (contacts[4*c] != a || contacts[4*c+1] != b)) c++;
                 if (c == contactCount) {
@@ -268,37 +269,52 @@ final class ModularMotion {
                 if (!entering[id] && entry[id] == 0 && hold[id] == 0) eligible[count++] = id;
             }
             if (count == 0) return -1;
-            // The console hashes each admission number into the sorted list
-            // of parked groups. Java int overflow preserves the low 31 bits.
-            int seed = ++groupSeed;
-            int h = seed ^ (seed << 13);
-            int bits = (h * (h*h*15731 + 789221) + 1376312589) & 0x7fffffff;
-            int rank = (int)(count * (1 - bits / 2147483648.0));
-            int id = eligible[Math.min(rank, count-1)];
+            int id = eligible[pick(0, count)];
             entering[id] = true;
             return id;
         }
 
-        private void settle(int id) {
-            entering[id] = false;
-            hold[id] = index == MusicBands.S && id == 1 ? 180 : 40;
+        // Group admissions, route starts, strides and endpoint members share one counter.
+        private int pick(int first, int end) {
+            int seed = ++choiceSeed;
+            int h = seed ^ (seed << 13);
+            int bits = (h * (h*h*15731 + 789221) + 1376312589) & 0x7fffffff;
+            float t = (1 - bits * 0x1p-30f) * .5f + .5f;
+            int rank = (int)(float)(first + (end-first) * (double)t);
+            return Math.min(rank, end-1);
         }
 
-        private int patchSlot(int a, int b) {
-            for (int i = 0; i < active; i++)
-                if (barEnds[2*i] == a && barEnds[2*i+1] == b) return i;
-            return -1;
+        private int member(int first) {
+            int[] bars = ModularRoutes.members(first);
+            // A headless simulation can run before the first layout upload.
+            int rank = pick(0, bars == null ? 1 : bars.length);
+            return bars == null ? first : bars[rank];
+        }
+
+        private float holdLimit(int id) {
+            return index == MusicBands.S && id == 1 ? 180 : 40;
+        }
+
+        private void settle(int id) {
+            entering[id] = false;
+            hold[id] = holdLimit(id);
         }
 
         private void sampleContacts(Pose pose, float phase) {
             int count = 0;
             for (int i = 0; i < contactCount; i++) {
                 int src = 4*i, dst = 4*count;
-                int slot = patchSlot((int)contacts[src], (int)contacts[src+1]);
-                int age = slot < 0 ? -1 : patchAge[slot] + 1;
-                float departure = activation(contacts[src+2], age > 0 && age <= growth+HOLD, phase);
-                float arrival = activation(contacts[src+3], age > growth && age < growth+HOLD+RETRACT, phase);
-                if (slot < 0 && Math.max(departure,arrival) < .001f) continue;
+                int outgoing = 0, incoming = 0;
+                for (int slot = 0; slot < active; slot++) {
+                    if (barEnds[2*slot] != contacts[src] || barEnds[2*slot+1] != contacts[src+1]) continue;
+                    int age = patchAge[slot] + 1;
+                    if (age <= growth+HOLD) outgoing++;
+                    // The last update applies contact before releasing the slot.
+                    if (age > growth) incoming++;
+                }
+                float departure = activation(contacts[src+2], outgoing, phase);
+                float arrival = activation(contacts[src+3], incoming, phase);
+                if (outgoing+incoming == 0 && Math.max(departure,arrival) < .001f) continue;
                 pose.contacts[dst] = contacts[src];
                 pose.contacts[dst+1] = contacts[src+1];
                 pose.contacts[dst+2] = departure;
@@ -308,11 +324,11 @@ final class ModularMotion {
             pose.contactCount = count;
         }
 
-        private static float activation(float value, boolean connected, float phase) {
+        private static float activation(float value, int connections, float phase) {
             // The native tick attenuates the contact before and after the
             // connection update. Interpolate that complete step for display.
             float next = value * .97f;
-            if (connected) next += .4f*(1-next);
+            for (int i=0; i<connections; i++) next += .4f*(1-next);
             next *= .97f;
             return value + phase*(next-value);
         }

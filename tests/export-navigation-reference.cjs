@@ -1,8 +1,8 @@
-// Golden results from the unmodified LG-XMB direction and particle implementations.
+// Run the pinned LG-XMB port with the captured emitter cadence and worker rounding.
 // node tests/export-navigation-reference.cjs ../LG-XMB-standby-fix .build/navigation-check/golden.json
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = path.resolve(process.argv[2]);
-const Core = require(path.join(source, 'app/ps3-native-core.js'));
+const Core = require('./particle-worker-reference.cjs')(source);
 const Birth = require(path.join(source, 'app/ps3-particle-birth.js'));
 const context = {window: {}, atob: s => Buffer.from(s, 'base64').toString('binary')};
 vm.runInNewContext(fs.readFileSync(path.join(source, 'app/ps3-native-data.js'), 'utf8'), context);

@@ -33,6 +33,7 @@ public final class WaveSimulation {
     };
     float musicBlend;
     private boolean presetChanged;
+    private boolean homeGeometryChanged;
     private final int program;
     private final double seedFraction;
     private double[] displayLattice;
@@ -116,6 +117,13 @@ public final class WaveSimulation {
     }
 
     void setHomeProfile(float scaleY, float scaleZ, float taper, float angle, float noiseGain) {
+        prepareHomeProfile(scaleY, scaleZ, taper, angle, noiseGain);
+        // A paused redraw can skip the simulation step. Reuse its lattice and exact sub-tick phase.
+        if (homeGeometryChanged) refreshControls(false);
+    }
+
+    // A continuous clock fade can share the next animation step's control update.
+    void prepareHomeProfile(float scaleY, float scaleZ, float taper, float angle, float noiseGain) {
         if (scaleY == homeScaleY && scaleZ == homeScaleZ && taper == homeTaper
                 && angle == homeAngle && noiseGain == homePerturbation) return;
         homeScaleY = scaleY;
@@ -125,9 +133,7 @@ public final class WaveSimulation {
         homePerturbation = noiseGain;
         if (musicBlend == 1) return;
         applyGeometry();
-        // A clock change can arrive on a paused redraw. Reuse the current
-        // lattice and exact sub-tick phase, including the captured seed frame.
-        refreshControls(false);
+        homeGeometryChanged = true;
     }
 
     void setMusicBlend(float blend) {
@@ -146,22 +152,29 @@ public final class WaveSimulation {
         start = mix(homeTaper, -1.33509f, musicBlend);
         perturbation = mix(homePerturbation, .0998587f, musicBlend);
         System.arraycopy(dayMatrix, 0, matrix, 0, matrix.length);
-        if (homeAngle != DAY_ANGLE && musicBlend != 1) rotateHome();
-        if (musicBlend != 0) {
-            for (int i = 0; i < matrix.length; i++) matrix[i] = mix(matrix[i], MUSIC_MATRIX[i], musicBlend);
+        if (musicBlend == 0) {
+            if (homeAngle != DAY_ANGLE)
+                rotateModel(-.994157, .0867576, .065364, homeAngle - DAY_ANGLE);
+            return;
         }
+        // Keep both captured endpoints exact. LINE1 blends its axis and angle
+        // before normalization, as measured at the pinned edge of draw 1231.
+        if (musicBlend < 1) {
+            rotateModel(-.994157, .0867576, .065364, -DAY_ANGLE);
+            rotateModel(-.994157, mix(.0867576, .796751f, musicBlend),
+                    mix(.065364, .190364f, musicBlend), mix(homeAngle, 13.1208f, musicBlend));
+        }
+        for (int i = musicBlend < 1 ? 12 : 0; i < matrix.length; i++)
+            matrix[i] = mix(matrix[i], MUSIC_MATRIX[i], musicBlend);
     }
 
-    private void rotateHome() {
-        // LINE1 keeps the same model axis and translation at all four times.
-        // Apply its change in angle to the captured rows before the Purple fade.
-        double x = -.994157, y = .0867576, z = .065364;
+    private void rotateModel(double x, double y, double z, double degrees) {
         double length = Math.sqrt(x*x + y*y + z*z);
         x /= length; y /= length; z /= length;
-        double angle = Math.toRadians(homeAngle - DAY_ANGLE);
+        double angle = Math.toRadians(degrees);
         double c = Math.cos(angle), s = Math.sin(angle);
         for (int k = 0; k < 4; k++) {
-            double a = dayMatrix[k], b = dayMatrix[4+k], d = dayMatrix[8+k];
+            double a = matrix[k], b = matrix[4+k], d = matrix[8+k];
             double dot = (1-c) * (x*a + y*b + z*d);
             matrix[k] = f(c*a + s*(z*b - y*d) + x*dot);
             matrix[4+k] = f(c*b + s*(x*d - z*a) + y*dot);
@@ -326,6 +339,7 @@ public final class WaveSimulation {
     }
 
     private void refreshControls(boolean ticked) {
+        homeGeometryChanged = false;
         interpolate();
         if (ticked || presetChanged) generateLattice(lattice, 0);
         presetChanged = false;

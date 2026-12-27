@@ -65,5 +65,27 @@ function checkCanyonFeedback(gl, post, floatTarget, bindCones) {
     if (!(Math.abs(pixel[0]-x)<.001 && Math.abs(pixel[1]-y)<.001))
         throw Error('Canyon subframe history lookup missed the 60 Hz sample: '+pixel);
     gl.activeTexture(gl.TEXTURE0);
+    // One 30 Hz draw spans two mirrored 60 Hz lookups. At pixel (0,0) the
+    // first tap crosses y=0. Multiplying both matrices first misses that fold.
+    const edge = floatTarget(16,[0,0,0,1]);
+    gl.bindTexture(gl.TEXTURE_2D,ridge.texture);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D,ramp.texture);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,edge.framebuffer);
+    gl.viewport(0,0,16,16);
+    const step = [.75249016,.23120795,-.3009339,.97942036];
+    gl.uniform4fv(post('skyTransform'),step);
+    gl.uniformMatrix2fv(post('feedbackTransform'),false,step);
+    gl.uniform1i(post('mirroredTicks'),1);
+    const remaining = .41578946 ** 2;
+    gl.uniform1f(post('retention'),remaining);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,pixel);
+    if (Math.abs(pixel[0]-(red+remaining*(.47088199-red)))>.001 ||
+        Math.abs(pixel[1]-remaining*.02744399)>.001)
+        throw Error('Canyon missed a mirrored history step: '+pixel);
+    gl.uniform1i(post('mirroredTicks'),0);
+    gl.uniform4f(post('skyTransform'),1,0,0,1);
+    gl.activeTexture(gl.TEXTURE0);
     checkCanyonGrain(gl, post, floatTarget, bindCones);
 }

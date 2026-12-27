@@ -30,6 +30,8 @@ final class GaiaFlight {
 
     Shot shot() { return GaiaPaths.SHOTS[shotIndex()]; }
 
+    float shotProgress() { return (float) (phase / shot().duration()); }
+
     static void projection(float verticalDegrees, float aspect, float[] aperture) {
         float reference = (float) Math.tan(Math.toRadians(verticalDegrees) * .5);
         float vertical = reference * Math.max(1, .70f / aspect);

@@ -63,6 +63,8 @@ vec4 displayColour(vec3 rgb) {
         // Skip the round trip through linear light below the start of the SDR shoulder.
         encoded = max(scene.r, max(scene.g, scene.b)) <= .97769 ? scene : encodeSdr(linearSrgb(scene));
     }
+    // Dot products can round equal inputs differently before PQ and final dithering.
+    if (all(equal(scene.rg, scene.gb))) encoded = encoded.ggg;
     float levels = uEightBitOutput ? 255. : 1023.;
     // One fixed threshold for all channels keeps grey neutral and still gradients steady.
     float threshold = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))));

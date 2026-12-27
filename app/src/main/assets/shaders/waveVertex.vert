@@ -16,8 +16,9 @@ out mediump float vEdge;
 out highp float vSourceClipX;
 void main() {
   ivec2 sampleIndex=ivec2(gl_VertexID%uGrid,gl_VertexID/uGrid);
-  // Lower detail selects a subset of the verified 128x128 grid; endpoints stay put.
-  sampleIndex=ivec2(round(vec2(sampleIndex)*127.0/float(uGrid-1)));
+  // A 64-point subset needs one three-cell interval. Keep it in the edge
+  // fade (0, 3, 5, ..., 127) so spacing stays even through the centre.
+  if(uGrid==64) sampleIndex=2*sampleIndex+min(sampleIndex,ivec2(1));
   ivec2 patchIndex=sampleIndex/8;
   ivec2 localIndex=sampleIndex%8;
   vec4 bx=uBasis[localIndex.x],by=uBasis[localIndex.y];

@@ -434,7 +434,7 @@ async function main() {
             gl.activeTexture(gl.TEXTURE1);
             const glint = [153,204].map(cloud => {
                 gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
-                    new Uint8Array([cloud,0,0,255]));
+                    new Uint8Array([cloud,cloud,cloud,255]));
                 gl.drawArrays(gl.TRIANGLES,0,3);
                 gl.readPixels(320,180,1,1,gl.RGBA,gl.UNSIGNED_BYTE,peak);
                 return peak[1];
@@ -873,7 +873,11 @@ async function main() {
             gl.uniform3f(surface('lineShape'),32,0,0);
             gl.uniform1f(surface('testHeight'),0);
             gl.uniform1f(surface('skyBlur'),.8);
-            for (const [depth, expected] of [[122.9,0], [124.9,.5], [126.89,1], [4,0], [2,.5], [0,1]]) {
+            // Fog colour and focus follow the same smooth fade on either end of the grid.
+            for (const [depth, expected] of [
+                [122.9,0], [124.9,0], [125.4,.15625], [125.9,.5], [126.4,.84375], [126.89,1],
+                [4,0], [3,.15625], [2,.5], [1,.84375], [0,1]
+            ]) {
                 gl.uniform1f(surface('testDepth'),depth);
                 gl.uniform3f(surface('eye'),-.5,20,depth);
                 gl.drawArrays(gl.TRIANGLES,0,3);
@@ -1187,6 +1191,23 @@ async function main() {
                 gl.useProgram(postProgram);
                 bindCones(cones.map(cone=>cone.texture));
                 gl.bindTexture(gl.TEXTURE_2D,texture);
+            }
+            // A reduction with an odd source size must preserve each of three neighbouring lines.
+            {
+                const odd = floatTarget(221,[0,0,0,0]), lines = new Float32Array(221*3*4);
+                for (let i=0;i<221*3;i++) lines[4*i+Math.floor(i/221)] = 1;
+                gl.texSubImage2D(gl.TEXTURE_2D,0,0,109,221,3,gl.RGBA,gl.FLOAT,lines);
+                filterLevels(odd.texture,221,1);
+                gl.bindFramebuffer(gl.FRAMEBUFFER,downsampled.get(110).framebuffer);
+                const column = new Float32Array(110*4);
+                gl.readPixels(55,0,1,110,gl.RGBA,gl.FLOAT,column);
+                for (let c=0;c<3;c++) {
+                    const energy = column.filter((_,i)=>i%4===c).reduce((a,b)=>a+b,0) * 221 / 110;
+                    if (Math.abs(energy-1)>.03) throw Error('Canyon odd mip pulses at row '+(109+c)+': '+energy);
+                }
+                gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+                gl.deleteFramebuffer(odd.framebuffer);
+                gl.deleteTexture(odd.texture);
             }
             // A vertical slice of a 1280×540 frame. Move a horizontal reflection by
             // one row in each channel, using only the first cone as in Voyage.
@@ -1773,6 +1794,34 @@ async function main() {
                         || belowShoulder.some((word, x) => rgbCodes(word).some(v => Math.abs(v - x) > 1)))
                     throw Error('10-bit sRGB lost distinct grey shades');
             }
+            // Exercise the common output conversion on 1,024 exact FP16 greys,
+            // each dithered at 256 positions. Includes Volvic sky at 92% gain.
+            {
+                const w = 1024, h = 256;
+                const neutral = target(w, 1, gl.RGBA16F);
+                const greys = Float32Array.from({length: w * 4}, (_, i) =>
+                    (i & 3) === 3 ? 1 : (1024 + (i >> 2)) / 2048);
+                gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, 1, gl.RGBA, gl.FLOAT, greys);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                target(w, h, gl.RGB10_A2);
+                gl.bindTexture(gl.TEXTURE_2D, neutral.texture);
+                gl.viewport(0, 0, w, h);
+                gl.useProgram(hdrProgram);
+                gl.uniform1i(hdr('uEightBitOutput'), 0);
+                gl.uniform1f(hdr('uWideGamut'), 1);
+                const result = new Uint32Array(w * h);
+                for (const mode of [0, 2]) {
+                    gl.uniform1i(hdr('uOutput'), mode);
+                    gl.drawArrays(gl.TRIANGLES, 0, 3);
+                    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, result);
+                    for (const word of result) {
+                        const [r, g, b] = rgbCodes(word);
+                        if (r !== g || g !== b) throw Error('Output mode ' + mode + ' tinted grey ' + [r, g, b]);
+                    }
+                    if (result[0] === result[w - 1]) throw Error('Neutral ramp missing for output ' + mode);
+                }
+            }
             checkCanyonMesh(gl, compile, shaders[5], shaders[6]);
             checkHomeColours(gl, program, target, home, months);
             checkVisualizerGlare(gl, program, target, shaders[0], shaders[11], shaders[12], shaders[4],
@@ -1782,7 +1831,7 @@ async function main() {
         }, { shaders: ['fullscreenVertex.vert','musicBackground.frag','gaiaVertex.vert','gaiaFragment.frag',
                 'sceneBlend.frag','canyonTerrain.vert','canyonTerrain.frag','canyonFinish.frag','displayOutput.frag',
                 'canyonDownsample.frag','canyonFocus.frag','visualizerGlareDown.frag','visualizerGlareSum.frag',
-                'canyonCone.frag','visualizerGlareBlur.frag','addonGlareSeed.frag','gaiaGlareCompose.frag',
+                'canyonCone.frag','addonGlareBlur.frag','addonGlareSeed.frag','gaiaGlareCompose.frag',
                 'addonGlareSum.frag'].map(shader),
             maps: ['surface','clouds','cities','water'].map(name => fs.readFileSync(path.join(assets,'gaia',name+'.ktx')).toString('base64')),
             home: Object.fromEntries(['fullscreenVertex.vert','monthlyBackground.frag','systemBackground.frag','backdropFragment.frag',

@@ -13,32 +13,35 @@ final class VisualizerGlare {
     private final WaveRenderer.Target[] levels = new WaveRenderer.Target[6];
     private final WaveRenderer.Target[] waveRows = new WaveRenderer.Target[6];
     private final float[] weights = new float[levels.length];
+    private final float[] taps = new float[24];
     private final int format;
     private WaveRenderer.Target brightSeed;
     private int sourceWidth, sourceHeight;
     private float power, musicMix, threshold;
+    private float blurRed, blurGreen, blurBlue;
 
     VisualizerGlare(WaveRenderer renderer, AssetManager assets, int format) throws Exception {
         this.format = format;
         down = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareDown.frag");
-        blur = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareBlur.frag");
+        blur = renderer.program(assets, "fullscreenVertex.vert", "addonGlareBlur.frag");
         sum = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareSum.frag");
         sum.use();
         glUniform1iv(sum.location("uLevels[0]"), 6, new int[]{0, 1, 2, 3, 4, 5}, 0);
     }
 
-    void prepare(int width, int height) {
+    void prepare(int width, int height, float sampleFit) {
+        // A live mesh or resolution change can switch paths without resizing this pyramid.
+        down.use();
+        down.f("uWaveEdgeFit", sampleFit);
         if (width == sourceWidth && height == sourceHeight && waveRows[waveRows.length - 1] != null) return;
         release();
         sourceWidth = width;
         sourceHeight = height;
-        down.use();
-        down.f("uWaveEdgeFit", SceneProjection.waveSampleFit(width, height));
         // Fit the original glare widths to the orientation. A small display needs no upsampling here.
         float scale = Math.min(1f, 512f / SceneProjection.filterExtent(width, height));
-        int w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
-        w = Math.max(1, w / 4);
-        h = Math.max(1, h / 4);
+        // The 16:9 frame uses a 128 x 64 seed. Rotate that aspect correction in portrait.
+        int w = Math.max(1, Math.round(width * scale * (width < height ? 8f / 9 : 1)) / 4);
+        int h = Math.max(1, Math.round(height * scale * (width < height ? 1 : 8f / 9)) / 4);
         for (int level = 0; level < levels.length; level++) {
             levels[level] = new WaveRenderer.Target(Math.max(1, w >> level), Math.max(1, h >> level), format);
             waveRows[level] = new WaveRenderer.Target(levels[level].width, levels[level].height, format);
@@ -49,6 +52,19 @@ final class VisualizerGlare {
         this.musicMix = musicMix;
         power = clock.waveGlarePower + (PURPLE_POWER - clock.waveGlarePower) * musicMix;
         threshold = clock.waveThreshold(musicMix);
+        float red = clock.waveBlurRed(musicMix), green = clock.waveBlurGreen(musicMix);
+        float blue = clock.waveBlurBlue(musicMix);
+        if (red == blurRed && green == blurGreen && blue == blurBlue) return;
+        blurRed = red;
+        blurGreen = green;
+        blurBlue = blue;
+        int r = AddonGlare.kernel(taps, 0, red, true);
+        int g = AddonGlare.kernel(taps, 1, green, true);
+        int b = AddonGlare.kernel(taps, 2, blue, true);
+        blur.use();
+        blur.i("uBounded", 0);
+        blur.i("uRadius", Math.max(r, Math.max(g, b)));
+        glUniform3fv(blur.location("uWeight[0]"), 8, taps, 0);
     }
 
     int homeTexture(WaveRenderer.Target wave, int backdrop, int musicBackdrop, float scaleX, float pan,

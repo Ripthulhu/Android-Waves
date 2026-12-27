@@ -39,6 +39,23 @@ public final class SceneProjectionCheck {
         checkShoulder(2992, 1344, right - left, .92);
         checkShoulder(6720, 2560, right - left, 3.3);
         checkShoulder(7680, 1440, right - left, 7.8);
+        // The reduced mesh samples odd indices after zero. This diagonal
+        // crosses a shoulder where both endpoints still have full brightness.
+        wave.meshPoint(15, 77, basis, p);
+        double a = Math.abs(p[0] / p[3]);
+        wave.meshPoint(13, 79, basis, p);
+        double b = Math.abs(p[0] / p[3]), mid = (a + b) / 2;
+        assert a > .25 && mid < .75 && b > .75;
+        // One endpoint extends beyond the quadratic shoulder onto the linear edge.
+        double chord = ((a-.25)*(a-.25) + .25 + b-.75) - 2*(mid-.25)*(mid-.25);
+        double error = chord * (2992 - 1344 * 16./9) / 2;
+        assert error > 3.32 && error < 3.33;
+        near(SceneProjection.waveSampleFit(1344, 2992, 64, true), 0);
+        near(SceneProjection.waveSampleFit(1920, 1080, 64, true), 0);
+        near(SceneProjection.waveSampleFit(2992, 1344, 64, true), 1 - SceneProjection.scaleX(2992, 1344));
+        near(SceneProjection.waveSampleFit(2992, 1344, 64, false), 0);
+        near(SceneProjection.waveSampleFit(2992, 1344, 128, true), 0);
+        near(SceneProjection.waveSampleFit(6720, 2560, 64, false), 1 - SceneProjection.scaleX(6720, 2560));
         near(SceneProjection.waveSampleFit(1344, 2992), 0);
         near(SceneProjection.waveSampleFit(2992, 1344), 0);
         near(SceneProjection.waveSampleFit(6720, 2560), 1 - SceneProjection.scaleX(6720, 2560));

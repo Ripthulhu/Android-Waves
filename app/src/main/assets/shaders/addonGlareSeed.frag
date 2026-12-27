@@ -3,19 +3,21 @@
 precision highp float;
 precision highp int;
 uniform highp sampler2D uSource;
-uniform bool uHorizontal, uGaia, uBrushesOnly, uFixedPoint;
+uniform bool uHorizontal, uTranspose, uGaia, uBrushesOnly, uFixedPoint;
 uniform float uFootprint, uThreshold, uWhite;
 uniform vec3 uBrushBackground;
 out vec4 pixel;
 
 void main() {
     ivec2 dst = ivec2(gl_FragCoord.xy);
-    float lo = float(uHorizontal ? dst.x : dst.y) * uFootprint;
-    int extent = uHorizontal ? textureSize(uSource, 0).x : textureSize(uSource, 0).y;
+    // uHorizontal denotes the first pass in canvas space, not necessarily screen X.
+    bool reduceX = uHorizontal != uTranspose;
+    float lo = float(reduceX ? dst.x : dst.y) * uFootprint;
+    int extent = reduceX ? textureSize(uSource, 0).x : textureSize(uSource, 0).y;
     float hi = min(float(extent), lo + uFootprint);
     vec4 sum = vec4(0.);
     for (int i = int(lo); float(i) < hi; i++) {
-        vec4 source = texelFetch(uSource, uHorizontal ? ivec2(i,dst.y) : ivec2(dst.x,i), 0);
+        vec4 source = texelFetch(uSource, reduceX ? ivec2(i,dst.y) : ivec2(dst.x,i), 0);
         if (uHorizontal && uGaia) {
             vec3 light = source.rgb;
             // Gaia supplies display-encoded radiance. Derive the glare mask before averaging.

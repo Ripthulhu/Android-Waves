@@ -1,4 +1,4 @@
-# 1.0.1
+# 1.0.2
 
-- Refined wave motion, Canyon terrain and Gaia lighting.
-- Smoother transitions and more consistent music response across visualizers.
+- Smoother waves and Canyon terrain, with more detailed clouds and city lights in Gaia.
+- Improved lighting, motion and music response across all six add-on visualizers.

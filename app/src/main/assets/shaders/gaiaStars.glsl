@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Gaia's sky is also drawn directly when the Earth and glare are switched off.
 uniform vec3 uStarLight; // catalogue brightness, power and whiteness
+uniform float uStarHighlights;
 const float PI = 3.14159265;
 const float atmosphereRadius = 1.019;
 const float cloudRadius = 1.0022;
@@ -45,11 +46,21 @@ vec3 sky(vec3 ray, float pixelWidth) {
             vec2 centre = .15 + .7 * vec2(h & 255u, (h >> 8) & 255u)/255.;
             float d = length(vec2(x - float(col), y - float(row)) - centre) / radius;
             if (d >= 1.) continue;
-            float intensity = .7 * pow(strength / .16, .31);
+            float magnitude = strength / .16;
+            float intensity = .7 * pow(magnitude, .31);
             vec3 tint = mix(vec3(-.11,-.07,0), vec3(0,-.07,-.14), float((h >> 16) & 255u)/255.);
             tint = mix(tint, vec3(dot(tint, vec3(1./3.))), uStarLight.z);
             vec3 emission = .10 * uStarLight.x * exp2(8.643856 * uStarLight.y * (intensity + tint));
-            light = max(light, linearToSrgb(emission) * gain * (1. - smoothstep(.02/.28, 1., d)));
+            vec3 peak = linearToSrgb(emission) * gain;
+            if (uStarHighlights > 0.) {
+                // Ease back the midtones. The brightest stars follow the sky as the camera turns.
+                float middle = smoothstep(.12, .46, magnitude) * (1. - smoothstep(.70, 1., magnitude));
+                float highlight = smoothstep(.95, 1., magnitude) * smoothstep(.72, .96, ray.z);
+                float scale = 1. - .35 * middle + uStarHighlights * highlight;
+                float brightest = max(peak.r, max(peak.g, peak.b));
+                peak *= min(scale, .965 / max(.001, brightest));
+            }
+            light = max(light, peak * (1. - smoothstep(.02/.28, 1., d)));
         }
     }
     return light;

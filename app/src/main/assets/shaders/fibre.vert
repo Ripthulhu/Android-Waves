@@ -12,7 +12,10 @@ flat out float vHalfWidth;
 
 float field(vec2 p) {
     vec2 mirrored = 1.0 - abs(mod(p, 2.0) - 1.0);
-    return textureLod(uField, (mirrored * 127.0 + 0.5) / 128.0, 0.0).r;
+    vec2 grid = clamp(mirrored * 127.0, 0.0, 127.0);
+    vec4 corners = texelFetch(uField, ivec2(grid), 0);
+    vec2 f = fract(grid);
+    return mix(mix(corners.x, corners.y, f.x), mix(corners.z, corners.w, f.x), f.y);
 }
 
 void main() {

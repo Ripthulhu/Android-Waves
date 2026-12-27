@@ -62,14 +62,19 @@ final class AlienCells {
         }
     }
 
-    void step(MusicBands bands) {
+    // Both layers use the same four rising edges, with separate velocity ranges.
+    float advanceSpeed(MusicBands bands) {
         float activation = 0;
-        for (int i = 0; !background && i < speed.length; i++) {
+        for (int i = 0; i < speed.length; i++) {
             float mapped = Math.min(1, 2 * bands.input(i, NOTE_BANDS[i]));
-            float value = speed[i].trigger(mapped, true, 21, 21, 21, MusicEnvelope.BACK);
+            float value = speed[i].trigger(mapped, true, 21, 21, 21);
             activation = Math.max(activation, value);
         }
-        float distance = .016f * (background ? 10 : 21 + 40 * activation);
+        return background ? 10 + 15 * activation : 21 + 40 * activation;
+    }
+
+    void step(MusicBands bands) {
+        float distance = .016f * advanceSpeed(bands);
         for (int i = 0; i < SITES; i++) {
             x[i] += distance * vx[i];
             y[i] += distance * vy[i];

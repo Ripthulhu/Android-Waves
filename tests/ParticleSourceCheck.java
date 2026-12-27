@@ -31,10 +31,86 @@ public final class ParticleSourceCheck {
         particles.advanceWithWave(1, 1, null, 16_666_667, 16_666_667, 0);
         double[] state = (double[]) candidates("state").get(particles);
         assert particles.instanceCount == 2016;
+        // Exact first surviving record and two lifetime scalars captured from
+        // the worker. They differ from Java's default nearest float rounding.
+        int[] first = {0xc116c344,0x3e27d654,0xc0136627,0x3f084d4d,0xbea5e1ad,0xbe795283,0x3f1f0c3d};
+        for (int i=0; i<first.length; i++)
+            assert Float.floatToRawIntBits((float)state[i]) == first[i] : "Worker component " + i;
+        assert Float.floatToRawIntBits(particles.instances[3]) == 0x3f7fffff;
+        assert Float.floatToRawIntBits(particles.instances[1837 * 8 + 3]) == 0x3dd8fcff;
+        // Desktop draw 1091 sits on a half-float boundary. Check it and the
+        // entire 2,016-record stream (0x204a0f00, packed XYZW expanded to float).
+        assert Float.floatToRawIntBits(particles.instances[1091 * 8 + 7]) == 0x3d09e000;
+        assert Arrays.hashCode(Arrays.copyOf(particles.instances, particles.instanceCount * 8))
+                == 0x4059731f : "Captured sparkle stream changed";
         assert Math.abs(state[1868 * 12 + 3] - .00211902615) < 1e-9;
         float[] draw = {-5.3124638f, 1.2133522f, -6.8278317f, .105951302f};
         for (int i = 0; i < draw.length; i++)
             assert Math.abs(particles.instances[1837 * 8 + i] - draw[i]) < 1e-6 : "First compact draw " + i;
+    }
+
+    // Each age / age increment locates the worker tick when this particle
+    // emerged. Replay the host schedule and check all surviving increments.
+    // Unknown older births and spatial culls are allowed, missing survivors
+    // are not. Exact historical wave positions are not needed for this test.
+    private static void birthHistory(JSONObject reference) throws Exception {
+        WaveSimulation wave = new WaveSimulation(reference);
+        ParticleSimulation particles = new ParticleSimulation(reference, wave);
+        particles.limit = ParticleSimulation.CAPACITY;
+        Field count = candidates("previousCount"), freeCount = candidates("freeCount");
+        Field counter = candidates("randomCounter"), trailX = candidates("trailX");
+        Field trailY = candidates("trailY"), remaining = candidates("trailRemaining");
+        var emit = ParticleSimulation.class.getDeclaredMethod("emit", int.class);
+        emit.setAccessible(true);
+        double[] state = (double[]) candidates("state").get(particles);
+        int[] free = (int[]) candidates("free").get(particles);
+        int available = freeCount.getInt(particles);
+        assert counter.getInt(particles) == 158514 && count.getInt(particles) == 0;
+        int verified = 0;
+        // Two oldest alignments fit the single survivor at age 664 and
+        // converge on draw 119090. Six more trail points before expiration.
+        counter.setInt(particles, 118973);
+        candidates("emitterTick").setInt(particles, 1);
+        count.setInt(particles, 16);
+        remaining.setInt(particles, 6);
+        for (int tick = 664; tick >= 0; tick--) {
+            freeCount.setInt(particles, available);
+            wave.advance(1f / 60);
+            emit.invoke(particles, 1);
+            // Only temporary free slots were overwritten by these births.
+            for (int i = 0; i < 2048; i++) {
+                double age = state[i * 12 + 3], increment = state[i * 12 + 7];
+                if (age < 0 || Math.round(age / increment) != tick) continue;
+                boolean found = false;
+                for (int j = freeCount.getInt(particles); j < available; j++)
+                    if (state[free[j] * 12 + 7] == increment) found = true;
+                assert found : "Unmatched age increment at tick " + tick + ", slot " + i;
+                verified++;
+            }
+        }
+        assert verified == 2025 && counter.getInt(particles) == 158514;
+        assert remaining.getInt(particles) == 112 && trailX.getInt(particles) == 72
+                && trailY.getInt(particles) == 0 && count.getInt(particles) == 0;
+        // Project the next two batches from the recovered counter.
+        for (int tick = 1; tick <= 2; tick++) {
+            wave.advance(1f / 60);
+            emit.invoke(particles, 1);
+            int[] xy = (int[]) candidates("previousXY").get(particles);
+            if (tick == 1) assert count.getInt(particles) == 1 && xy[0] == 72 && xy[1] == 0;
+            else assert count.getInt(particles) == 16 && xy[0] == 39 && xy[1] == 57;
+        }
+    }
+
+
+    private static void lifetime(JSONObject reference) throws Exception {
+        ParticleSimulation particles = new ParticleSimulation(reference, new WaveSimulation(reference));
+        double[] state = (double[]) candidates("state").get(particles);
+        // Truncate every addition of the captured age increment. This is a
+        // projection from the recorded input, not a second capture.
+        for (int i = 0; i < 108; i++) particles.advanceWithWave(1, 1, null, 16_666_667, 16_666_667, 0);
+        assert Float.floatToRawIntBits((float)state[1890 * 12 + 3]) == 0x3f7fff05;
+        particles.advanceWithWave(1, 1, null, 16_666_667, 16_666_667, 0);
+        assert state[1890 * 12 + 3] == -666;
     }
 
     private static void iridescence(JSONObject image) throws Exception {
@@ -74,6 +150,8 @@ public final class ParticleSourceCheck {
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
         iridescence(reference.getJSONObject("iridescence"));
         capturedBirth(reference);
+        lifetime(reference);
+        birthHistory(reference);
         lightingChange(reference);
         interpolatedLight(reference);
         for (int hz : new int[]{90, 120, 144}) {
@@ -111,7 +189,10 @@ public final class ParticleSourceCheck {
                 if (state[slot + 3] == -666) continue;
                 int at = drawn++ * 8;
                 if (frame == 0 || state[slot + 3] != state[slot + 7]) continue;
-                assert particles.instances[at + 3] == (float)(50 * state[slot + 7]) : "First tick opacity";
+                double exact = 50 * state[slot + 7];
+                float expected = (float) exact;
+                if (expected > exact) expected = Math.nextDown(expected);
+                assert particles.instances[at + 3] == expected : "First tick opacity";
                 for (int k = 0; k < 3; k++)
                     origin[k] = particles.instances[at + k] - state[slot + 4 + k] * dt[k];
                 double w = project(view, 12, origin);

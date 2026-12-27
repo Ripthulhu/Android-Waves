@@ -13,15 +13,33 @@ final class CanyonCamera {
         right[0] = -cy;
         right[1] = 0;
         right[2] = sy;
-        eye[0] = p[0] + right[0] * 2f * tiltX;
-        eye[1] = p[1] + 2f * tiltY;
-        eye[2] = p[2] + right[2] * 2f * tiltX;
         forward[0] = sy * cp;
         forward[1] = sp;
         forward[2] = cy * cp;
         up[0] = -sy * sp;
         up[1] = cp;
         up[2] = -cy * sp;
+        steer(p, aspect, tiltX, tiltY);
+    }
+
+    void place(float[] p, double[] q, float aspect, float tiltX, float tiltY) {
+        double x = q[0], y = q[1], z = q[2], w = q[3];
+        right[0] = (float) (1 - 2 * (y*y + z*z));
+        right[1] = (float) (2 * (x*y + z*w));
+        right[2] = (float) (2 * (x*z - y*w));
+        up[0] = (float) (2 * (x*y - z*w));
+        up[1] = (float) (1 - 2 * (x*x + z*z));
+        up[2] = (float) (2 * (y*z + x*w));
+        forward[0] = (float) (-2 * (x*z + y*w));
+        forward[1] = (float) (-2 * (y*z - x*w));
+        forward[2] = (float) (2 * (x*x + y*y) - 1);
+        steer(p, aspect, tiltX, tiltY);
+    }
+
+    private void steer(float[] p, float aspect, float tiltX, float tiltY) {
+        eye[0] = p[0] + right[0] * 2f * tiltX;
+        eye[1] = p[1] + 2f * tiltY;
+        eye[2] = p[2] + right[2] * 2f * tiltX;
         if (tiltX == 0 && tiltY == 0) return;
 
         // Give pitch at least the same angular range as yaw, including on wide screens.

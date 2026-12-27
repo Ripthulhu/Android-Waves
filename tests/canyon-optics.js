@@ -13,6 +13,25 @@ function checkCanyonStripe(gl, surface, testPalette) {
         if (!(rgba[2] >= .30 && rgba[2] <= .64 && rgba[2] > rgba[1] && rgba[1] > rgba[0]))
             throw Error('Canyon stripe lost its colour at height ' + height + ': ' + rgba);
     }
+    // A tall tile during Voyage 01 to 02 used to lose both red and blue.
+    // The peak still follows the material, including on brighter and darker sweeps.
+    for (const [material, height, peak] of [
+        [[255,192,255], 20, 4*.75 - 3*192/255],
+        [[0,0,0], 6, .9],
+        [[255,255,255], 10, .5],
+        [[255,255,255], 20, .375]
+    ]) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE,
+                new Uint8Array([...material, 255]));
+        gl.uniform3f(surface('lineColour'), .6, .75, .65);
+        gl.uniform1f(surface('testHeight'), height);
+        gl.uniform3f(surface('eye'), -.5, height + 20, 32);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+        const expected = [.6, .75, .65].map(c => c * peak / .75);
+        if (expected.some((value, i) => Math.abs(rgba[i] - value) > .002))
+            throw Error('Voyage stripe over ' + material + ' at height ' + height + ': ' + rgba);
+    }
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE,
             new Uint8Array([0, 0, 255, 255]));
     gl.uniform1f(surface('testHeight'), 10);

@@ -22,12 +22,17 @@ public final class AddonGlareCheck {
             assert source.filterExtent(2400, 1080) == 1920;
             assert source.filterExtent(1080, 2400) == 1920;
             assert source.filterExtent(1080, 1200) == 1200;
+            assert source.transposeSeed(1080, 1200) && source.transposeSeed(1080, 2400);
+            assert !source.transposeSeed(1200, 1080) && !source.transposeSeed(1080, 1080);
         }
         assert AddonGlare.Source.forEffect(MUSIC_CONSCIOUS_THOUGHT) == AddonGlare.Source.BRUSHES;
         assert AddonGlare.Source.forEffect(MUSIC_MODULAR) != AddonGlare.Source.BRUSHES;
         for (int mode : new int[]{MUSIC_FIBRE, MUSIC_ALLSEEING, MUSIC_ODYSSEY})
             assert AddonGlare.Source.forEffect(mode).filterExtent(1080, 2400) == 2400;
         assert AddonGlare.Source.GAIA.filterExtent(1080, 2400) == 2400;
+        assert !AddonGlare.Source.FRAME.transposeSeed(1080, 1200);
+        assert !AddonGlare.Source.GAIA.transposeSeed(1080, 2400);
+        assert !AddonGlare.Source.GAIA_HDR.transposeSeed(1080, 2400);
 
         float[] kernel = new float[24], weights = new float[7];
         assert AddonGlare.kernel(kernel, 0, 2.2f) == 5;
@@ -36,6 +41,27 @@ public final class AddonGlareCheck {
         assert Math.abs(kernel[15] - .01386633f) < .000001f;
         assert Math.abs(kernel[1] - .13886437f) < .000001f;
         assert Math.abs(kernel[22] - .00754058f) < .000001f;
+
+        // Gaia 14:14:11 keeps the seventh pair in green. Home 22:02:30 has a narrower core.
+        assert AddonGlare.kernel(kernel, 1, 2.67f) == 7;
+        assert Math.abs(kernel[22] - .00482956f) < .000001f;
+        assert AddonGlare.kernel(kernel, 0, 1.1f, true) == 2;
+        assert Math.abs(kernel[0] - .36954644f) < .000001f;
+        assert AddonGlare.kernel(kernel, 0, 1.682857f, true) == 4;
+        assert Math.abs(kernel[0] - .23865032f) < .000001f;
+        float[] previous = new float[24];
+        for (int tick = 0; tick <= 2000; tick++) {
+            float sigma = 1.1f + tick * .0007f;
+            AddonGlare.kernel(kernel, 0, sigma, true);
+            float energy = 0;
+            for (int i = 0; i < 24; i += 3) {
+                assert kernel[i] >= 0;
+                assert tick == 0 || Math.abs(kernel[i] - previous[i]) < .001f;
+                energy += kernel[i] * (i == 0 ? 1 : 2);
+                previous[i] = kernel[i];
+            }
+            assert Math.abs(energy - 1) < .000001f;
+        }
 
         // The seven weights uploaded in the Odyssey 1 capture, in order of decreasing resolution.
         var odyssey = AddonGlare.profile(MUSIC_ODYSSEY, 0);

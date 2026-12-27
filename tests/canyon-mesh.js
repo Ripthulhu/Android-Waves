@@ -86,6 +86,72 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
         near(-vertex[5]/vertex[4],2*(.24*2.5+.125*.06*(x-60)));
         near(vertex[15],(x-63.5)/127);
     }
+    // The close silhouette follows the same cubic at quarter steps. Keep the
+    // original corner and midpoint attributes and project at several aspect ratios.
+    const band = (first,count,offset=0) => gl.uniform3i(u('refinedRows'),first,count,offset);
+    const same = (a,b) => a.forEach((v,i) => near(v,b[i]));
+    const refined = (x,z,first=0) => read(2*x + 255*(4*z-2*first), true);
+    gl.uniform3f(u('eye'),0,6,12);
+    gl.uniform3f(u('forward'),0,-12/13,-5/13);
+    gl.uniform3f(u('right'),1,0,0);
+    gl.uniform3f(u('up'),0,5/13,-12/13);
+    for (const [w,h] of [[960,540],[1920,1080],[1080,2400],[3840,2160]]) {
+        gl.uniform2f(u('lens'),w/h,4);
+        band(0,0);
+        const corner = sub(65.5,10), half = sub(65.5,10.5);
+        band(0,13);
+        same(refined(65.5,10),corner);
+        same(refined(65.5,10.5),half);
+        for (const z of [10.25,10.75]) {
+            const x = 65.5, v = refined(x,z);
+            near(v[0],x-64-.125*z); near(v[1],height(x,z)); near(v[2],z);
+            near(-v[5]/v[4],2*(.24*(z-8)+.125*.06*(x-60)));
+            near(v[6],4*v[0]*h/w);
+            const dy = height(x,z)-6, dz = z-12;
+            const expected = 2*h*(5*dy-12*dz)/(-12*dy-5*dz);
+            const projected = .5*h*v[7]/v[9];
+            if (Math.abs(projected-expected) > .002) throw Error('Canyon quarter step missed the ridge');
+            const chord = .5*h*(corner[7]+half[7])/(corner[9]+half[9]);
+            if (z === 10.25 && chord-projected < .0009*h)
+                throw Error('Canyon close ridge was still a straight half step');
+        }
+    }
+    // A quarter step starts as its preceding vertex one row behind the tile join.
+    same(refined(65,12.25),refined(65,12));
+    same(refined(65,12.75),refined(65,12.5));
+    gl.uniform1f(u('progress'),.5);
+    near(refined(65,12.25)[2],12.125-.5);
+    gl.uniform1f(u('progress'),0);
+    gl.uniform2f(u('lens'),1,1);
+    gl.uniform3f(u('up'),0,1,0);
+    gl.uniform1i(u('joinedRows'),127);
+    gl.uniform2f(u('rowEffect'),0,128);
+    gl.uniform3f(u('eye'),0,2000,100);
+    band(86,28);
+    for (const z of [86,86.5,113,113.5])
+        same(refined(65,z+.25,86),refined(65,z,86));
+    // Split a 310-strip mesh at the final row of the reusable 16-bit index buffer.
+    for (const direction of [-1,1]) {
+        gl.uniform3f(u('forward'),0,0,direction);
+        band(86,28);
+        const last = read(254*255+130,true);
+        band(86,28,254);
+        same(read(130,true),last);
+        near(last[2],direction < 0 ? 106.5 : 28);
+    }
+    gl.uniform3f(u('forward'),0,0,-1);
+    gl.uniform1f(u('progress'),1);
+    band(87,28);
+    const rolling = refined(65.5,101.25,87);
+    gl.uniform1i(u('newest'),128);
+    gl.uniform1f(u('progress'),0);
+    band(86,28);
+    same(refined(65.5,100.25,86),rolling);
+    band(0,0);
+    gl.uniform1i(u('newest'),127);
+    gl.uniform1i(u('joinedRows'),rows);
+    gl.uniform2f(u('rowEffect'),0,rows);
+    gl.uniform3f(u('eye'),0,0,0);
     // At a fixed Blue 03 UV, stock vertices retained the slide of each row.
     slides[9] = 24-22.609375;
     slides[10] = 24-22.328125;
@@ -128,7 +194,9 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     for (let id=0; id<4; id++) {
         const loose = read(id,false);
         if (id === 0 && Math.abs(loose[1]-height(0,rows)) < .1) throw Error('Expected a displaced loose tile');
+        band(86,28,254);
         read(id,true).forEach((v,i) => near(v,loose[i]));
+        band(0,0);
     }
     // The same cell straddles the far cutoff before and after the ring commits a row.
     gl.uniform2f(u('rowEffect'),0,128);

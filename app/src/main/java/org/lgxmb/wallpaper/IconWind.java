@@ -92,6 +92,18 @@ final class IconWind {
     private int[] writes;
     private int cursor, tick;
     private boolean horizontal;
+    private int nextShift, shift, activeColumns;
+
+    // Portrait crop may hide the XMB icon column altogether. On a new swipe,
+    // translate the recorded writes in whole cells, never moving existing wind.
+    void setViewport(float scaleX, float pan) {
+        nextShift = 0;
+        if (scaleX <= 1) return;
+        // On the recorded z=-7 plane, column 9's centre is at x=-0.40625.
+        float x = pan + scaleX * (2 * 9.5f / 32 - 1);
+        float target = Math.max(-.5f, Math.min(.5f, x));
+        nextShift = Math.max(-6, Math.min(19, Math.round((target - x) * 16 / scaleX)));
+    }
     boolean active;
 
     IconWind(byte[] idleField) {
@@ -102,6 +114,7 @@ final class IconWind {
     void reset() {
         System.arraycopy(idleField, 0, field, 0, field.length);
         writes = null;
+        activeColumns = 0;
         active = false;
     }
 
@@ -110,20 +123,25 @@ final class IconWind {
             if (!active && writes == null) System.arraycopy(idleField, 0, field, 0, field.length);
             writes = WRITES[direction];
             horizontal = direction < 2;
+            shift = nextShift;
+            activeColumns |= horizontal ? 127 << (6 + shift) : 1 << (9 + shift);
             cursor = tick = 0;
         }
         if (writes == null && !active) return;
-        // The row and column meet at (9,11). Decay that cell exactly once.
+        // A subsequent swipe can use a different column. Keep all old trails.
         active = false;
-        for (int x = 0; x < 7; x++) decay(ROW_START + 3 * x);
-        for (int y = 0; y < 16; y++) if (y != 11) decay(COLUMN_START + 96 * y);
+        for (int mask = activeColumns; mask != 0; mask &= mask - 1) {
+            int start = Integer.numberOfTrailingZeros(mask) * 3 + 1;
+            for (int y = 0; y < 16; y++) decay(start + 96 * y);
+        }
+        if (!active && writes == null) activeColumns = 0;
         if (writes == null) return;
         while (cursor < writes.length && writes[cursor] == tick) {
             int mask = writes[cursor + 1];
             byte value = (byte) writes[cursor + 2];
             for (; mask != 0; mask &= mask - 1) {
                 int slot = Integer.numberOfTrailingZeros(mask);
-                field[horizontal ? ROW_START + 3 * slot : COLUMN_START + 96 * slot] = value;
+                field[shift * 3 + (horizontal ? ROW_START + 3 * slot : COLUMN_START + 96 * slot)] = value;
             }
             if (value != 0) active = true;
             cursor += 3;

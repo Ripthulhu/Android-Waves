@@ -11,6 +11,7 @@ uniform bool uFixedPoint;
 uniform vec4 uEarthLighting; // ground albedo, atmospheric scattering, sea and land reflectivity
 uniform vec2 uCloudLighting; // reflectance and coverage of the high-detail cloud layer
 uniform vec2 uGlintPower; // sea and land exponents of the captured reflection lookup
+uniform float uGlintWhite; // fraction of the late 6b reflection's neutral core
 uniform vec2 uEarthTone; // adapted exposure and reference white
 
 #include "gaiaStars.glsl"
@@ -192,9 +193,13 @@ void main() {
     float facing = dot(ray,vSun);
     vec3 surfaceLight = vec3(0);
     vec3 reflectedSea = vec3(0);
-    float cloud = 0.0, cloudWeight = 0.0, transmission = 1.0;
+    float cloud = 0.0, cloudMean = 0.0, cloudWeight = 0.0, transmission = 1.0;
     if (deck > 0.0 && uCloudLighting.y > 0.) {
-        cloud = textureGrad(uClouds,cloudUV,cloudDx,cloudDy).r;
+        // The red channel stores RMS density so thin, distant clouds retain
+        // their diffuse light. Blue stores mean density for the linear glint.
+        vec3 density = textureGrad(uClouds,cloudUV,cloudDx,cloudDy).rgb;
+        cloud = density.r;
+        cloudMean = density.b;
         // Dense clouds block the ground and the sky beyond the solid limb.
         float weight = uCloudLighting.y*cloud*cloud;
         cloudWeight = deck*weight;
@@ -222,6 +227,12 @@ void main() {
         float glint = mix(uEarthLighting.w*pow(reflected,uGlintPower.y),
                           uEarthLighting.z*seaLobe,mix(ice,1.0,ocean));
         vec3 glintTint = vec3(.80,0,0)+(.5+.5*max(0.0,dot(n,-ray)))*vec3(.071,.788,.706);
+        // In 6b, balance the direct beam and atmospheric losses before glare
+        // clips the red channel. Preserve the warm outer glow and the land.
+        if (uGlintWhite > 0.) {
+            float core = smoothstep(.33,.85,seaLobe)*ocean;
+            glintTint = mix(glintTint,vec3(.62,.80,.94),uGlintWhite*core);
+        }
         vec3 ground = (surface + vec3(.003,.016,.028)*ocean)*(direct+skylight+.007)
                 *(1.0-shadow)*uEarthLighting.x;
         if (light < .015) {
@@ -280,7 +291,7 @@ void main() {
             float beam = pow(alignment,uGlintPower.x)*smoothstep(0.,.19,light);
             // 6b has .098 cloud brightness and ~.018 near-axis green reflectance.
             // Bound this directional term separately from brighter diffuse presets.
-            float top = deck*uCloudLighting.y*cloud - cloudWeight + .18*(1.-transmission);
+            float top = max(0.,deck*uCloudLighting.y*cloudMean - cloudWeight + .18*(1.-transmission));
             float highlight = min(.1,uCloudLighting.x)*beam*top;
             vec3 direct = directLight(light);
             vec3 clouds = direct+.1*skyLight(light)+vec3(.62,.32,.115)*(firstLight*closeFlyover);

@@ -17,8 +17,8 @@ void main() {
     for (int i = 1; i <= uRadius; i++) {
         vec2 offset = float(i) * uStep;
         vec3 pair = vec3(0.);
-        if (!uBounded || float(i) < after) pair += texture(uSource, vUV + offset).rgb;
-        if (!uBounded || float(i) < before) pair += texture(uSource, vUV - offset).rgb;
+        if (!uBounded || float(i) < after) pair += textureLod(uSource, vUV + offset, 0.).rgb;
+        if (!uBounded || float(i) < before) pair += textureLod(uSource, vUV - offset, 0.).rgb;
         light += pair * uWeight[i];
     }
     pixel = vec4(light, 1.);

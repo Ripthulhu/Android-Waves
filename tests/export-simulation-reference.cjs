@@ -1,10 +1,10 @@
-// Run against the unmodified LG-XMB source checkout; output stays under .build.
+// Run the pinned LG-XMB port with the captured emitter cadence and worker rounding.
 // node tests/export-simulation-reference.cjs ../LG-XMB-standby-fix .build/simulation-check/golden.json
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 const source=path.resolve(process.argv[2]);
-const Core=require(path.join(source,'app/ps3-native-core.js'));
+const Core = require('./particle-worker-reference.cjs')(source);
 const Birth=require(path.join(source,'app/ps3-particle-birth.js'));
 const context={window:{},atob:s=>Buffer.from(s,'base64').toString('binary')};
 vm.runInNewContext(fs.readFileSync(path.join(source,'app/ps3-native-data.js'),'utf8'),context);

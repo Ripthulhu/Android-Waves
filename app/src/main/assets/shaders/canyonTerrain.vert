@@ -6,6 +6,7 @@ precision highp sampler2D;
 uniform bool separateRows, smoothTerrain;
 uniform sampler2D heights;
 uniform int newest, joinedRows;
+uniform ivec3 refinedRows; // First source row, number of rows with quarter steps, strip offset.
 uniform float progress, audioHeightGain;
 uniform float rowSlides[128];
 uniform vec2 lens, terrainScale, detailScale, rowEffect, fogDepth, focus;
@@ -104,8 +105,8 @@ Surface gridPoint(int x, int z, mat3 gains, vec2 path) {
     return Surface(point, slopes);
 }
 
-// Halfway along a cubic Hermite segment. Limit steep turns without flattening a rounded crest.
-Surface midpoint(Surface first, Surface second, bool horizontal) {
+// Sample the same limited Hermite curve for half and quarter steps.
+Surface surfaceAt(Surface first, Surface second, bool horizontal, float t) {
     vec3 a = first.point, b = second.point;
     float delta = b.x - a.x;
     vec2 tangents = horizontal ? vec2(a.y, b.y) : vec2(a.z, b.z);
@@ -117,10 +118,11 @@ Surface midpoint(Surface first, Surface second, bool horizontal) {
         // Even a balanced turn can add at most a quarter of a world unit to the midpoint.
         slopes += roundness * (2. / max(2., abs(correction.x - correction.y))) * correction;
     }
-    float h = .5*(a.x + b.x) + .125*(slopes.x - slopes.y);
-    float slope = 1.5*delta - .25*(slopes.x + slopes.y);
-    vec3 point = horizontal ? vec3(h, slope, .5*(a.z + b.z)) : vec3(h, .5*(a.y + b.y), slope);
-    return Surface(point, .5 * (first.slopes + second.slopes));
+    // The across-row midpoint carries its interpolated Z derivative into the next step.
+    vec3 point = mix(a,b,t);
+    if (t == .5) point.x += .125*(slopes.x - slopes.y);
+    else point.x += t*(1.-t)*((1.-t)*(slopes.x-delta) - t*(slopes.y-delta));
+    return Surface(point, mix(first.slopes, second.slopes, t));
 }
 
 void main() {
@@ -139,14 +141,25 @@ void main() {
         surface.slopes.y += release * (centre.z - back.z);
     } else {
         int width = smoothTerrain ? 255 : 128;
-        int col = gl_VertexID % width, row = gl_VertexID / width;
+        int col = gl_VertexID % width, row = gl_VertexID / width + refinedRows.z;
         // Reverse both axes so the same diagonal joins each quad from either camera direction.
         if (forward.z >= 0.) {
             col = width-1-col;
-            row = 2*joinedRows-row;
+            row = 2*(joinedRows+refinedRows.y)-row;
         }
-        grid = vec2(float(col) * (smoothTerrain ? .5 : 1.), .5 * float(row));
-        int x = smoothTerrain ? col / 2 : col, z = row / 2;
+        // Count in quarter steps. Outside the band each strip covers two of them.
+        int quarter = 2*row - clamp(row - 2*refinedRows.x, 0, 4*refinedRows.y);
+        int x = smoothTerrain ? col / 2 : col, z = quarter / 4;
+        float t = .25 * float(quarter & 3);
+        if ((quarter & 1) != 0) {
+            // Grow each new sample from the preceding half step. At either boundary
+            // it duplicates that vertex exactly, including its light and row slide.
+            float distanceZ = abs(float(z) + t - progress - eye.z);
+            float blend = (1. - smoothstep(10.,13.,distanceZ))
+                        * smoothstep(2.,3.,min(rowEffect.y,127.) + progress - float(z));
+            t = .25 * (float(quarter & 2) + blend);
+        }
+        grid = vec2(float(col) * (smoothTerrain ? .5 : 1.), float(z) + t);
         bool halfColumn = smoothTerrain && (col & 1) == 1;
         // The moving stripe has one gain per row, shared by every corner of the patch.
         mat3 gains = mat3(lineGain(z-1), lineGain(z), lineGain(z+1));
@@ -154,14 +167,14 @@ void main() {
         path = cornerPath;
         Surface corner = gridPoint(x,z,gains,path);
         surface = corner;
-        if (halfColumn) surface = midpoint(corner,gridPoint(x+1,z,gains,path),true);
-        if ((row & 1) == 1) {
+        if (halfColumn) surface = surfaceAt(corner,gridPoint(x+1,z,gains,path),true,.5);
+        if (t > 0.) {
             mat3 nextGains = mat3(gains[1], gains[2], lineGain(z+2));
             vec2 nextPath = rowPath(z+1);
             Surface next = gridPoint(x,z+1,nextGains,nextPath);
-            if (halfColumn) next = midpoint(next,gridPoint(x+1,z+1,nextGains,nextPath),true);
-            path = .5 * (path + nextPath);
-            surface = midpoint(surface,next,false);
+            if (halfColumn) next = surfaceAt(next,gridPoint(x+1,z+1,nextGains,nextPath),true,.5);
+            path = mix(path, nextPath, t);
+            surface = surfaceAt(surface,next,false,t);
         }
         // A newly joined tile must start as the same two triangles as its loose copy.
         // Grow the extra vertices out of their corners over one row of travel.

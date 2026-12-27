@@ -92,18 +92,26 @@ final class MusicEnvelope {
     }
 
     float trigger(float mapped, int edge, float attack, float hold, float release) {
-        if (crossedThreshold(previousInput, mapped, edge)) stage = ATTACK;
+        boolean edgeHit = crossedThreshold(previousInput, mapped, edge);
         previousInput = mapped;
-
+        if (stage == RELEASE && edgeHit) stage = ATTACK;
         if (stage == ATTACK) {
-            position = Math.min(1, position + (attack > 0 ? 1 / attack : 1));
+            // A renewed hold starts above one. Move back toward full strength at the attack rate.
+            float step = attack > 0 ? 1 / attack : 1;
+            position = position > 1 ? Math.max(1, position - step) : Math.min(1, position + step);
             if (position == 1) stage = HOLD;
         }
-        // The tick reaching full strength also takes the first hold step, from 1 toward 2.
         if (stage == HOLD) {
-            position += hold > 0 ? 1 / hold : 1;
-            if (position >= 2) {
-                position = 1;
+            // Take the hold step even on a qualifying edge. A fresh attack starts next tick.
+            if (hold > 0) {
+                position = Math.min(2, position + 1 / hold);
+                if (edgeHit) stage = ATTACK;
+                else if (position == 2) {
+                    position = 1;
+                    stage = RELEASE;
+                }
+            } else {
+                // Allseeing consumes a one-shot launch event on its zero-hold H7 rule.
                 stage = RELEASE;
             }
         } else if (stage == RELEASE && position > 0) {

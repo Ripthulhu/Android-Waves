@@ -25,7 +25,11 @@ final class WaveScene {
     private long lastFrameNs = Long.MIN_VALUE;
     private long presentationRevision;
     private double waveSpeed = 1;
+    private float homeGain = 1, gainStart = 1, gainTarget = 1;
+    private double gainProgress = 1;
+    private boolean snapBrightness = true;
     private float scrollStrength;
+    float windScaleX = 1;
     final float[] musicWeights = new float[WallpaperSettings.MUSIC_MODES.length];
     private final float[] fadeStart = new float[musicWeights.length];
     private float fadeProgress = 1;
@@ -180,6 +184,7 @@ final class WaveScene {
                 : !wallpapers.isEmpty() ? wallpapers.get(0) : null;
         if (owner == next) return;
         owner = next;
+        if (next == null) pauseBrightness();
         endWallpaperHandoff();
         // A handoff keeps the scene, but never catches up time spent hidden.
         timing.pause();
@@ -283,6 +288,7 @@ final class WaveScene {
 
     void pauseForBatterySaver() {
         timing.pause();
+        pauseBrightness();
         navigation.clear();
         visualizerDelta = 0;
         requestedVisualizer = WallpaperSettings.MUSIC_OFF;
@@ -310,9 +316,31 @@ final class WaveScene {
         if (fadeProgress == 1) startMusicFade();
     }
 
+    private void pauseBrightness() {
+        homeGain = gainTarget;
+        gainProgress = 1;
+        snapBrightness = true;
+    }
+
+    // Both surfaces share a single Home fade. A still redraw with a new setting
+    // and a settled music visualizer use the requested brightness immediately.
+    float waveBrightness(float requested, float music) {
+        if (requested != gainTarget || music == 1) return requested;
+        return homeGain + (requested - homeGain) * music;
+    }
+
     void configure(WallpaperSettings settings) {
         if (configured == settings) return;
         configured = settings;
+        float requested = settings.brightnessPercent / 100f;
+        if (requested != gainTarget) {
+            gainStart = homeGain;
+            gainTarget = requested;
+            if (snapBrightness || settings.brightnessDrag) {
+                homeGain = requested;
+                gainProgress = 1;
+            } else gainProgress = 0;
+        }
         canyonTiltGain = settings.phoneMotion ? settings.motionStrengthPercent / 100f : 0;
         if (canyonTiltGain == 0) canyonRotation = -1;
         if (particles.limit > 0 && settings.particleCount == 0) particles.resetEmitterHistory();
@@ -452,12 +480,18 @@ final class WaveScene {
         presentationRevision++;
         float elapsed = timing.deltaSeconds(frameNs);
         visualizerDelta = elapsed;
+        snapBrightness = false;
         if (!(elapsed > 0)) {
             // The first page after a pause or handoff establishes a baseline.
             navigation.clear();
             return;
         }
         applyQueuedVariants();
+        if (gainProgress < 1) {
+            gainProgress = Math.min(1, gainProgress + elapsed);
+            float t = (float) gainProgress;
+            homeGain = t == 1 ? gainTarget : gainStart + (gainTarget - gainStart) * (t * t * (3 - 2 * t));
+        }
         advanceMusicFade(elapsed);
         if (musicWeights[WallpaperSettings.MUSIC_CANYON] > 0) {
             if (canyonTerrain == null) canyonTerrain = new CanyonTerrain();
@@ -504,6 +538,10 @@ final class WaveScene {
         if (particles.limit == 0) {
             wave.advanceTicks(sceneTicks * phoneMotion.speed());
             return;
+        }
+        if (configured != null && configured.navigationParticles) {
+            float pan = scroll.pan(windScaleX, configured.panEnabled, configured.panDistancePercent / 100f);
+            particles.setWindViewport(windScaleX, pan);
         }
         float strength = configured == null ? 0 : configured.motionStrengthPercent / 100f;
         particles.advanceWithWave(sceneTicks, phoneMotion.speed(), samples, sensorTimeNs, elapsedNs, strength,

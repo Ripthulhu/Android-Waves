@@ -13,7 +13,7 @@ final class PhoneMotion {
     private float axisXX, axisXY, axisXZ, axisYX, axisYY, axisYZ;
     private float referenceX, referenceY, referenceZ, referenceW;
     private float rawGravityX, rawGravityY, rawGravityZ;
-    private float targetX, targetY, targetShake;
+    private float targetX, targetY, eventShake;
     private float tiltX, tiltY, shake;
     private float restX, restY, restZ, restW, offsetX, offsetY;
     private long restSinceNs;
@@ -29,7 +29,7 @@ final class PhoneMotion {
 
     void calibrate(int displayRotation, long nowNs) {
         poseReady = accelerationReady = rawReady = false;
-        targetX = targetY = targetShake = 0;
+        targetX = targetY = eventShake = 0;
         active = true;
         rotation = displayRotation & 3;
         startedNs = frameNs = nowNs;
@@ -37,7 +37,7 @@ final class PhoneMotion {
 
     void stop() {
         active = poseReady = accelerationReady = rawReady = false;
-        targetX = targetY = targetShake = tiltX = tiltY = shake = 0;
+        targetX = targetY = eventShake = tiltX = tiltY = shake = 0;
     }
 
     void gravity(float x, float y, float z, long timestampNs) {
@@ -158,9 +158,19 @@ final class PhoneMotion {
         float magnitude = (float) Math.sqrt((double) x * x + (double) y * y + (double) z * z);
         if (!Float.isFinite(magnitude)) return;
         if (!accelerationReady || timestampNs - accelerationNs > 500_000_000L) {
-            targetShake = shake = 0;
+            eventShake = shake = 0;
             accelerationReady = true;
-        } else targetShake = Math.max(0, Math.min(1, (magnitude - .8f) / 6));
+        } else {
+            // Integrate each accelerometer sample, including bursts between draws.
+            float target = Math.max(0, Math.min(1, (magnitude - .8f) / 6));
+            long dt = Math.min(timestampNs - accelerationNs, 100_000_000L);
+            eventShake = shakeAt(timestampNs - dt);
+            if (target != eventShake) {
+                double tau = target > eventShake ? 35_000_000d : 180_000_000d;
+                eventShake += (target - eventShake) * (1 - (float) Math.exp(-dt / tau));
+                if (eventShake < .0001f) eventShake = 0;
+            }
+        }
         accelerationNs = timestampNs;
     }
 
@@ -191,14 +201,18 @@ final class PhoneMotion {
         float seconds = Math.min(.1f, (nowNs - frameNs) / 1_000_000_000f);
         frameNs = nowNs;
         if (!poseReady || nowNs - poseNs > 500_000_000L) targetX = targetY = 0;
-        if (!accelerationReady || nowNs - accelerationNs > 150_000_000L) targetShake = 0;
         float alpha = 1 - (float) Math.exp(-seconds / .08f);
         tiltX += (targetX * tiltGain - tiltX) * alpha;
         tiltY += (targetY * tiltGain - tiltY) * alpha;
-        if (targetShake == 0 && shake == 0) return;
-        float shakeAlpha = 1 - (float) Math.exp(-seconds / (targetShake > shake ? .035f : .18f));
-        shake += (targetShake - shake) * shakeAlpha;
-        if (shake < .0001f) shake = 0;
+        shake = shakeAt(nowNs);
+    }
+
+    // Continue releasing a silent sensor without advancing sensor time.
+    private float shakeAt(long nowNs) {
+        long stale = nowNs - accelerationNs - 150_000_000L;
+        if (eventShake == 0 || stale <= 0) return eventShake;
+        float value = eventShake * (float) Math.exp(-stale / 180_000_000d);
+        return value < .0001f ? 0 : value;
     }
 
     float tiltX() { return tiltX; }

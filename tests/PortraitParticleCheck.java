@@ -45,7 +45,10 @@ public final class PortraitParticleCheck {
                 assert particles.instances[i * 8 + 3] > 0 : "Transparent first draw";
                 if (state[at + 3] == state[at + 7]) {
                     // The anchor stays on the sheet as the worker takes its first step.
-                    assert y == (float)(birth + state[at + 5] * dtY) : "Birth anchor moved";
+                    double exact = birth + state[at + 5] * dtY;
+                    float expected = (float) exact;
+                    if (Math.abs(expected) > Math.abs(exact)) expected = Math.nextAfter(expected, 0d);
+                    assert y == expected : "Birth anchor moved";
                     observedBirths++;
                 }
                 if (Math.abs(y - birth) > .01) travelled++;

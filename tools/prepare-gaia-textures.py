@@ -1,10 +1,11 @@
-"""Rebuild Gaia's maps with Pillow and the Android SDK's etc1tool."""
+"""Rebuild Gaia's maps with Pillow and the Android SDK's etc1tool. City lights also use NumPy."""
 import argparse
 import io
 import json
 import struct
 import subprocess
 import tempfile
+from bisect import bisect_left
 from pathlib import Path
 from urllib.parse import urljoin
 from urllib.request import urlopen
@@ -59,6 +60,18 @@ def water_map(width, source_directory=None):
                     pixels = [((lon + 180.) * width / 180., (90. - lat) * width / 180.) for lon, lat in ring]
                     draw.polygon(pixels, fill=value)
     return mask.resize((width, width // 2), Image.Resampling.BOX)
+
+
+def fix_arctic_seam(surface):
+    # The July Blue Marble composite has a pale streak on the Arctic date line.
+    # Match the surrounding uniform ocean only in the affected strip and cap.
+    degree = surface.width / 360
+    half = round(2 * degree)
+    end = round(6.5 * degree)
+    sea = surface.getpixel((surface.width // 2, round(degree)))
+    surface.paste(sea, (0, 0, surface.width, round(.25 * degree)))
+    surface.paste(sea, (0, 0, half, end))
+    surface.paste(sea, (surface.width - half, 0, surface.width, end))
 
 
 def blend_andes_clouds(base, source_directory):
@@ -119,6 +132,51 @@ def mipmaps(image, *, floating=False):
             yield image
 
 
+def surface_mipmaps(surface):
+    # Average reflected light in floating point. Export each level as sRGB
+    # for the shader without feeding the quantized result into the next level.
+    def linear(code):
+        value = code / 255
+        return value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4
+
+    yield surface
+    table = [linear(v) for v in range(256)]
+    edges = [linear(v + .5) for v in range(255)]
+    width, height = surface.size
+    channels = [None] * 3
+    while width > 1:
+        width, height = width // 2, max(1, height // 2)
+        size = width, height
+        bands = []
+        for i, channel in enumerate(channels):
+            if channel is None:
+                channel = surface.getchannel(i).point(table, mode="F")
+            channels[i] = channel.resize(size, Image.Resampling.BOX)
+            samples = memoryview(channels[i].tobytes()).cast("f")
+            bands.append(Image.frombytes("L", size, bytes(bisect_left(edges, v) for v in samples)))
+        yield Image.merge("RGB", bands)
+
+
+def cloud_mipmaps(image):
+    # Diffuse cloud light uses density squared, while glint also uses the mean.
+    # Preserve both on minification without changing level 0 or the ETC format.
+    yield image
+    mean = image.convert("F")
+    squared = image.point([v * v for v in range(256)], mode="F")
+    while mean.width > 1:
+        size = mean.width // 2, max(1, mean.height // 2)
+        mean = mean.resize(size, Image.Resampling.BOX)
+        squared = squared.resize(size, Image.Resampling.BOX)
+        samples = memoryview(mean.tobytes()).cast("f")
+        energy = memoryview(squared.tobytes()).cast("f")
+        rms = Image.frombytes("L", size, bytes(round(v ** .5) for v in energy))
+        density = Image.frombytes("L", size, bytes(map(round, samples)))
+        # ETC shares one selector across RGB. Put green halfway between
+        # red and blue so the encoder balances errors in the two signals.
+        middle = bytes(round((v ** .5 + m) * .5) for v, m in zip(energy, samples))
+        yield Image.merge("RGB", (rms, Image.frombytes("L", size, middle), density))
+
+
 def city_mipmaps(streets):
     # Average the compact cores' radiance separately from the street network.
     cores = streets.point([round(255 * (value / 255) ** 3) for value in range(256)])
@@ -133,13 +191,17 @@ def encode(encoder, output, scratch, name, image):
     data = bytearray(b"\xabKTX 11\xbb\r\n\x1a\n")
     data += struct.pack("<13I", 0x04030201, 0, 1, 0, 0x9274, 0x1907,
                         width, height, 0, 0, 1, levels, 0)
-    chain = city_mipmaps(image) if name == "cities" else mipmaps(image)
-    for mip in chain:
+    chain = {"surface": surface_mipmaps, "clouds": cloud_mipmaps,
+             "cities": city_mipmaps, "water": mipmaps}
+    for mip in chain[name](image):
         mip.convert("RGB").save(scratch / "level.png")
         subprocess.run([encoder, scratch / "level.png", "--encodeNoHeader", "-o", scratch / "level.etc"], check=True)
         level = (scratch / "level.etc").read_bytes()
         assert len(level) == ((mip.width + 3) // 4) * ((mip.height + 3) // 4) * 8
         data += struct.pack("<I", len(level)) + level
+    if name == "cities":
+        from gaia_city_lights import refine_city_levels
+        refine_city_levels(data, image)
     (output / (name + ".ktx")).write_bytes(data)
 
 
@@ -147,14 +209,20 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("etc1tool", help="path to etc1tool in Android SDK platform-tools")
     args.add_argument("--source-dir", type=Path, help="read the four source images, land.geojson and lakes.geojson here")
+    args.add_argument("--only", choices=("surface", "clouds", "cities", "water"), help="rebuild one map")
     options = args.parse_args()
     output = Path(__file__).resolve().parents[1] / "app/src/main/assets/gaia"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         for name, source, width in MAPS:
+            if options.only and options.only != name:
+                continue
             image = nasa_map(name, source, width, options.source_dir)
-            if name == "clouds":
+            if name == "surface":
+                fix_arctic_seam(image)
+            elif name == "clouds":
                 image = blend_andes_clouds(image, options.source_dir)
                 image = blend_date_line_clouds(image)
             encode(options.etc1tool, output, Path(tmp), name, image)
-        encode(options.etc1tool, output, Path(tmp), "water", water_map(4096, options.source_dir))
+        if options.only in (None, "water"):
+            encode(options.etc1tool, output, Path(tmp), "water", water_map(4096, options.source_dir))

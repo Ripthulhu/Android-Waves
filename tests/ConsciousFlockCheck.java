@@ -12,6 +12,7 @@ public final class ConsciousFlockCheck {
         gridTransitions();
         quietGrid();
         bloomTrigger();
+        snareOnPresetChange();
         preservePaint();
         checkpointTail();
         float[] quiet = run(60, false), playing = run(60, true);
@@ -105,6 +106,29 @@ public final class ConsciousFlockCheck {
             if (Math.abs(c*x-s*y) < half && Math.abs(s*x+c*y) < 540) return;
         }
         throw new AssertionError("Blank preset " + preset + " on " + w + "x" + h);
+    }
+
+    private static void snareOnPresetChange() {
+        float[] signal = new float[MusicBands.SNAPSHOT_SIZE];
+        signal[MusicBands.CANYON_LEVELS + 8*MusicBands.S + 6] = 1;
+        MusicBands bands = new MusicBands();
+        bands.advance(1f/60, signal);
+        for (int ticks : new int[]{5, 12}) {
+            ConsciousFlock flock = new ConsciousFlock();
+            for (int i = 0; i < ticks; i++) flock.advance(1.0/60, bands);
+            long before = flock.paintTick;
+            flock.setVariant(1);
+            flock.advance(1.0/120, new MusicBands());
+            assert flock.ticks == ticks && flock.paintTick == before + 1;
+            FloatBuffer stamp = FloatBuffer.allocate(ConsciousFlock.VISIBLE * ConsciousFlock.STAMP_FLOATS);
+            flock.writeStamps(stamp, flock.paintTick);
+            // Before the first random gate, mix the new preset's first colour
+            // with the current S6 weight. Tick five is smoothstep(.45).
+            float s = ticks == 5 ? .42525f : 1;
+            assert Math.abs(stamp.get(6) * 255 - (248 + 91*s)/(1+s)) < .001f;
+            assert Math.abs(stamp.get(7) * 255 - (52 + 126*s)/(1+s)) < .001f;
+            assert Math.abs(stamp.get(8) * 255 - (86 + 85*s)/(1+s)) < .001f;
+        }
     }
 
     private static void kickRelease(int fps) {

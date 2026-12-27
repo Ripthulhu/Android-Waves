@@ -58,7 +58,7 @@ final class ConsciousFlock {
 
     ConsciousFlock() {
         for (int i = 0; i < paletteRules.length; i++) paletteRules[i] = new MusicEnvelope();
-        updatePalette(true);
+        updatePalette(true, 0);
         Random rng = new Random(94);
         for (int i = 0; i < TOTAL; i++) {
             float a = (float) (rng.nextDouble() * 2 * Math.PI);
@@ -136,25 +136,34 @@ final class ConsciousFlock {
         return t * t * (3 - 2 * t);
     }
 
-    private void updatePalette(boolean advance) {
+    private float paletteWeight(int flock, int gate, boolean advance) {
+        MusicEnvelope rule = paletteRules[flock * 3 + gate];
+        if (!advance) return rule.value();
+        boolean on = flock == 1 ? !gates[gate] : gates[gate];
+        int attack = flock == 0 ? 60 : 30;
+        return rule.advance(on ? 1 : 0, 1, attack, attack);
+    }
+
+    private void updatePalette(boolean advance, float momSnare) {
         int[] palette = PALETTES[variant];
         for (int gate = 0; gate < gates.length; gate++) {
             if (advance && ticks > 0 && ticks % INTERVALS[gate] == 0) gates[gate] = paletteRandom.nextBoolean();
         }
+        // Rules mix simultaneously. Statuses 1..5 have their own always-on first colour.
         for (int flock = 0; flock < 3; flock++) {
+            float a = paletteWeight(flock, 0, advance) + (variant == 0 ? 0 : 1);
+            float b = paletteWeight(flock, 1, advance);
+            float c = paletteWeight(flock, 2, advance);
+            float s = flock == 0 ? momSnare : 0;
+            float total = a + b + c + s;
+            a += Math.max(0, 1 - total);
+            float divisor = 255 * Math.max(1, total);
             for (int channel = 0; channel < 3; channel++) {
-                pigments[flock * 3 + channel] = ((palette[0] >> (16 - 8 * channel)) & 255) / 255f;
-            }
-            int attack = flock == 0 ? 60 : 30;
-            for (int gate = 0; gate < 3; gate++) {
-                boolean on = flock == 1 ? !gates[gate] : gates[gate];
-                MusicEnvelope rule = paletteRules[flock * 3 + gate];
-                float w = advance ? rule.advance(on ? 1 : 0, 1, attack, attack) : rule.value();
-                for (int channel = 0; channel < 3; channel++) {
-                    int i = flock * 3 + channel;
-                    float dest = ((palette[gate] >> (16 - 8 * channel)) & 255) / 255f;
-                    pigments[i] += w * (dest - pigments[i]);
-                }
+                int shift = 16 - 8 * channel;
+                pigments[flock * 3 + channel] = (a * ((palette[0] >> shift) & 255)
+                        + b * ((palette[1] >> shift) & 255)
+                        + c * ((palette[2] >> shift) & 255)
+                        + s * ((0x5b7e55 >> shift) & 255)) / divisor;
             }
         }
     }
@@ -165,7 +174,7 @@ final class ConsciousFlock {
         // the first display frame without consuming a palette gate or audio sample.
         if (paintTick < firstStamp) {
             frameEntry();
-            updatePalette(false);
+            updatePalette(false, snare.value());
             sampleStamps(current);
             commitPaint();
         }
@@ -178,7 +187,8 @@ final class ConsciousFlock {
 
     private void tick(MusicBands audio) {
         ticks++;
-        updatePalette(true);
+        float momSnare = snare.tick(audio.input(MusicBands.S, 6), 10, 0, MusicEnvelope.BOTH);
+        updatePalette(true, momSnare);
         if (!entering) commitPaint();
         entering = false;
         float[] swap = previous;
@@ -220,7 +230,6 @@ final class ConsciousFlock {
         float shrink = small.advance(gates[8] && gates[7] && !gates[6] ? 1 : 0, 1, 75, 0);
         float momKick = kick.tick(Math.max(0, (audio.input(MusicBands.K, 2)-.4f)/.6f), 50, 0, MusicEnvelope.BOTH);
         float boyBass = bassScale.tick(Math.max(0, (audio.input(MusicBands.B, 3)-.3f)/.7f), 1, 0, MusicEnvelope.BOTH);
-        float momSnare = snare.tick(audio.input(MusicBands.S, 6), 10, 0, MusicEnvelope.BOTH);
         boolean allOutside = true;
         for (int flock = 0; flock < 3; flock++) {
             float sx = flock == 0 ? .7f : (flock == 1 ? .23f : .1f);
@@ -234,10 +243,6 @@ final class ConsciousFlock {
             if (flock == 0) {
                 sx += momSnare * (2.59284f - sx);
                 sy += momSnare * (2.06965f - sy);
-                for (int c = 0; c < 3; c++) {
-                    float dest = ((0x5b7e55 >> (16 - 8*c)) & 255) / 255f;
-                    pigments[c] += momSnare * (dest - pigments[c]);
-                }
             }
             scales[2*flock] = sx;
             scales[2*flock+1] = sy;

@@ -36,6 +36,9 @@ public final class WallpaperSettings {
     static final int[] MUSIC_MODES = {MUSIC_OFF, MUSIC_WAVE, MUSIC_CANYON, MUSIC_GAIA, MUSIC_FILAMENTS,
             MUSIC_ALIEN_CONTACT, MUSIC_ALLSEEING, MUSIC_CONSCIOUS_THOUGHT, MUSIC_MODULAR, MUSIC_ODYSSEY, MUSIC_FIBRE};
     public static final String BRIGHTNESS = "brightnessPercent";
+    // Transient UI state only. The first value in a touch gesture may just be a tap.
+    static volatile int brightnessTouchChanges = -1;
+    final boolean brightnessDrag;
     public static final String FXAA = "fxaa";
     public static final String HDR = "hdr";
     public static final int HDR_OFF = 0, HDR_VISUALIZERS = 1, HDR_ALWAYS = 2;
@@ -97,6 +100,7 @@ public final class WallpaperSettings {
         canyonSmoothTerrain = flag(values, CANYON_SMOOTH_TERRAIN, true);
         canyonFocusSamples = choice(values, CANYON_FOCUS_SAMPLES, 4, 1, 4, 12);
         brightnessPercent = range(values, BRIGHTNESS, 100, 25, 100);
+        brightnessDrag = brightnessTouchChanges > 1;
         fxaa = flag(values, FXAA, true);
         // Older versions stored a boolean only when someone changed the HDR switch.
         hdrMode = values.get(HDR) instanceof Boolean oldSwitch

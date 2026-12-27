@@ -31,6 +31,7 @@ public final class ModularMotionCheck {
             groupTransitions(layer, populated);
         }
         settlement();
+        cableChoices(rows);
 
         MusicBands silent = new MusicBands();
         for (int layer = 0; layer < 5; layer++) {
@@ -58,7 +59,9 @@ public final class ModularMotionCheck {
                 if (tick == grow+20) assert Math.abs(state.tips[0]-.048f) < 1e-6f;
                 assert state.active == (tick < grow+19+21 ? 1 : 0);
             }
-            assert state.contactCount == 1 && Math.abs(state.contacts[3] - .838353f) < 1e-6f;
+            assert state.contactCount == 1 && Math.abs(state.contacts[3] - .891012f) < 1e-6f;
+            state.tick(silent, false, false);
+            assert Math.abs(state.contacts[3] - .838353f) < 1e-6f;
             for (int i=0; i<240; i++) state.tick(silent,false,false);
             assert state.contactCount == 0 : "Released contact failed to fade";
         }
@@ -230,15 +233,53 @@ public final class ModularMotionCheck {
         start.hold[28] = .01f;
         start.trigger();
         assert start.active == 1 && start.barEnds[0] == 578 && start.barEnds[1] == 585;
-        for (int i=0; i<56; i++) {
+        assert Math.abs(start.hold[28] - .56f) < 1e-6f;
+        assert Math.abs(start.hold[33] - 10.563248f) < 1e-5f;
+        for (int i=1; i<=56; i++) {
             start.tick(silent,false,false);
-            assert start.entry[28] == 1 && start.entry[33] == 1;
+            assert (start.entry[28] == 1) == (i <= 36);
+            assert start.entry[33] == 1;
         }
         assert start.active == 0;
-        start.tick(silent,false,false);
-        assert start.entry[28] < 1 && start.entry[33] == 1;
         for (int i=0; i<465; i++) start.tick(silent,false,false);
         assert start.entry[28] == 0 && start.contactCount == 0;
+    }
+
+    private static void cableChoices(FloatBuffer rows) {
+        int[][] expected = {{41,11},{236,173},{303,292},{390,421},{536,506}};
+        for (int l=0; l<5; l++) {
+            ModularMotion.Layer layer = new ModularMotion.Layer(l);
+            Arrays.fill(layer.entry,1);
+            Arrays.fill(layer.hold,39.9f);
+            layer.trigger();
+            assert layer.active == 1;
+            for (int e=0; e<2; e++) {
+                assert layer.barEnds[e] == expected[l][e];
+                int group = (int)rows.get(12*layer.barEnds[e]+7);
+                assert layer.hold[group] == 40;
+            }
+            for (int g : ModularRoutes.GROUPS[l]) {
+                int member = 0;
+                int[] bars = null;
+                for (int i=ModularRoutes.FIRST_BAR[l]; i<ModularRoutes.FIRST_BAR[l+1]; i++) {
+                    if (rows.get(12*i+7) != g) continue;
+                    if (bars == null) bars = ModularRoutes.members(i);
+                    assert bars[member++] == i;
+                }
+                assert bars != null && member == bars.length;
+            }
+        }
+        MusicBands silent = new MusicBands();
+        ModularMotion.Layer start = new ModularMotion().layers[4];
+        start.trigger();
+        start.tick(silent,true,false);
+        start.tick(silent,false,false);
+        assert start.entry[22] > 0 && start.entry[48] == 0;
+        start = new ModularMotion().layers[4];
+        start.trigger();
+        for (int i=0; i<60; i++) start.tick(silent,false,false);
+        start.trigger(); // start 24, stride 49 never visits the sole eligible route 40.
+        assert start.active == 0;
     }
 
     private static void triggerThresholds() {

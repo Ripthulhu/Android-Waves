@@ -46,7 +46,9 @@ public final class ParticleSimulation {
     // Up to 60 updates per accepted second, each yielding 16 batch + 1 trail point.
     private int[] previousXY = new int[1020 * 2], nextXY = new int[1020 * 2];
     private double[] previousPositions = new double[1020 * 3], nextPositions = new double[1020 * 3];
-    private int previousCount, nextCount, randomCounter, emitterTick;
+    private int previousCount, nextCount, emitterTick;
+    // The captured newborn in slot 1868 used shared QGL draw 158514.
+    private int randomCounter = 158514;
     private int trailRemaining = 112, trailX = 72, trailY;
     private int waveRevision = -1;
     private final NavigationResponse navigation = new NavigationResponse();
@@ -84,7 +86,7 @@ public final class ParticleSimulation {
         fieldToWorld=read(params,0x700,16);worldToField=read(params,0x740,16);
         minimum=read(params,0x800,3);maximum=read(params,0x810,3);pivot=read(params,0x830,3);
         rotation=read(params,0x840,16);extra=read(params,0x890,3);
-        fieldGain=params.getFloat(0x8a0);spinStep=f(params.getFloat(0x8ac)*value(0x3c888888));
+        fieldGain=params.getFloat(0x8a0);spinStep=spu(params.getFloat(0x8ac)*value(0x3c888888));
         // The worker snapshot already contains one nonzero accelerometer delta.
         brownian = .22531099617481232f; // Host "brownian scale" before input.
         dt=read(params,0x8b0,3);
@@ -132,6 +134,12 @@ public final class ParticleSimulation {
         }
         transform(vector[0],vector[1],vector[2],0,fieldToWorld,fieldSample);
     }
+    // The SPU truncates toward zero. For the worker's bounded normal values
+    // and zeros, dropping 52 - 23 fraction bits preserves sign and exponent.
+    // The host emitter uses independent round-to-nearest arithmetic.
+    private static double spu(double x) {
+        return Double.longBitsToDouble(Double.doubleToRawLongBits(x) & (-1L << 29));
+    }
     private void update() {
         prepareSpin();
         double currentBrownian = (navigationEnabled || hasPadSensors) ? f(brownian + f(f(.6000000238418579) * navigation.brownian)) : brownian;
@@ -150,15 +158,15 @@ public final class ParticleSimulation {
             for (int k=0;k<3;k++) {
                 rng[k]*=16807;
                 double random=f(value((rng[k]>>>9)|0x40000000)-3);
-                double acceleration=f(random*currentBrownian+extra[k]);
-                acceleration=f(f(fieldSample[k]*fieldGain+acceleration)+force[k]);
+                double acceleration=spu(random*currentBrownian+extra[k]);
+                acceleration=spu(spu(fieldSample[k]*fieldGain+acceleration)+force[k]);
                 double position=currentRotate?f(rotated[k]+pivot[k]):state[at+k];
                 double velocity=f(f(position-state[at+k])*inverse[k]+state[at+4+k]);
-                acceleration=f(-velocity*drag[k]+acceleration);
-                velocity=f(acceleration*dt[k]+velocity);
-                state[at+4+k]=velocity;state[at+k]=f(velocity*dt[k]+state[at+k]);
+                acceleration=spu(-velocity*drag[k]+acceleration);
+                velocity=spu(acceleration*dt[k]+velocity);
+                state[at+4+k]=velocity;state[at+k]=spu(velocity*dt[k]+state[at+k]);
             }
-            double age=state[at+3]=f(state[at+3]+state[at+7]);
+            double age=state[at+3]=spu(state[at+3]+state[at+7]);
             for (int k=0;k<4;k++) state[at+8+k]=nextSpin[i*4+k];
             if (age>=AGE_LIMIT||state[at]<minimum[0]||state[at]>maximum[0]||state[at+1]<minimum[1]||state[at+1]>maximum[1]||state[at+2]<minimum[2]||state[at+2]>maximum[2]) {
                 state[at+3]=DEAD;free[freeCount++]=i;
@@ -179,18 +187,25 @@ public final class ParticleSimulation {
     }
     private void prepareSpin(int i) {
         int at=i*12;
-        double age=f(state[at+3]+state[at+7]);
-        double phase=f(age*f(2*Math.PI));
-        double ox=f(Math.sin(f(phase*f(0.37)))),oy=f(Math.cos(f(phase*f(0.17)))),oz=f(Math.cos(f(phase*f(0.31))));
+        double age=spu(state[at+3]+state[at+7]);
+        double phase=spu(age*f(2*Math.PI));
+        double ox=spu(Math.sin(spu(phase*f(0.37))));
+        double oy=spu(Math.cos(spu(phase*f(0.17))));
+        double oz=spu(Math.cos(spu(phase*f(0.31))));
         double x=state[at+8],y=state[at+9],z=state[at+10],w=state[at+11];
-        vector[0]=f(f(w*ox)+f(f(oy*z)-f(oz*y)));
-        vector[1]=f(f(w*oy)+f(f(oz*x)-f(ox*z)));
-        vector[2]=f(f(w*oz)+f(f(ox*y)-f(oy*x)));
-        vector[3]=-f(f(f(ox*x)+f(oy*y))+f(oz*z));
-        double length=0;
-        for (int k=0;k<4;k++) { vector[k]=f(f(0.5*vector[k])*spinStep+state[at+8+k]);length=f(length+f(vector[k]*vector[k])); }
-        length=f(Math.sqrt(length));
-        for (int k=0;k<4;k++) nextSpin[i*4+k]=(float)(vector[k]/length);
+        vector[0]=spu(spu(w*ox)+spu(spu(oy*z)-spu(oz*y)));
+        vector[1]=spu(spu(w*oy)+spu(spu(oz*x)-spu(ox*z)));
+        vector[2]=spu(spu(w*oz)+spu(spu(ox*y)-spu(oy*x)));
+        vector[3]=-spu(spu(spu(ox*x)+spu(oy*y))+spu(oz*z));
+        double lengthSquared=0;
+        for (int k=0;k<4;k++) {
+            vector[k]=spu(0.5*vector[k]*spinStep+state[at+8+k]);
+            lengthSquared=spu(lengthSquared+spu(vector[k]*vector[k]));
+        }
+        // Approximate the worker's reciprocal square root without rounding
+        // an intermediate length before normalizing the four components.
+        double scale=1.0/Math.sqrt(lengthSquared);
+        for (int k=0;k<4;k++) nextSpin[i*4+k]=(float)(vector[k]*scale);
     }
     private static double fromHalf(int h) {
         int e=(h>>>10)&31;
@@ -202,7 +217,7 @@ public final class ParticleSimulation {
     }
     private static double fade(double age) {
         if (age>=AGE_LIMIT) return 0;
-        return f(f(Math.min(age,f(0.02))*50)*f(Math.max(f(age-f(0.94)),0)*f(-16.666664123535156)+1));
+        return spu(spu(Math.min(age,f(0.02))*50)*spu(Math.max(spu(age-f(0.94)),0)*f(-16.666664123535156)+1));
     }
     public int pack() {
         // Ignore accumulated float roundoff at nominal whole ticks. Between ticks
@@ -225,7 +240,7 @@ public final class ParticleSimulation {
                 for (int k=0;k<3;k++) instances[out+k]=(float)(state[at+k]+state[at+4+k]*dt[k]*phase);
             }
             double alpha=fade(age);
-            if (phase > 0) alpha+=(fade(f(age+state[at+7]))-alpha)*phase;
+            if (phase > 0) alpha+=(fade(spu(age+state[at+7]))-alpha)*phase;
             instances[out+3]=(float)alpha;
             // Both vertex programs normalize the interpolated quaternion. Blend
             // the two packed endpoints so native draws retain their exact bits.
@@ -333,6 +348,10 @@ public final class ParticleSimulation {
         }
         pack();
     }
+    void setWindViewport(float scaleX, float pan) {
+        iconWind.setViewport(scaleX, pan);
+    }
+
     public void setNavigationEnabled(boolean enabled) {
         if (navigationEnabled == enabled) return;
         navigationEnabled = enabled;
@@ -404,6 +423,9 @@ public final class ParticleSimulation {
         if (updates<=0||wave.revision==waveRevision) return;
         waveRevision=wave.revision;nextCount=0;
         for (int n=0;n<updates;n++) {
+            // Four other draws separate successive emitter invocations.
+            // Replaying the captured Home history matches 665 worker ticks.
+            randomCounter += 4;
             if (madd(random(),0.5,0.5)<f(0.479115)) for (int i=0;i<16;i++) {
                 int x=(int)f(unit(random())*127),y=(int)f(unit(random())*127);candidate(x,y);
             }

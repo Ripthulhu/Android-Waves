@@ -15,10 +15,12 @@ out vec4 outColor;
 void main() {
     float site = length(vOffset) - vSiteDot.x;
     float aa = max(fwidth(site), .001);
-    float ring = clamp((length(vCanvas)-715.)/715.,0.,1.);
+    // Both RGB and alpha interpolate along the captured two-ring strip.
+    float ring = clamp(length(vCanvas)/740.4447 - 1.,0.,1.);
+    vec3 shade = mix(vec3(114.,99.,82.)/255.,uPalette[19].rgb,ring) * uLight.y;
     if (vStroke.x < 0.) {
         float alpha = (1. - smoothstep(-.5*aa,.5*aa,site)) * vStroke.y;
-        vec3 disk = mix(vColour,uPalette[19].rgb*uLight.y,ring*uPalette[19].a);
+        vec3 disk = mix(vColour,shade,ring*uPalette[19].a);
         outColor = vec4(mix(uPalette[0].rgb*uLight.x,disk,uLight.z),alpha);
         return;
     }
@@ -35,6 +37,6 @@ void main() {
     float line = clamp(.5+.5*vStroke.x-nearest,0.,min(1.,vStroke.x))*vStroke.y;
     vec3 colour = mix(vColour, uPalette[20].rgb*uLight.y, line);
     colour = mix(colour,uPalette[18].rgb*uLight.y,dots);
-    colour = mix(colour,uPalette[19].rgb*uLight.y,ring*uPalette[19].a);
+    colour = mix(colour,shade,ring*uPalette[19].a);
     outColor = vec4(mix(uPalette[0].rgb*uLight.x,colour,uLight.z),1.);
 }

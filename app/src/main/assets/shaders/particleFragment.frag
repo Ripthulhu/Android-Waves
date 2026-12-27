@@ -32,8 +32,23 @@ void main() {
     vec3 tone = vec3(1.0) - exp2(-lighting * uLightPack[2].w * LOG2E);
     float focus = clamp(vFocus.x + vFocus.y, 0.0, 1.0);
     float width = 0.6344999670982361 * focus + 0.05000000074505806;
-    float radius = length(2.0 * (vUV - 0.5));
-    float t = clamp((radius - (0.5 - width)) / (2.0 * width), 0.0, 1.0);
+    vec2 disc = 2.0 * (vUV - 0.5);
+    float radius = length(disc);
+    // Filter the sharp body across a pixel. Preserve the stock out-of-focus profile.
+    vec2 dx = dFdx(disc), dy = dFdy(disc);
+    float edge = 0.5;
+    if (focus < 0.25) {
+        vec2 n = disc / max(radius, 0.0001);
+        vec2 tdir = vec2(-n.y, n.x);
+        vec2 radial = vec2(dot(n, dx), dot(n, dy));
+        vec2 tangent = vec2(dot(tdir, dx), dot(tdir, dy));
+        // A unit box has variance 1/12 and a smoothstep of half-width w has w*w/5.
+        // Adjust for disc curvature so the wider edge does not brighten tiny sprites.
+        float variance = (1.0 - smoothstep(0.0, 0.25, focus)) / 12.0;
+        width = sqrt(width * width + 5.0 * variance * dot(radial, radial));
+        edge = sqrt(max(0.05, 0.25 - variance * dot(tangent, tangent)));
+    }
+    float t = clamp((radius - (edge - width)) / (2.0 * width), 0.0, 1.0);
     float body = 1.0 - t * t * (3.0 - 2.0 * t);
     float exponent = 0.8500000238418579 + vFocus.x * (uNearControl.y - 0.8500000238418579);
     float softBody = 1.0 - exp2(-body * exponent * LOG2E);

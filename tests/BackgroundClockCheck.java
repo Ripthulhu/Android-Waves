@@ -27,6 +27,7 @@ public final class BackgroundClockCheck {
     }
 
     public static void main(String[] args) {
+        profileTransition();
         BackgroundClock clock = new BackgroundClock(), other = new BackgroundClock();
         clock.update(time("2026-11-11T12:00:00Z"), UTC, 0, 0);
         assert clock.layers[0] == 10 && clock.layers[2] == 22;
@@ -108,5 +109,42 @@ public final class BackgroundClockCheck {
         assert clock.layers[0] == 11 && clock.layers[1] == 0;
         assert Float.isFinite(clock.dayTime) && Float.isFinite(clock.nightDayBlend);
         System.out.println("Background calendar checks passed");
+    }
+
+    private static void profileTransition() {
+        BackgroundClock clock = new BackgroundClock(), target = new BackgroundClock();
+        long afternoon = time("2026-11-28T14:11:52Z");
+        clock.update(afternoon - 1000, UTC, 0, 0);
+        float start = clock.waveBrightness(0);
+        target.update(afternoon, UTC, 0, 0);
+        clock.update(afternoon, UTC, 0, 0, true);
+        assert clock.waveBrightness(0) == start;
+        assert clock.sampleProfile(250);
+        near(clock.waveBrightness(0), start + .15625f * (target.waveBrightness(0) - start), 1e-7f);
+        int revision = clock.opticsRevision;
+        clock.sampleProfile(250);
+        assert revision == clock.opticsRevision;
+        // Saved Home slots from the 14:11:53 controller snapshot.
+        clock.sampleProfile(983);
+        assert clock.waveBrightness(0) == .7790120244f && clock.waveFresnel(0) == .6092663407f;
+        assert clock.waveScaleY == 1.259472489f && clock.waveTaper == -1.442494273f;
+        assert clock.waveBlurRed(0) == 1.208979249f && clock.waveGlarePower == .5451030135f;
+        assert clock.particleOptics[1] == .1983771473f && clock.particleOptics[2] == 12.305457115f;
+        assert clock.dayTime == target.dayTime && clock.monthTime == target.monthTime;
+        clock.sampleProfile(1000);
+        assert clock.waveAngle == target.waveAngle && clock.waveBrightness(0) == target.waveBrightness(0);
+
+        long dusk = time("2026-11-28T19:42:22Z");
+        clock.update(dusk - 1000, UTC, 0, 0);
+        clock.update(dusk, UTC, 0, 0, true);
+        // The retained dusk particle and ribbon values fit adjacent 60 Hz samples.
+        clock.sampleProfile(517);
+        assert clock.particleOptics[0] == .04706633836f && clock.particleOptics[1] == .1851898283f;
+        clock.sampleProfile(533);
+        assert clock.waveBrightness(0) == 1.0468069315f && clock.waveFresnel(0) == .50256848335f;
+        clock.update(dusk + 1000, UTC, 0, 1, true);
+        assert !clock.sampleProfile(500) && clock.waveBrightness(0) == .701917f;
+        clock.update(dusk + 9000, UTC, 0, 0);
+        assert !clock.sampleProfile(100) : "Resume must display the new profile immediately";
     }
 }

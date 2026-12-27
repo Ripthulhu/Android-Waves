@@ -48,7 +48,9 @@ public final class CanyonSpectrumCheck {
         for (float value : out) assert value == 0;
         checkBetweenCaptures(analyzer);
         checkRecoveredBandPeaks(analyzer);
+        checkIsolatedAccents(analyzer);
         checkCaptureRates(analyzer);
+        checkDownsampling(analyzer);
         checkTrebleConversion(analyzer);
         checkImpulseTiming(analyzer);
         checkPlaybackLevel(analyzer);
@@ -56,8 +58,81 @@ public final class CanyonSpectrumCheck {
         checkMicrophonePcm(analyzer);
     }
 
+    private static void checkIsolatedAccents(CanyonSpectrum analyzer) {
+        float[] bands = new float[MusicBands.SNAPSHOT_SIZE];
+        int treble = MusicBands.CANYON_LEVELS + 8 * MusicBands.S + 5;
+        // Move a 2 ms Hann-windowed burst through an entire polling interval,
+        // including offsets at which both captures contain only part of it.
+        for (int rate : new int[]{44_100, 48_000, 96_000}) {
+            byte[] wave = new byte[rate == 96_000 ? 1024 : 512];
+            int hop = Math.round(CanyonSpectrum.captureIntervalMs(wave.length, rate) * rate / 1000f);
+            int width = rate / 500;
+            byte[] burst = new byte[width];
+            for (int i = 0; i < width; i++) {
+                double envelope = .5 - .5 * Math.cos(2 * Math.PI * i / (width - 1));
+                burst[i] = (byte) (128 + Math.round(96 * envelope * Math.sin(2 * Math.PI * i * 6000 / rate)));
+            }
+            for (int phase = 0; phase < hop; phase += 11) {
+                float ridge = 0, detector = 0;
+                for (int offset = phase + hop; offset > -width; offset -= hop) {
+                    if (offset >= wave.length) continue;
+                    Arrays.fill(wave, (byte) 128);
+                    int from = Math.max(0, -offset), to = Math.max(0, offset);
+                    System.arraycopy(burst, from, wave, to, Math.min(width - from, wave.length - to));
+                    analyzer.analyze(wave, rate, bands, true);
+                    ridge = Math.max(ridge, bands[36]);
+                    detector = Math.max(detector, bands[treble]);
+                    for (int i = 0; i < 20; i++) assert bands[i] < .05f : "Cut edge leaked into bass";
+                }
+                assert ridge > 1 && detector > .3f : "Weak accent at " + rate + " Hz, offset " + phase;
+            }
+        }
+        // An older hit outside both windows must never reappear.
+        short[] stale = new short[1024];
+        stale[96] = Short.MIN_VALUE;
+        analyzer.analyze(stale, 48_000, bands, true, 1);
+        for (float band : bands) assert band == 0;
+        stale[170] = 24_000;
+        analyzer.analyze(stale, 48_000, bands, true, 1);
+        float[] isolated = bands.clone();
+        stale[96] = 0;
+        analyzer.analyze(stale, 48_000, isolated, true, 1);
+        assert isolated[10] > .2f && Arrays.equals(bands, isolated) : "Replayed an older hit";
+    }
+
+    private static void checkDownsampling(CanyonSpectrum analyzer) {
+        float[] bands = new float[MusicBands.SNAPSHOT_SIZE];
+        for (int rate : new int[]{64_000, 88_200, 96_000, 176_400, 192_000}) {
+            // Fractional sample errors used to trigger the kick detector on pure treble.
+            for (int hz : new int[]{16_000, 19_230}) {
+                analyzer.analyze(tone(rate, hz, 1024), rate, bands, true);
+                assert bands[MusicBands.CANYON_LEVELS] < .01f : "False kick at " + rate + " Hz";
+            }
+            analyzer.analyze(tone(rate, 20_000, 1024), rate, bands, true);
+            assert Math.abs(bands[60] - 1.575f) < .01f : "20 kHz passband loss at " + rate;
+            for (int hz : new int[]{24_050, 24_100}) {
+                analyzer.analyze(tone(rate, hz, 1024), rate, bands, true);
+                for (int i = 0; i < MusicBands.CANYON_LEVELS; i++)
+                    assert bands[i] < .1f : "Ultrasonic ridge at " + rate + " Hz, edge " + i;
+            }
+        }
+    }
+
     private static void checkTrebleConversion(CanyonSpectrum analyzer) {
         float[] converted = new float[MusicBands.SNAPSHOT_SIZE], reference = converted.clone();
+        // At 32 kHz the old cubic converter mirrored a 12 kHz tone to 20 kHz.
+        // Match the newest sample phase for both capture rates.
+        for (int rate : new int[]{32_000, 48_000}) {
+            byte[] wave = new byte[1024];
+            for (int i = 0; i < wave.length; i++) {
+                double phase = (i + 1 - wave.length) * 2 * Math.PI * 12_000 / rate + .4;
+                wave[i] = (byte) (128 + Math.round(96 * Math.sin(phase)));
+            }
+            analyzer.resetPlaybackLevel();
+            analyzer.analyzePlayback(wave, rate, rate == 32_000 ? converted : reference, 750, 0);
+        }
+        assert converted[60] < .01f : "32 kHz mirrored treble";
+        assert Math.abs(converted[49] - reference[49]) < .01f : "32 kHz treble loss";
         // Cubic interpolation put the 16,830 Hz ridge in band 61 instead of 56.
         for (int hz : new int[]{6000, 10000, 12000, 14000, 16000, 16830, 18000, 19000, 20000}) {
             analyzer.analyze(tone(48_000, hz, 1024), 48_000, reference, true);

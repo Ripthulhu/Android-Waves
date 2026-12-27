@@ -78,11 +78,15 @@ public final class WaveRenderer {
     private int uploadedOptics = -1;
     private int uploadedParticleRevision = -1, uploadedParticleCount;
     private long clockSecond = Long.MIN_VALUE;
+    private long preparedMillis = Long.MIN_VALUE;
     private boolean backdropDirty;
+    private Target calendarSnapshot;
+    private long calendarFadeSecond = Long.MIN_VALUE;
     private float cachedDaylight;
     private int grid = 128, resolutionPercent = 100, particleLimit = 2000;
     private int colourMonth, timeMode;
     private float panDistance = .3f, brightness = 1;
+    private float uploadedBrightness = Float.NaN;
     private float scaleX = 1, uploadedPan = Float.NaN;
     private float lift = SceneProjection.lift(40), uploadedLift = Float.NaN;
     private float uploadedDimBackground = 1, uploadedDimWave = 1, uploadedSparkleGain = 1;
@@ -189,10 +193,6 @@ public final class WaveRenderer {
         waveProgram.use();
         waveProgram.f2("uSceneScale", Math.max(1, scaleX), 1);
         float edgeFit = Math.max(0, 1 - scaleX);
-        float sampleFit = SceneProjection.waveSampleFit(width, height);
-        waveProgram.f("uWaveEdgeFit", edgeFit - sampleFit);
-        compositeProgram.use();
-        compositeProgram.f("uWaveSampleFit", sampleFit);
         uploadedPan = Float.NaN;
         updatePan();
         float spread = SceneProjection.particleSpread(width, height);
@@ -202,7 +202,7 @@ public final class WaveRenderer {
         glareProgram.use();
         glareProgram.f("uPortraitSpread", spread);
         glareProgram.f("uWaveEdgeFit", edgeFit);
-        prepareGlare();
+        prepareWaveFit();
         clockSecond = Long.MIN_VALUE;
         check("Surface resize");
     }
@@ -217,6 +217,7 @@ public final class WaveRenderer {
         canyonSmoothTerrain = settings.canyonSmoothTerrain;
         canyonFocusSamples = settings.canyonFocusSamples;
         if (canyon != null) canyon.setQuality(canyonSmoothTerrain, canyonFocusSamples);
+        boolean fitChanged = grid != settings.mesh || resolutionPercent != settings.resolutionPercent;
         if (grid != settings.mesh) {
             grid = settings.mesh;
             createMesh();
@@ -227,6 +228,7 @@ public final class WaveRenderer {
             resolutionPercent = settings.resolutionPercent;
             if (width > 0 && height > 0) resizeSceneTargets();
         }
+        if (fitChanged && waveTarget != null) prepareWaveFit();
         applyBackdropSettings(settings);
         particleLimit = settings.particleCount;
         screensaver.configure(settings.screensaverBackgroundPercent, settings.screensaverWavePercent,
@@ -236,7 +238,6 @@ public final class WaveRenderer {
         lift = SceneProjection.lift(settings.wavePositionPercent);
         fxaa = settings.fxaa;
         compositeProgram.use();
-        compositeProgram.f("uBrightness", brightness);
         compositeProgram.i("uFilter", fxaa ? 1 : 0);
     }
 
@@ -254,11 +255,11 @@ public final class WaveRenderer {
     void drawInitialBackdrop(WallpaperSettings settings, int width, int height) {
         applyBackdropSettings(settings);
         float x = SceneProjection.scaleX(width, height);
-        updateBackground(System.currentTimeMillis() / 1000);
+        updateBackgroundMillis(System.currentTimeMillis());
         float pan = scroll.pan(x, settings.panEnabled, settings.panDistancePercent / 100f);
         float cropX = 1 / Math.max(1, x);
         displayOutput.use();
-        displayOutput.f4("uBackdropFrame", cropX - 1, 0, -.5f * pan * cropX, brightness + 1);
+        displayOutput.f4("uBackdropFrame", cropX - 1, 0, -.5f * pan * cropX, scene.waveBrightness(brightness, 0) + 1);
         outputFrame(backdropTarget.texture, width, height, false);
         displayOutput.f4("uBackdropFrame", 0, 0, 0, 0);
     }
@@ -305,10 +306,16 @@ public final class WaveRenderer {
     // The paint canvas also follows this host's render target, not its display.
     void syncSceneInputs() {
         if (waveTarget == null) return;
+        scene.windScaleX = scaleX;
         scene.setConsciousCanvas(waveTarget.width, waveTarget.height);
         if (scene.waveWeight() > 0 || scene.visualizer <= WallpaperSettings.MUSIC_WAVE) {
-            updateClock(System.currentTimeMillis() / 1000);
-            particles.syncHomeProfile(clock);
+            preparedMillis = System.currentTimeMillis();
+            updateClock(Math.floorDiv(preparedMillis, 1000L));
+            if (clock.sampleProfile((int) Math.floorMod(preparedMillis, 1000L))) {
+                // Repeatedly rebasing the emitter here would erase motion between 120 Hz draws.
+                wave.prepareHomeProfile(clock.waveScaleY, clock.waveScaleZ, clock.waveTaper,
+                        clock.waveAngle, clock.wavePerturbation);
+            } else particles.syncHomeProfile(clock);
         }
     }
 
@@ -365,6 +372,7 @@ public final class WaveRenderer {
         int displayTexture = displayScene.texture;
         boolean includeMusic = true;
         if (drawnWeight > 0) drawWaves(displayScene);
+        else preparedMillis = Long.MIN_VALUE;
         for (int mode = WallpaperSettings.MUSIC_CANYON; mode <= lastLayer; mode++) {
             float weight = scene.musicWeights[mode];
             if (weight <= 0 || disabledVisualizers[mode]) continue;
@@ -412,10 +420,16 @@ public final class WaveRenderer {
 
     private int opaqueFormat() { return sceneFormat() == GL_RGBA8 ? GL_RGB10_A2 : GL_RGBA16F; }
 
-    private void prepareGlare() {
+    private void prepareWaveFit() {
+        boolean nativeSize = waveTarget.width == width && waveTarget.height == height;
+        float sampleFit = SceneProjection.waveSampleFit(width, height, grid, nativeSize);
+        waveProgram.use();
+        waveProgram.f("uWaveEdgeFit", Math.max(0, 1 - scaleX) - sampleFit);
+        compositeProgram.use();
+        compositeProgram.f("uWaveSampleFit", sampleFit);
         try {
             if (visualizerGlare == null) visualizerGlare = new VisualizerGlare(this, assets, opaqueFormat());
-            visualizerGlare.prepare(width, height);
+            visualizerGlare.prepare(width, height, sampleFit);
         } catch (Exception error) {
             throw new IllegalStateException("Could not prepare wave glare", error);
         }
@@ -638,7 +652,14 @@ public final class WaveRenderer {
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glColorMask(true, true, true, true);
-        updateBackground(System.currentTimeMillis() / 1000);
+        // Keep the material, sheet and particles on the same clock sample.
+        if (preparedMillis != Long.MIN_VALUE) {
+            updateBackgroundMillis(preparedMillis);
+            preparedMillis = Long.MIN_VALUE;
+        } else {
+            updateBackgroundMillis(System.currentTimeMillis());
+            clock.sampleProfile(1000);
+        }
         if (musicBlend > 0) {
             try {
                 if (sceneBlend == null) sceneBlend = program(assets, "fullscreenVertex.vert", "sceneBlend.frag");
@@ -647,7 +668,7 @@ public final class WaveRenderer {
             }
             updateMusicBackground();
         }
-        if (musicBlend != uploadedMusic || uploadedOptics != clock.opticsRevision) {
+        if (musicBlend != uploadedMusic || (musicBlend < 1 && uploadedOptics != clock.opticsRevision)) {
             uploadedMusic = musicBlend;
             uploadedOptics = clock.opticsRevision;
             visualizerGlare.profile(clock, uploadedMusic);
@@ -697,6 +718,11 @@ public final class WaveRenderer {
         destination.bind();
         glBindVertexArray(fullscreenVao);
         compositeProgram.use();
+        float waveBrightness = scene.waveBrightness(brightness, musicBlend);
+        if (waveBrightness != uploadedBrightness) {
+            compositeProgram.f("uBrightness", waveBrightness);
+            uploadedBrightness = waveBrightness;
+        }
         compositeProgram.i("uHomeGlowEnabled", homeGlow == 0 ? 0 : 1);
         if (uploadedDimBackground != screensaver.background || uploadedDimWave != screensaver.wave) {
             compositeProgram.f2("uIdleBrightness", screensaver.background, screensaver.wave);
@@ -714,7 +740,7 @@ public final class WaveRenderer {
 
         if (uploadedMusic > 0 && screensaver.wave > 0) {
             visualizerGlare.add(destination, sceneBlend, .18f * uploadedMusic * screensaver.purpleGlareScale(),
-                    brightness * Math.max(screensaver.background, screensaver.wave), waveBand);
+                    waveBrightness * Math.max(screensaver.background, screensaver.wave), waveBand);
         }
 
         int count = Math.min(particleLimit, particles.instanceCount);
@@ -735,7 +761,7 @@ public final class WaveRenderer {
             additiveBlend();
             glBindVertexArray(particleVao);
             bindTexture(1, GL_TEXTURE_2D, iridescentTexture);
-            float sparkleGain = brightness * screensaver.sparkles;
+            float sparkleGain = waveBrightness * screensaver.sparkles;
             particleProgram.use();
             if (uploadedSparkleGain != sparkleGain) particleProgram.f("uGamma", sparkleGain);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
@@ -778,11 +804,22 @@ public final class WaveRenderer {
     private void updateClock(long second) {
         boolean cached = clockSecond != Long.MIN_VALUE;
         if (second == clockSecond || (cached && colourMonth != 0 && timeMode != 0)) return;
+        long previousSecond = clockSecond;
         clockSecond = second;
         float previousMonth = clock.layers[0], previousBlend = clock.monthTime;
-        clock.update(second * 1000, TimeZone.getDefault(), colourMonth, timeMode);
-        // With fixed lighting the automatic seasonal palette only advances at local midnight.
-        if (cached && timeMode != 0 && previousMonth == clock.layers[0] && previousBlend == clock.monthTime) return;
+        clock.update(second * 1000, TimeZone.getDefault(), colourMonth, timeMode,
+                cached && second == previousSecond + 1);
+        boolean seasonChanged = previousMonth != clock.layers[0] || previousBlend != clock.monthTime;
+        if (calendarFadeSecond != Long.MIN_VALUE) {
+            // Complete the fade even when the light is fixed and only the date advanced.
+            calendarFadeSecond = Long.MIN_VALUE;
+            backdropDirty = true;
+        }
+        // Only bridge consecutive clock ticks with a rendered starting colour.
+        // On startup, setting changes and resume after a gap, draw the endpoint.
+        if (cached && !backdropDirty && colourMonth == 0 && seasonChanged && second == previousSecond + 1)
+            calendarFadeSecond = second;
+        if (cached && timeMode != 0 && !seasonChanged) return;
         if (colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM) {
             float daylight = SystemPalette.daylight(clock.nightDayBlend);
             if (cached && daylight == cachedDaylight) return;
@@ -791,9 +828,20 @@ public final class WaveRenderer {
         backdropDirty = true;
     }
 
-    void updateBackground(long second) {
+    void updateBackground(long second) { updateBackgroundMillis(second * 1000); }
+
+    void updateBackgroundMillis(long millis) {
+        long second = Math.floorDiv(millis, 1000L);
         updateClock(second);
-        if (!backdropDirty) return;
+        boolean fading = calendarFadeSecond == second;
+        if (!backdropDirty && !fading) return;
+        if (fading && backdropDirty) {
+            // Keep the last 64x32 image fixed throughout the one-second transition.
+            Target next = calendarSnapshot;
+            if (next == null) next = new Target(64, 32, monthlyTarget.format);
+            calendarSnapshot = monthlyTarget;
+            monthlyTarget = next;
+        }
         backdropDirty = false;
         monthlyTarget.bind();
         glDisable(GL_BLEND);
@@ -813,9 +861,20 @@ public final class WaveRenderer {
             monthlyProgram.f("_MonthTime", clock.monthTime);
             monthlyProgram.f("_NightDayBlend", clock.nightDayBlend);
             monthlyProgram.f("_NightBrightness", .4860590100288391f);
-            monthlyProgram.f("_Alpha", 1);
+            float alpha = 1;
+            if (fading) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, calendarSnapshot.framebuffer);
+                glBlitFramebuffer(0, 0, 64, 32, 0, 0, 64, 32, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                glEnable(GL_BLEND);
+                glBlendEquation(GL_FUNC_ADD);
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+                float t = (millis - second * 1000) * .001f;
+                alpha = t * t * (3 - 2 * t);
+            }
+            monthlyProgram.f("_Alpha", alpha);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (fading) glDisable(GL_BLEND);
 
         backdropTarget.bind();
         backdropProgram.use();
@@ -1090,6 +1149,7 @@ public final class WaveRenderer {
         dispose(displayScene);
         dispose(transitionTarget);
         dispose(musicTarget);
+        dispose(calendarSnapshot);
         dispose(waveTarget); dispose(monthlyTarget); dispose(backdropTarget);
         int[] name = new int[1];
         for (int id : textures) { name[0] = id; glDeleteTextures(1, name, 0); }

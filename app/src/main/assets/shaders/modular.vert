@@ -44,8 +44,9 @@ vec2 barCentre(int index, vec2 home, int group, float extra, float fitX) {
     return centre;
 }
 
-vec2 anchor(int index, float extra, float fitX) {
+vec2 anchor(int index, float extra, float fitX, out float homeX) {
     vec2 home = texelFetch(uLayout,ivec2(0,index),0).xy;
+    homeX = home.x;
     int group = int(texelFetch(uLayout,ivec2(1,index),0).w);
     return barCentre(index,home,group,extra,fitX);
 }
@@ -73,15 +74,17 @@ void main() {
         p = centre + vec2(.5*(widths.y-widths.x),0.) + vLocal;
     } else {
         ivec2 ends = uEnds[gl_InstanceID];
-        vec2 a = anchor(ends.x,extra,fitX);
-        vec2 b = anchor(ends.y,extra,fitX);
+        float homeA, homeB;
+        vec2 a = anchor(ends.x,extra,fitX,homeA);
+        vec2 b = anchor(ends.y,extra,fitX,homeB);
         vec2 tip = uTips[gl_InstanceID];
         float t = mix(tip.x,tip.y,float(gl_VertexID/2)/63.);
         float t2 = t*t, t3=t2*t;
         vec2 delta = b-a;
-        // Fit the horizontal tangent after measuring centre distance in native units.
+        // Keep the original bend direction when a departing bar slides past
+        // the other end. The curve still follows both moving centres.
         float distanceX = length(vec2(delta.x,delta.y*fitX));
-        vec2 tangent = vec2((delta.x > 0. ? 1.5 : -1.5)*distanceX,0.);
+        vec2 tangent = vec2((homeB > homeA ? 1.5 : -1.5)*distanceX,0.);
         p = a + delta*(3.*t2-2.*t3) + tangent*(2.*t3-3.*t2+t);
         vec2 d = delta*(6.*t-6.*t2) + tangent*(6.*t2-6.*t+1.);
         float offset = side*(vRadius+pixel);

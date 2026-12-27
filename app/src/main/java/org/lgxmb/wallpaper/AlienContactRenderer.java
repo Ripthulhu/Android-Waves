@@ -53,7 +53,8 @@ final class AlienContactRenderer implements MusicEffect {
         if (motion == null || motion.displayCells == null || light <= 0) return;
         AlienCells cells = motion.displayCells;
         // A clipped junction has a two-unit dot plus its antialias fringe.
-        float halfWidth = Math.max(1440, 540f * target.width / target.height + 16);
+        // The cell camera spans 1080 / .8 = 1350 local units vertically.
+        float halfWidth = Math.max(1440, 675f * target.width / target.height + 16);
         if (uploadedCells != cells || uploaded != cells.frame || halfWidth != meshHalfWidth) {
             triangles = mesh.update(cells, halfWidth, scene.musicTime);
             glBindBuffer(GL_ARRAY_BUFFER, buffer[0]);
@@ -73,7 +74,7 @@ final class AlienContactRenderer implements MusicEffect {
         program.f2("uSize", target.width, target.height);
         float gain = Math.max(background, light);
         program.f3("uLight", background, gain, MusicEffect.foregroundOpacity(background, light));
-        program.f("uWidthPhase", (float) (.5 - .5*Math.cos(scene.musicTime * Math.PI * .25)));
+        program.f("uWidthPhase", PatternMotion.alienWidthPhase(scene.musicTime));
         glUniform4fv(program.location("uPalette[0]"), ink.length/4, ink, 0);
         glUniform4fv(program.location("uSpread"), 1, motion.spreads, 0);
         glUniform4fv(program.location("uHeight"), 1, motion.heights, 0);
@@ -84,6 +85,7 @@ final class AlienContactRenderer implements MusicEffect {
         glDrawArraysInstanced(GL_TRIANGLES, 0, 3, triangles);
         // The slow background disks sit under the instrument ink, with no glare.
         glBindVertexArray(vao[1]);
+        glUniform4fv(program.location("uSlowInk"), 1, PatternPalette.ALIEN_SLOW[variant], 0);
         glUniform4fv(program.location("uDotRadii"), 1, motion.slowDotRadii, 0);
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);

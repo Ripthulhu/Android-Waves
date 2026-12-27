@@ -18,6 +18,26 @@ public final class GaiaFlightCheck {
         checkCamera(18, 36.722202, 549.897, -.6705318, -.6467003, .3635461); // 6
         checkCamera(20, 85.053108, 1049.825, -.1174588, -.3816818, -.9168001); // 6b
         checkCamera(27, 161.498825, 991.545, .4509617, -.5208370, -.7248189); // 9
+        // Surface points from held-out 16:9 projections in the shot frame, before daylight rotation.
+        checkGround(3, 69.2517014, 0.14514847, -0.52533946, -0.83842136, 960, 240); // 1
+        checkGround(6, 92.1494293, -0.59695642, -0.80197656, 0.02183184, 360, 840); // 2
+        checkGround(8, 95.1683807, -0.69560475, -0.35260435, 0.62594265, 1560, 540); // 2b
+        checkGround(9, 83.2928314, -0.61477820, 0.78795572, -0.03425714, 360, 840); // 3
+        checkGround(12, 74.0523834, -0.14489690, 0.55593728, -0.81849779, 960, 840); // 4
+        checkGround(14, 74.2791367, -0.14157767, 0.55558868, -0.81931495, 960, 840); // 4b
+        checkGround(16, 135.7207947, -0.51094055, 0.02011030, -0.85938079, 1560, 840); // 5a
+        checkGround(19, 168.9968719, -0.40518856, 0.08292580, 0.91046446, 360, 540); // 6a
+        checkGround(23, 143.6851959, -0.95852447, 0.21389798, -0.18835738, 1560, 240); // 7b
+        checkGround(24, 48.2703285, -0.10357447, -0.35378491, -0.92957440, 960, 540); // 8
+        // Last full-brightness intervals in the recorded deck, in degrees per wall-clock second.
+        checkTurnRate(6, 96.229019, 97.248917, 3.65861); // 2
+        checkTurnRate(8, 137.480087, 137.990036, 1.27160); // 2b
+        checkTurnRate(16, 156.943985, 157.953812, 2.67738); // 5a
+        float[] zoom = poseAt(16, 60.854126); // 5a, vertical field of view
+        assert Math.abs(zoom[10] - 45.440876) < .1;
+        float[] roll = poseAt(24, 74.434349); // 8, camera up during the final roll
+        double up = -.00923187 * roll[6] + .82119008 * roll[7] - .57058008 * roll[8];
+        assert up / Math.sqrt(dot(roll, 6, 6)) > Math.cos(Math.toRadians(.2));
         checkManualFade();
         for (int hz : new int[]{60, 144}) {
             checkTapAtCut(hz, .1, 2.4);
@@ -38,6 +58,44 @@ public final class GaiaFlightCheck {
     private static double dot(float[] pose, int a, int b) {
         return pose[a] * (double) pose[b] + pose[a + 1] * (double) pose[b + 1]
                 + pose[a + 2] * (double) pose[b + 2];
+    }
+
+    private static float[] poseAt(int index, double phase) throws ReflectiveOperationException {
+        GaiaFlight flight = launch(index);
+        flight.advance(phase / flight.shot().rate());
+        float[] p = new float[11];
+        flight.pose(p);
+        return p;
+    }
+
+    private static void checkTurnRate(int index, double start, double end, double expected)
+            throws ReflectiveOperationException {
+        float[] a = poseAt(index, start), b = poseAt(index, end);
+        double cosine = (a[3] * (double) b[3] + a[4] * (double) b[4] + a[5] * (double) b[5])
+                / Math.sqrt(dot(a, 3, 3) * dot(b, 3, 3));
+        double elapsed = (end - start) / GaiaPaths.SHOTS[index].rate();
+        double rate = Math.toDegrees(Math.acos(cosine)) / elapsed;
+        assert Math.abs(rate - expected) < .16 : "Turn rate on camera " + index + " was " + rate;
+    }
+
+    private static void checkGround(int index, double phase, double x, double y, double z, int sx, int sy)
+            throws ReflectiveOperationException {
+        float[] p = poseAt(index, phase);
+        double radius = p[9] / Math.sqrt(dot(p, 0, 0));
+        x -= p[0] * radius;
+        y -= p[1] * radius;
+        z -= p[2] * radius;
+        double length = Math.sqrt(dot(p, 3, 3));
+        double fx = p[3] / length, fy = p[4] / length, fz = p[5] / length;
+        double rx = fy * p[8] - fz * p[7];
+        double ry = fz * p[6] - fx * p[8];
+        double rz = fx * p[7] - fy * p[6];
+        double right = Math.sqrt(rx * rx + ry * ry + rz * rz);
+        double depth = x * fx + y * fy + z * fz;
+        double scale = 540 / (Math.tan(Math.toRadians(p[10]) * .5) * depth * right);
+        double u = 960 + scale * (x * rx + y * ry + z * rz);
+        double v = 540 - scale * (x * (ry * fz - rz * fy) + y * (rz * fx - rx * fz) + z * (rx * fy - ry * fx));
+        assert depth > 0 && Math.hypot(u - sx, v - sy) < 3 : "Surface drift on camera " + index;
     }
 
     private static void checkCamera(int index, double phase, double edge, double fx, double fy, double fz)

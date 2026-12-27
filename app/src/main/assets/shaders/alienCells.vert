@@ -7,7 +7,7 @@ layout(location=2) in vec2 aEdgeB;
 layout(location=3) in vec4 aIndex; // site, current ink, previous ink, transition
 uniform vec2 uSize;
 uniform vec3 uLight;
-uniform vec4 uPalette[21], uSpread, uHeight, uCentre, uDotRadii;
+uniform vec4 uPalette[21], uSpread, uHeight, uCentre, uDotRadii, uSlowInk;
 uniform float uWidthPhase, uBassWidth;
 out vec2 vOffset, vCanvas;
 flat out vec2 vEdgeA, vEdgeB;
@@ -17,6 +17,9 @@ flat out vec3 vMarkCoverage;
 out vec3 vBarycentric;
 flat out vec2 vStroke;
 
+// All six cell layers use this transform. Masks and radii stay in worker
+// coordinates. The final radial shade and wire width use screen coordinates.
+const vec2 cellToCanvas = vec2(.8, -.8);
 const float centres[4] = float[4](-800.,-300.,300.,800.);
 
 // The four ink bands never overlap, even at their maximum spread and feather.
@@ -29,17 +32,20 @@ vec4 bounds(int i) {
     float feather = mix(mix(1.,50.,uSpread[i]),50.,uHeight[i]);
     float halfWidth = mix(mix(50.,80.,uSpread[i]),120.,uWidthPhase);
     if (i == 1) halfWidth = mix(halfWidth,120.,uBassWidth);
-    return vec4(mix(-500.,-550.,uCentre[i]),halfWidth,height,feather);
+    return vec4(mix(500.,550.,uCentre[i]),halfWidth,height,feather);
 }
 
 float mask(vec2 p, int i, vec4 area) {
     vec2 d = p-vec2(centres[i],area.x);
-    return 1.-clamp(max(abs(d.x)-area.y, max(-d.y,d.y-area.z))/area.w,0.,1.);
+    return 1.-clamp(max(abs(d.x)-area.y, max(d.y,-d.y-area.z))/area.w,0.,1.);
 }
 
-float mark(vec2 p, int i, float coverage) {
+float mark(vec2 p, int i, vec4 area) {
     int j = band(p.x);
-    return j == i ? coverage : mask(p,j,bounds(j));
+    vec4 disk = j == i ? area : bounds(j);
+    // Both disk masks use the oscillator's narrower horizontal spread.
+    disk.y = mix(50.,110.,uWidthPhase);
+    return mask(p,j,disk);
 }
 
 void main() {
@@ -48,12 +54,11 @@ void main() {
     if (gl_VertexID >= 6) {
         int k = gl_VertexID - 6;
         float radius = uDotRadii[gl_InstanceID % 4];
-        vOffset = (2.*vec2(k % 2, k / 2)-1.) * (radius + 1./scale);
-        vCanvas = aSite + vOffset;
+        vOffset = (2.*vec2(k % 2, k / 2)-1.) * (radius + 1./(scale*cellToCanvas.x));
+        vCanvas = (aSite + vOffset) * cellToCanvas;
         vSiteDot = vec2(radius, 0.);
-        vColour = uPalette[18].rgb * uLight.y;
-        // The slow layer uses .05 alpha, truncated to a byte by the disk worker.
-        vStroke = vec2(-1., floor(255.*.05*(1.-float(gl_InstanceID)/250.))/255.);
+        vColour = uSlowInk.rgb * uLight.y;
+        vStroke = vec2(-1., floor(255.*uSlowInk.a*(1.-float(gl_InstanceID)/250.))/255.);
         vec2 clip = vCanvas * (2. * scale) / landscape;
         if (uSize.y > uSize.x) clip = vec2(-clip.y, clip.x);
         gl_Position = vec4(clip,0.,1.);
@@ -74,7 +79,7 @@ void main() {
     vec4 area = bounds(i);
     vec2 centre = vec2(centres[i],area.x);
     vec3 corners = vec3(mask(aSite,i,area), mask(a,i,area), mask(b,i,area));
-    vMarkCoverage = vec3(mark(aSite,i,corners.x), mark(a,i,corners.y), mark(b,i,corners.z));
+    vMarkCoverage = vec3(mark(aSite,i,area), mark(a,i,area), mark(b,i,area));
     vBarycentric = vec3(0.);
     vBarycentric[corner] = 1.;
     vStroke = vec2(0.);
@@ -105,6 +110,7 @@ void main() {
         vColour = mix(vColour, cell.rgb*uLight.y, cell.a*coverage);
         vStroke = vec2(scale, uPalette[20].a*coverage);
     }
+    vCanvas *= cellToCanvas;
     vec2 clip = vCanvas * (2. * scale) / landscape;
     if (uSize.y > uSize.x) clip = vec2(-clip.y, clip.x);
     gl_Position = vec4(clip,0.,1.);

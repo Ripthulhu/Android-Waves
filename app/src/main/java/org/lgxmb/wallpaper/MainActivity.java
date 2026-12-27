@@ -1323,10 +1323,22 @@ public class MainActivity extends AppCompatActivity {
         slider.setMinimumHeight(dp(48));
         label.setLabelFor(slider.getId());
         label.setText(getString(labelFormat, getString(title), selected));
+        boolean brightness = WallpaperSettings.BRIGHTNESS.equals(key);
+        if (brightness) slider.addOnSliderTouchListener(new Slider.OnSliderTouchListener() {
+            @Override public void onStartTrackingTouch(Slider view) {
+                WallpaperSettings.brightnessTouchChanges = 0;
+            }
+            @Override public void onStopTrackingTouch(Slider view) {
+                WallpaperSettings.brightnessTouchChanges = -1;
+            }
+        });
         slider.addOnChangeListener((view, value, fromUser) -> {
             int amount = Math.round(value);
             label.setText(getString(labelFormat, getString(title), amount));
-            if (fromUser) preferences.edit().putInt(key, amount).apply();
+            if (!fromUser) return;
+            if (brightness && WallpaperSettings.brightnessTouchChanges >= 0)
+                WallpaperSettings.brightnessTouchChanges++;
+            preferences.edit().putInt(key, amount).apply();
         });
         row.addView(slider, fullWidth());
         helper(row, help);

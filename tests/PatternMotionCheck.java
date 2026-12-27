@@ -3,7 +3,6 @@ package org.lgxmb.wallpaper;
 public final class PatternMotionCheck {
     private static void longOrbits() {
         PatternMotion motion = new PatternMotion();
-        int[] stride = {115,172,172,229};
         for (double start : new double[]{65536, 3 * 86400, 30 * 86400, 2 * Math.PI / .0288}) {
             for (int i = -1; i < 144; i++) {
                 double t = start + i / 144.0;
@@ -11,53 +10,63 @@ public final class PatternMotionCheck {
                 assert Math.abs(Math.IEEEremainder(motion.ringAngle - t * .0288, 2 * Math.PI)) < 3e-7;
                 assert Math.abs(Math.IEEEremainder(motion.hatAngle - t * .026667, 2 * Math.PI)) < 3e-7;
                 assert Math.abs(Math.IEEEremainder(motion.snareWobble - t * 3.722, 2 * Math.PI)) < 3e-7;
-                for (int lane = 0; lane < 128; lane++) {
-                    // Reconstruct from the last launch, without accumulating float error.
-                    int n = (lane / 4) * stride[lane % 4] + lane % 4;
-                    n ^= n << 13;
-                    float seed = ((n * (n*n*15731 + 789221) + 1376312589) & 0x7fffffff) / 2147483648f;
-                    double step = .0166 * (.05 * (1.0-seed) + .094444 * seed);
-                    double period = 7 * Math.ceil((Math.ceil(1 / step) + 1) / 7);
-                    double age = t * 60 - period * Math.floor(t * 60 / period);
-                    double expected = age * step >= 1 ? 0 : age * step;
-                    assert Math.abs(motion.jumpPhase[lane] - expected) < 1e-7;
-                }
             }
         }
     }
 
     private static void outerJumps() {
         PatternMotion motion = new PatternMotion();
-        // The two captured rings share these ages at tick 3466. Check phase
-        // relative to each actual birth, independent of skipped launch slots.
-        int[] ages = {358,323,687,330,393,603,78,288,372,645};
+        MusicBands quiet = new MusicBands();
+        // Both captured rings at guest tick 3466, starting from the cold scene.
         double[] phases = {.46640906,.41420743,.74920648,.42693776,.38915738,
                 .84739774,.09323101,.27326038,.48896042,.92661494};
         // Changes in fitted radii between the two recorded meshes, in scene units.
         double[] s01 = {.104737,.266557,-.783189,.225711,.389565,-.769398,1.014639,.746124,.035410,-.807575};
         double[] s02 = {.104737,.266479,-.783218,.225742,.389616,-.769441,1.014622,.746139,.035466,-.807553};
         int[] stride = {115,172,172,229};
-        for (int i = 0; i < ages.length; i++) {
-            motion.sampleOrbits((ages[i] - 1) / 60.);
-            double before = Math.sin(Math.PI * motion.jumpPhase[i]);
-            motion.sampleOrbits(ages[i] / 60.);
+        motion.advanceAllseeing(3465. / 60, quiet);
+        float[] before = motion.jumpPhase.clone();
+        motion.advanceAllseeing(1. / 60, quiet);
+        for (int i = 0; i < phases.length; i++) {
             assert Math.abs(motion.jumpPhase[i] - phases[i]) < .00003;
             double seed = WaveSimulation.noiseFraction(i / 4 * stride[i % 4] + i % 4);
-            double delta = (130.5556 + 300*(1-seed)) * (Math.sin(Math.PI * motion.jumpPhase[i]) - before);
+            double delta = (130.5556 + 300*(1-seed)) * (Math.sin(Math.PI * motion.jumpPhase[i])
+                    - Math.sin(Math.PI * before[i]));
             assert Math.abs(delta - s01[i]) < .0003 && Math.abs(delta - s02[i]) < .0003;
         }
+        // Independent later GPU draw at tick 5177, radii recovered by affine fit.
+        motion.advanceAllseeing((5177 - 3466) / 60., quiet);
+        int[] lanes = {0, 1, 2, 7, 9, 25, 55, 57};
+        double[] radii = {1008.176836, 1037.137029, 1115.212987, 925.221600,
+                968.260122, 824.766483, 970.156222, 1205.284779};
+        for (int i = 0; i < lanes.length; i++) {
+            int j = lanes[i];
+            double seed = WaveSimulation.noiseFraction(j / 4 * stride[j % 4] + j % 4);
+            double radius = 800 + (130.5556 + 300*(1-seed)) * Math.sin(Math.PI * motion.jumpPhase[j]);
+            assert Math.abs(radius - radii[i]) < .07;
+        }
+        motion = new PatternMotion();
         float[] previous = new float[128];
         int[] launches = new int[128];
         for (int tick = 1; tick <= 5177; tick++) {
-            motion.sampleOrbits(tick / 60.);
+            motion.advanceAllseeing(.5 / 60., quiet);
+            float[] half = tick == 8 ? motion.jumpPhase.clone() : null;
+            motion.advanceAllseeing(.5 / 60., quiet);
+            int active = 0;
             for (int lane = 0; lane < previous.length; lane++) {
                 float phase = motion.jumpPhase[lane];
+                if (phase > 0) active++;
+                if (half != null) assert Math.abs(phase - 2*half[lane]) < 1e-7;
                 if (previous[lane] <= 1e-7f && phase > 1e-7f) {
                     assert (tick - 1) % 7 == 0 : "Launch outside the seven-tick grid";
                     launches[lane]++;
                 }
                 previous[lane] = phase;
             }
+            if (tick <= 7) assert active == 0;
+            if (tick == 8) assert active == 100;
+            if (tick == 15) assert active == 116;
+            if (tick == 22) assert active == 128;
         }
         for (int count : launches) assert count >= 5;
     }
@@ -88,6 +97,46 @@ public final class PatternMotionCheck {
         assert !input.heldInput && input.input(MusicBands.B,3) == 0;
         motion.advanceAllseeing(1.0 / 120, input);
         assert start > middle && middle > motion.turns[2] : "A held note reversed the bass ring";
+    }
+
+    private static void allseeingSnarePacket() {
+        int s = MusicBands.CANYON_LEVELS + 8 * MusicBands.S;
+        for (boolean sustained : new boolean[]{false, true}) {
+            MusicBands bands = new MusicBands();
+            PatternMotion motion = new PatternMotion();
+            MusicSnapshots history = new MusicSnapshots();
+            float[] packet = new float[MusicBands.SNAPSHOT_SIZE];
+            packet[s] = 1;
+            packet[s+7] = sustained ? 1 : 0;
+            history.record(848_000_000L, packet);
+            packet[s+7] = 1;
+            history.record(864_000_000L, packet);
+            packet[s+7] = sustained ? 1 : 0;
+            history.record(880_000_000L, packet);
+            bands.sampleInputs(history, 833_333_333L, 850_000_000L);
+            motion.advanceAllseeing(1.0/60, bands);
+            bands.sampleInputs(history, 850_000_000L, 866_666_667L);
+            motion.advanceAllseeing(1.0/60, bands);
+            assert motion.snareOpacity == .25f;
+            float orbit = motion.snareOrbit, turn = motion.snareTurn;
+            bands.sampleInputs(history, 866_666_667L, 875_000_000L);
+            assert bands.heldInput;
+            motion.advanceAllseeing(1.0/120, bands);
+            float midOrbit = motion.snareOrbit, midTurn = motion.snareTurn;
+            bands.sampleInputs(history, 866_666_667L, 883_333_333L);
+            motion.advanceAllseeing(1.0/120, bands);
+            assert Math.abs(midOrbit - (orbit + motion.snareOrbit) * .5f) < 1e-6f;
+            assert Math.abs(midTurn - (turn + motion.snareTurn) * .5f) < 1e-6f;
+            assert turn < midTurn && midTurn < motion.snareTurn : "A held S7 peak reversed the loops";
+        }
+    }
+
+    private static void allseeingSnareCurve() {
+        PatternMotion motion = new PatternMotion();
+        // A 10% S7 input maps to .028. Using .1 directly reverses the orbit.
+        motion.advanceAllseeing(1, note(MusicBands.S, 7, .1f));
+        assert Math.abs(motion.snareOrbit - .06045867) < 1e-6;
+        assert Math.abs(motion.snareTurn - .353856) < 1e-6;
     }
 
     private static void allseeingDirectControls() {
@@ -280,6 +329,8 @@ public final class PatternMotionCheck {
                 assert shown.alien.frame == tick && shown.displayCells == shown.alien;
                 assert java.util.Arrays.equals(original.turns, shown.turns);
                 assert java.util.Arrays.equals(original.hatPhase, shown.hatPhase);
+                for (int i = 0; i < original.jumpPhase.length; i++)
+                    assert Math.abs(original.jumpPhase[i] - shown.jumpPhase[i]) < 1e-6;
                 assert java.util.Arrays.equals(sites.x, shown.alien.x);
                 assert java.util.Arrays.equals(sites.y, shown.alien.y);
             }
@@ -300,18 +351,62 @@ public final class PatternMotionCheck {
 
     private static void alienSpeed() {
         MusicBands input = new MusicBands();
+        MusicBands quiet = new MusicBands();
         float[] signal = new float[MusicBands.SNAPSHOT_SIZE];
+        int[] notes = {1,1,7,2};
         for (int i = 0; i < 4; i++) {
-            int band = MusicBands.CANYON_LEVELS + i*8 + AlienCells.NOTE_BANDS[i];
+            int band = MusicBands.CANYON_LEVELS + i*8 + notes[i];
             for (float level : new float[]{Math.nextDown(.475f), .475f, Math.nextUp(.475f)}) {
-                AlienCells active = new AlienCells(), quiet = new AlienCells();
                 signal[band] = level;
                 input.advance(1f/60, signal);
-                active.step(input);
-                quiet.step(new MusicBands());
-                assert java.util.Arrays.equals(active.x, quiet.x) == (level <= .475f);
+                for (boolean background : new boolean[]{false,true}) {
+                    AlienCells active = new AlienCells(background), idle = new AlienCells(background);
+                    active.step(input);
+                    idle.step(quiet);
+                    assert java.util.Arrays.equals(active.x, idle.x) == (level <= .475f);
+                }
+            }
+            // A single rising edge drives the background from 10 to 25, with
+            // 21 ticks each for attack, hold and release. Hold starts on tick 21.
+            signal[band] = 1;
+            input.advance(1f/60, signal);
+            AlienCells slow = new AlienCells(true);
+            for (int tick = 1; tick <= 63; tick++) {
+                float actual = slow.advanceSpeed(tick == 1 ? input : quiet);
+                double t = Math.max(0, Math.min(1, Math.min(tick, 62-tick)/21.));
+                assert Math.abs(actual - (10 + 15*t*t*(3-2*t))) < .00001 : "Slow disks at tick " + tick;
             }
             signal[band] = 0;
+        }
+        PatternMotion full = new PatternMotion(), half = new PatternMotion();
+        for (int tick = 1; tick <= 63; tick++) {
+            MusicBands bands = tick == 1 ? input : quiet;
+            full.advanceAlien(1./60, bands);
+            half.advanceAlien(1./120, bands);
+            half.advanceAlien(1./120, bands);
+            assert java.util.Arrays.equals(full.displaySlowAlien.x, half.displaySlowAlien.x);
+            assert java.util.Arrays.equals(full.displaySlowAlien.y, half.displaySlowAlien.y);
+        }
+    }
+
+    private static void alienWidth() {
+        // Descending 0.125 Hz input from the live rule and the prior queued masks.
+        double seconds = 8 - Math.acos(1 - 2*.13485300540924072)/(Math.PI*.25);
+        float current = PatternMotion.alienWidthPhase(seconds);
+        float prior = PatternMotion.alienWidthPhase(seconds - 1./60);
+        assert Math.abs(50 + 70*current - 53.47558975) < .00001;
+        assert Math.abs(50 + 60*current - 52.97907639) < .00001;
+        assert Math.abs(50 + 70*prior - 53.69930649) < .00001;
+        assert Math.abs(50 + 60*prior - 53.17083359) < .00001;
+        float[] signal = new float[MusicBands.SNAPSHOT_SIZE];
+        MusicBands input = new MusicBands();
+        for (float level : new float[]{.05f,.1f,.15f,.2f,.75f}) {
+            signal[MusicBands.CANYON_LEVELS + MusicBands.B*8 + 7] = level;
+            input.advance(1f/60,signal);
+            PatternMotion motion = new PatternMotion();
+            motion.advanceAlien(4./60, input);
+            float expected = level <= .1f ? 0 : level >= .2f ? 1 : .5f;
+            assert Math.abs(motion.bassWidthAmount - expected) < .00001 : "Bass width at " + level;
         }
     }
 
@@ -359,11 +454,14 @@ public final class PatternMotionCheck {
         allseeingKick();
         allseeingHatTrigger();
         allseeingPacket();
+        allseeingSnarePacket();
+        allseeingSnareCurve();
         allseeingDirectControls();
         allseeingAccents();
         for (int hz : new int[]{30,60,90,120,144}) highRefresh(hz);
         alienFractionalRefresh();
         alienSpeed();
+        alienWidth();
         alienJunction();
         MusicBands quiet = new MusicBands();
         AlienCells sites = new AlienCells();

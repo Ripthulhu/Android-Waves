@@ -20,6 +20,7 @@ final class CanyonSpectrum {
     private float[][] lowPass;
     private int filterRate;
     private short[] playbackPcm = new short[0];
+    private short[] accentPcm = new short[0];
     private float playbackPeak;
     private long playbackTimeMs;
 
@@ -164,12 +165,23 @@ final class CanyonSpectrum {
         }
         double step = rate / 48_000.0;
         if (rate > 48_000 && rate != filterRate) {
-            // Limit the input to the analyzer's passband before discarding samples.
-            lowPass = makeLowPass(DOWNSAMPLE_PHASES, (int) Math.ceil(12 * step), 22_000.0 / rate);
+            // Use each ratio's exact phases. Rounding down to a fixed 32-phase
+            // grid can turn treble into a false bass pulse at fractional rates.
+            int phases = switch (rate) {
+                case 64_000 -> 3;
+                case 88_200 -> 80;
+                case 176_400 -> 40;
+                case 96_000, 192_000 -> 1;
+                default -> DOWNSAMPLE_PHASES;
+            };
+            // A half millisecond on each side keeps the 22 kHz filter's
+            // transition band below the analyzer's 24 kHz Nyquist limit.
+            lowPass = makeLowPass(phases, (int) Math.ceil(24 * step), 22_000.0 / rate);
             filterRate = rate;
         }
         boolean hasAddonBands = output.length >= MusicBands.SNAPSHOT_SIZE;
-        int earlierEnd = Math.max((int) Math.ceil(1 + (N - 1) * step), input.length - rate / 125);
+        int windowSize = (int) Math.ceil(1 + (N - 1) * step);
+        int earlierEnd = Math.max(windowSize, input.length - rate / 125);
         boolean useEarlier = recoverPeaks && earlierEnd < input.length;
         if (useEarlier) {
             // Short accents can land between the latest 512-sample windows of consecutive reads.
@@ -179,6 +191,63 @@ final class CanyonSpectrum {
         }
         transform(input, input.length, step, gain);
         measure(output, useEarlier);
+        if (recoverPeaks) recoverAccent(input, earlierEnd, windowSize, step, gain, output);
+    }
+
+    // Both Gaussian windows can put a short hit near a faint edge. Reserve
+    // one extra FFT for isolated hits with half the energy in just 2 ms.
+    private static int accentCenter(short[] input, int first, int width) {
+        if (width < 2 || width * 3 > input.length - first) return -1;
+        long total = 0, rolling = 0, peak = 0;
+        int end = first + width;
+        for (int i = first; i < input.length; i++) {
+            int square = input[i] * input[i];
+            total += square;
+            rolling += square;
+            if (i >= first + width) rolling -= input[i - width] * input[i - width];
+            if (rolling > peak) {
+                peak = rolling;
+                end = i + 1;
+            }
+        }
+        if (peak == 0 || peak * 2 < total) return -1;
+        long moment = 0;
+        for (int i = Math.max(first, end - width); i < end; i++)
+            moment += (long) i * input[i] * input[i];
+        int center = (int) ((moment + peak / 2) / peak);
+        // Skip fragments inside the half-millisecond fade at either cut edge.
+        return Math.min(center - first, input.length - 1 - center) < width / 4 ? -1 : center;
+    }
+
+    private void recoverAccent(short[] input, int earlierEnd, int count, double step, float gain, float[] output) {
+        // Stay inside the original windows so the shift never replays an old hit.
+        int first = earlierEnd - count;
+        int width = (int) (96 * step);
+        int center = accentCenter(input, first, width);
+        if (center < 0) return;
+        int tail = (int) Math.round(255 * step);
+        int latest = input.length < count ? input.length / 2 : input.length - 1 - tail;
+        int earliest = latest - Math.max(0, input.length - earlierEnd);
+        if (Math.min(Math.abs(earliest - center), Math.abs(latest - center)) < width / 2) return;
+        if (accentPcm.length != count) accentPcm = new short[count];
+        int shift = count - 1 - tail - center;
+        int from = Math.max(first, -shift), to = from + shift;
+        int length = Math.min(input.length - from, count - to);
+        System.arraycopy(input, from, accentPcm, to, length);
+        // Fade partial captures into padding over 0.5 ms to avoid a hard step.
+        int fade = (int) (24 * step);
+        for (int i = 0; i < fade; i++) {
+            float t = (float) i / fade;
+            t = t * t * (3 - 2 * t);
+            if (to > 0) accentPcm[to + i] = (short) (accentPcm[to + i] * t);
+            if (to + length < count)
+                accentPcm[to + length - 1 - i] = (short) (accentPcm[to + length - 1 - i] * t);
+        }
+        transform(accentPcm, count, step, gain);
+        Arrays.fill(accentPcm, (short) 0);
+        measure(earlier, false);
+        for (int i = 0; i < Math.min(output.length, earlier.length); i++)
+            output[i] = Math.max(output[i], earlier[i]);
     }
 
     private void measure(float[] output, boolean useEarlier) {
@@ -210,6 +279,7 @@ final class CanyonSpectrum {
             float sample;
             if (step == 1) sample = input[end - count + i];
             else if (step == 44_100 / 48_000.0) sample = CdFilter.sample(input, end, count - 1 - i);
+            else if (step == 32_000 / 48_000.0) sample = RadioFilter.sample(input, end, count - 1 - i);
             else sample = resample(input, end, Math.min(end - 1, start + i * step), step);
             int position = padding + i;
             real[reverse[position]] = sample * window[position] / 32768;
@@ -245,6 +315,16 @@ final class CanyonSpectrum {
             magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) * scale;
     }
 
+    // 32 -> 48 kHz has just three phases. Cubic interpolation creates
+    // a second ridge at 32 kHz minus the original treble frequency.
+    private static final class RadioFilter {
+        private static final float[][] TAPS = makeLowPass(3, 24, .5);
+
+        static float sample(short[] input, int end, int samplesBack) {
+            return upsample(input, end, samplesBack * 2, TAPS);
+        }
+    }
+
     // 44.1 -> 48 kHz advances by 147/160 of a source sample. Cache the exact
     // phases on first use so switching routes never rebuilds this filter.
     private static final class CdFilter {
@@ -252,19 +332,27 @@ final class CanyonSpectrum {
         private static final float[][] TAPS = makeLowPass(PHASES, 24, .5);
 
         static float sample(short[] input, int end, int samplesBack) {
-            // Count back from the newest sample, including on short captures.
-            int distance = samplesBack * 147;
-            int index = end - 1 - distance / PHASES;
-            int phase = distance % PHASES;
-            if (phase == 0) return input[index];
-            return filteredSample(input, end, index - 1, TAPS[PHASES - phase]);
+            return upsample(input, end, samplesBack * 147, TAPS);
         }
+    }
+
+    private static float upsample(short[] input, int end, int distance, float[][] taps) {
+        // Count back from the newest sample, including on short captures.
+        int index = end - 1 - distance / taps.length;
+        int phase = distance % taps.length;
+        if (phase == 0) return input[index];
+        return filteredSample(input, end, index - 1, taps[taps.length - phase]);
     }
 
     private float resample(short[] input, int end, double at, double step) {
         int index = (int) at;
         if (step > 1) {
-            int phase = (int) (DOWNSAMPLE_PHASES * (at - index));
+            int phase = (int) (lowPass.length * (at - index) + .5);
+            if (phase == lowPass.length) {
+                index++;
+                phase = 0;
+            }
+            if (phase == 0) return symmetricSample(input, end, index, lowPass[0]);
             return filteredSample(input, end, index, lowPass[phase]);
         }
         int b = input[index];
@@ -295,6 +383,21 @@ final class CanyonSpectrum {
             for (int i = 0; i < taps.length; i++) taps[i] /= (float) sum;
         }
         return filter;
+    }
+
+    // Integer phases are symmetric. Pair samples before multiplying so 96
+    // and 192 kHz keep the same multiply count as the shorter filter.
+    private static float symmetricSample(short[] input, int end, int index, float[] taps) {
+        int radius = taps.length / 2;
+        float sample = input[index] * taps[radius];
+        if (index >= radius && index + radius < end) {
+            for (int i = 1; i < radius; i++)
+                sample += (input[index - i] + input[index + i]) * taps[radius - i];
+        } else {
+            for (int i = 1; i < radius; i++)
+                sample += (input[Math.max(0, index - i)] + input[Math.min(end - 1, index + i)]) * taps[radius - i];
+        }
+        return sample;
     }
 
     private static float filteredSample(short[] input, int end, int index, float[] taps) {

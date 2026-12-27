@@ -18,6 +18,7 @@ final class PatternMotion {
     float dotScale, dotTint, dotSnap, ballOpacity;
     private final MusicEnvelope snare = new MusicEnvelope(), snareSpin = new MusicEnvelope();
     private double tickSnareOrbit, tickSnareTurn;
+    private float lastS7, sustainedS7;
     float snareOpacity, snareOrbit, snareTurn, snareWobble;
     // The two H5 layers share 21 positions for each of three outline sizes.
     static final int BALLS = 3 * 21;
@@ -50,7 +51,8 @@ final class PatternMotion {
     private static final float[] HAT_STEP = new float[512];
     private static final int LAUNCH_INTERVAL = 7;
     private static final double[] JUMP_STEP = new double[128];
-    private static final int[] JUMP_PERIOD = new int[JUMP_STEP.length];
+    private final int[] jumpAge = new int[JUMP_STEP.length];
+    private long jumpTick;
     final float[] jumpPhase = new float[JUMP_STEP.length];
     float ringAngle, hatAngle;
     static {
@@ -67,10 +69,6 @@ final class PatternMotion {
             HAT_STEP[i] = .0166f * (.044444f + seed * (.061111f - .044444f));
             if (i < JUMP_STEP.length) {
                 JUMP_STEP[i] = .0166 * (.05 + WaveSimulation.noiseFraction(counter) * (.094444 - .05));
-                // Both outer rings launch on a seven-update grid. A landing must finish
-                // before the next launch, even when it coincides with a launch tick.
-                int flight = (int) Math.ceil(1 / JUMP_STEP[i]);
-                JUMP_PERIOD[i] = (flight / LAUNCH_INTERVAL + 1) * LAUNCH_INTERVAL;
             }
         }
     }
@@ -89,16 +87,32 @@ final class PatternMotion {
         }
     }
 
-    // s01 uses all 128 lanes, s02 reuses the first 120. Keep elapsed time in double precision.
     void sampleOrbits(double seconds) {
         ringAngle = (float) ((seconds * .0288) % (2 * Math.PI));
         hatAngle = (float) ((seconds * .026667) % (2 * Math.PI));
         snareWobble = (float) ((seconds * 3.722) % (2 * Math.PI));
-        double ticks = seconds * 60;
-        for (int i = 0; i < jumpPhase.length; i++) {
-            double phase = (ticks % JUMP_PERIOD[i]) * JUMP_STEP[i];
-            jumpPhase[i] = phase >= 1 ? 0 : (float) phase;
+    }
+
+    // s01 has 128 lanes and s02 shares the first 120. At each seven-tick
+    // slot, resting dots have a 70% chance to arm for the following tick.
+    // The spawn seed uses the batch + lane, distinct from the height seed.
+    private void sampleOuterJumps(float phase) {
+        boolean slot = (jumpTick + 1) % LAUNCH_INTERVAL == 0;
+        for (int i = 0; i < jumpAge.length; i++) {
+            int age = jumpAge[i];
+            // -1 marks an armed dot. A landing on a launch slot cannot rearm.
+            if (age == 0) {
+                if (phase == 1 && slot && WaveSimulation.noiseFraction(
+                        57 * (int) (jumpTick + 1) + i / 4 + i % 4) > .3f) jumpAge[i] = -1;
+                jumpPhase[i] = 0;
+                continue;
+            }
+            if (age < 0) age = 0;
+            double value = (age + (double) phase) * JUMP_STEP[i];
+            jumpPhase[i] = value >= 1 ? 0 : (float) value;
+            if (phase == 1) jumpAge[i] = value >= 1 ? 0 : age + 1;
         }
+        if (phase == 1) jumpTick++;
     }
 
     void sampleBalls(double seconds, int width, int height) {
@@ -126,6 +140,7 @@ final class PatternMotion {
 
     // Sample the partial turn directly, so crossing 2π never spins a layer backwards.
     private void sampleAllseeing(MusicBands bands, float phase) {
+        sampleOuterJumps(phase);
         boolean commit = phase == 1;
         float hat = Math.min(1, bands.input(MusicBands.H,7) / .3f);
         boolean spawn = (commit ? hatTrigger : scratch.copyFrom(hatTrigger))
@@ -171,7 +186,18 @@ final class PatternMotion {
         ballOpacity = .66f * balls;
         snareOpacity = .25f * drum;
         // S2 eases into a faster counter-rotation. S7 can drive it directly.
-        spin += (1 - spin) * bands.input(MusicBands.S,7);
+        float direct = bands.input(MusicBands.S,7);
+        // Preview the part common to consecutive ticks. Reusing an isolated
+        // peak here can move the loop beyond its next committed rotation.
+        if (commit) {
+            sustainedS7 = Math.min(lastS7, direct);
+            lastS7 = direct;
+        } else if (held) {
+            direct = Math.min(direct, sustainedS7);
+        }
+        // The one-tick LINEAR rule still applies the native output curve.
+        direct = direct * direct * (3 - 2 * direct);
+        spin += (1 - spin) * direct;
         double orbit = (tickSnareOrbit + .016 * (.1 - 1.322222 * spin) * phase) % (2 * Math.PI);
         double turn = (tickSnareTurn + .016 * (.3 + 2.45 * spin) * phase) % (2 * Math.PI);
         snareOrbit = (float) orbit;
@@ -242,6 +268,11 @@ final class PatternMotion {
         }
     }
 
+    static float alienWidthPhase(double seconds) {
+        float t = (float) (.5 - .5*Math.cos(seconds * Math.PI * .25));
+        return t*t*(3 - 2*t);
+    }
+
     private void sampleAlien(MusicBands bands, float phase) {
         for (int i = 0; i < 4; i++) {
             spreads[i] = sample(alienSpread[i], bands.input(i,1), i == MusicBands.S ? 5 : 1, 60, MusicEnvelope.LINEAR, phase);
@@ -252,6 +283,7 @@ final class PatternMotion {
             dotRadii[i] = 3 + dot * (DOT_TARGETS[i] - 3);
             slowDotRadii[i] = 3 + dot * (SLOW_DOT_TARGETS[i] - 3);
         }
-        bassWidthAmount = sample(bassWidth, bands.input(MusicBands.B,7), 1, 30, MusicEnvelope.BACK, phase);
+        float amount = Math.max(0, Math.min(1, (bands.input(MusicBands.B,7) - .1f) / .1f));
+        bassWidthAmount = sample(bassWidth, amount, 1, 30, MusicEnvelope.BACK, phase);
     }
 }

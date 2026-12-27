@@ -10,12 +10,18 @@ final class SceneProjection {
         return NATIVE_ASPECT * height / width;
     }
 
-    // On the 128 grid the longest diagonal across a shoulder spans .078 in
-    // clip space. Above a pixel of chord error, warp the finished sheet so
-    // grazing triangles can't fold over one another. Keep the phone path exact.
     static float waveSampleFit(int width, int height) {
+        return waveSampleFit(width, height, 128, true);
+    }
+
+    // The seed's largest midpoint errors fit effective spans of .078 and .153.
+    // Keep the existing 128 rule for all grids. At native resolution also fit
+    // the finished coarse sheet when its estimated chord error exceeds 2 pixels.
+    // Reduced targets showed extra shimmer from resampling in the phone replay.
+    static float waveSampleFit(int width, int height, int grid, boolean nativeSize) {
         float extra = width - NATIVE_ASPECT * height;
-        return extra * .078f * .078f > 4 ? Math.max(0, 1 - scaleX(width, height)) : 0;
+        boolean coarse = grid == 64 && nativeSize && extra * .153f * .153f > 8;
+        return coarse || extra * .078f * .078f > 4 ? Math.max(0, 1 - scaleX(width, height)) : 0;
     }
 
     // Blur kernels are calibrated on the 16:9 camera. A wider desktop adds

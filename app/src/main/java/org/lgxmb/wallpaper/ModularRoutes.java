@@ -7,22 +7,38 @@ import java.nio.FloatBuffer;
 final class ModularRoutes {
     static final int[] FIRST_BAR = {0, 149, 257, 386, 495, 644};
 
+    // Publish the complete lookup together when a renderer loads the common layout.
+    private static volatile int[][] members = new int[FIRST_BAR[5]][];
+    static int[] members(int firstBar) { return members[firstBar]; }
+
     // Three RGBA texels per bar. Store the nearest fully played endpoint in
     // the spare Z channel so every bar in an entering group travels together.
     static void prepareGroups(FloatBuffer rows) {
+        int[][] byFirst = new int[FIRST_BAR[5]][];
         float[] nearest = new float[128];
         for (int layer = 0; layer < FIRST_BAR.length-1; layer++) {
             int first = FIRST_BAR[layer]*12, end = FIRST_BAR[layer+1]*12;
+            int[] counts = new int[128];
+            int[][] bars = new int[128][];
             java.util.Arrays.fill(nearest, Float.POSITIVE_INFINITY);
             for (int i=first; i<end; i+=12) {
                 int group = (int)rows.get(i+7);
+                counts[group]++;
                 float offset = rows.get(i+8);
                 int side = offset > 0 ? 2 : 3;
                 float cap = Math.max(rows.get(i+side), rows.get(i+side+2));
                 nearest[group] = Math.min(nearest[group], Math.abs(rows.get(i)+offset)-cap);
             }
-            for (int i=first; i<end; i+=12) rows.put(i+10, nearest[(int)rows.get(i+7)]);
+            // Some groups have noncontiguous members. Preserve the layout's bar order.
+            for (int i=end-12; i>=first; i-=12) {
+                int group = (int)rows.get(i+7);
+                rows.put(i+10, nearest[group]);
+                if (bars[group] == null) bars[group] = new int[counts[group]];
+                bars[group][--counts[group]] = i/12;
+                if (counts[group] == 0) byFirst[i/12] = bars[group];
+            }
         }
+        members = byFirst;
     }
 
     static final short[][] CONNECTIONS = {

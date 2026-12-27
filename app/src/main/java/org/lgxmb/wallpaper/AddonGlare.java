@@ -18,9 +18,13 @@ final class AddonGlare {
             };
         }
 
+        boolean transposeSeed(int width, int height) {
+            return width < height && (this == ROTATED || this == BRUSHES);
+        }
+
         int filterExtent(int width, int height) {
             // These two scenes rotate the landscape canvas, including its blur radii.
-            if (width < height && (this == ROTATED || this == BRUSHES))
+            if (transposeSeed(width, height))
                 return SceneProjection.filterExtent(height, width);
             return SceneProjection.filterExtent(width, height);
         }
@@ -85,6 +89,7 @@ final class AddonGlare {
     private final int format;
     private int width, height;
     private Profile lastProfile;
+    private int blurRadius;
 
     AddonGlare(WaveRenderer renderer, AssetManager assets, WaveRenderer.Program copy, int format) throws Exception {
         this.format = format;
@@ -109,7 +114,9 @@ final class AddonGlare {
             height = source.height;
         }
         int extent = type.filterExtent(width, height);
-        Pyramid pyramid = extent == SceneProjection.filterExtent(width, height) ? normal : rotated;
+        // Short portraits can share a filter extent but need different first-pass shapes.
+        boolean transpose = type.transposeSeed(width, height);
+        Pyramid pyramid = transpose ? rotated : normal;
         WaveRenderer.Target[] levels = pyramid.levels, rows = pyramid.rows;
         float fit = Math.min(1f, 512f / extent);
         // The console's first scale is 512 x 256 on a 1920 x 1080 scene.
@@ -129,15 +136,29 @@ final class AddonGlare {
             }
         }
         if (pyramid.horizontalSeeds[p.first] == null)
-            pyramid.horizontalSeeds[p.first] = new WaveRenderer.Target(levels[p.first].width, height, format);
+            pyramid.horizontalSeeds[p.first] = transpose
+                    ? new WaveRenderer.Target(width, levels[p.first].height, format)
+                    : new WaveRenderer.Target(levels[p.first].width, height, format);
         return pyramid;
     }
 
     static int kernel(float[] weights, int channel, float sigma) {
-        int radius = Math.min(7, (int)(sigma * 2.5f));
+        return kernel(weights, channel, sigma, false);
+    }
+
+    static int kernel(float[] weights, int channel, float sigma, boolean animated) {
+        // The console uses floor(3 sigma) taps including the centre on each side.
+        float span = 3 * sigma;
+        int next = Math.max(1, (int) span);
+        // Fade in the new outer pair near each boundary during a continuous wave blend.
+        // None of the captured profiles needs a fractional pair.
+        float fade = animated && next < 8 ? Math.max(0, 1 - 4 * (next + 1 - span)) : 0;
+        fade *= fade * (3 - 2 * fade);
+        int radius = Math.min(7, fade > 0 ? next : next - 1);
         float total = 0;
         for (int i = 0; i < 8; i++) {
             float value = i <= radius ? (float)Math.exp(-.5 * i * i / (sigma * sigma)) : 0;
+            if (i == next) value *= fade;
             weights[3*i + channel] = value;
             total += i == 0 ? value : 2 * value;
         }
@@ -187,11 +208,14 @@ final class AddonGlare {
             seed.f3("uBrushBackground", (sky >> 16) * scale, (sky >> 8 & 255) * scale, (sky & 255) * scale);
         }
         seed.f("uThreshold", gaia ? threshold : threshold * white);
+        // The threshold follows the landscape canvas X reduction, even on a portrait screen.
+        boolean transpose = source.transposeSeed(width, height);
+        seed.i("uTranspose", transpose ? 1 : 0);
         seed.i("uHorizontal", 1);
-        seed.f("uFootprint", (float) width / horizontal.width);
+        seed.f("uFootprint", transpose ? (float) height / horizontal.height : (float) width / horizontal.width);
         draw(scene.texture, horizontal);
         seed.i("uHorizontal", 0);
-        seed.f("uFootprint", (float) height / first.height);
+        seed.f("uFootprint", transpose ? (float) width / first.width : (float) height / first.height);
         draw(horizontal.texture, first);
 
         // Build the reduced images from the unblurred seed. Each size has its own pair of filters.
@@ -206,22 +230,29 @@ final class AddonGlare {
             }
             draw(from.texture, to);
         }
-        blur.use();
-        blur.i("uBounded", gaia ? 1 : 0);
-        if (lastProfile != p) {
+        boolean changed = lastProfile != p;
+        if (changed) {
             int r = kernel(filterWeights, 0, p.redRadius);
             int g = kernel(filterWeights, 1, p.greenRadius);
             int b = kernel(filterWeights, 2, p.blueRadius);
-            glUniform3fv(blur.location("uWeight[0]"), 8, filterWeights, 0);
-            blur.i("uRadius", Math.max(r, Math.max(g,b)));
+            blurRadius = Math.max(r, Math.max(g, b));
             lastProfile = p;
         }
-        for (int i = p.first; i < p.first + p.count; i++) {
-            WaveRenderer.Target target = levels[i];
-            blur.f2("uStep", 1f / target.width, 0);
-            draw(target.texture, rows[i]);
-            blur.f2("uStep", 0, 1f / target.height);
-            draw(rows[i].texture, target);
+        // A centre-only kernel leaves every reduced image unchanged (Gaia 4 and 4a).
+        if (blurRadius > 0) {
+            blur.use();
+            if (changed) {
+                glUniform3fv(blur.location("uWeight[0]"), 8, filterWeights, 0);
+                blur.i("uRadius", blurRadius);
+            }
+            blur.i("uBounded", gaia ? 1 : 0);
+            for (int i = p.first; i < p.first + p.count; i++) {
+                WaveRenderer.Target target = levels[i];
+                blur.f2("uStep", 1f / target.width, 0);
+                draw(target.texture, rows[i]);
+                blur.f2("uStep", 0, 1f / target.height);
+                draw(rows[i].texture, target);
+            }
         }
         sum.use();
         sum.i("uCount", p.count);

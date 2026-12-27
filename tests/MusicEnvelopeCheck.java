@@ -32,6 +32,7 @@ public final class MusicEnvelopeCheck {
         checkCrossings();
         checkFibreRelease();
         checkRetriggerAndPreview();
+        checkRenewedFibreHold();
         for (int hz : new int[]{30, 60, 120}) {
             MusicEnvelope envelope = new MusicEnvelope();
             float value = 0;
@@ -48,7 +49,10 @@ public final class MusicEnvelopeCheck {
             for (float sample : new float[]{below, .95f, above, .95f, below})
                 assert rule.trigger(sample, edge, 1, 1, 1) == 0 : "Touching the threshold fired " + edge;
             assert rule.trigger(above, edge, 1, 1, 1) == (edge == MusicEnvelope.FALLING ? 0 : 1);
+            // A one-tick attack also enters the hold on the qualifying edge.
+            assert rule.trigger(above, edge, 1, 1, 1) == (edge == MusicEnvelope.FALLING ? 0 : 1);
             assert rule.trigger(above, edge, 1, 1, 1) == 0 : "Repeated high";
+            assert rule.trigger(below, edge, 1, 1, 1) == (edge == MusicEnvelope.RISING ? 0 : 1);
             assert rule.trigger(below, edge, 1, 1, 1) == (edge == MusicEnvelope.RISING ? 0 : 1);
             assert rule.trigger(below, edge, 1, 1, 1) == 0 : "Repeated low";
         }
@@ -78,8 +82,8 @@ public final class MusicEnvelopeCheck {
     private static void checkRetriggerAndPreview() {
         MusicEnvelope rule = new MusicEnvelope(), preview = new MusicEnvelope();
         // A falling edge during hold renews it. Previewing that edge must leave the live rule intact.
-        float[] input = {1, 1, 1, 0, 0, 0, 0, 0, 0};
-        float[] expected = {.5f, 1, 1, 1, 1, 1, 1, .5f, 0};
+        float[] input = {1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+        float[] expected = {.5f, 1, 1, 1, 1, 1, 1, 1, 1, .5f, 0};
         for (int i = 0; i < input.length; i++) {
             float before = rule.value();
             assert preview.copyFrom(rule).trigger(input[i], false, 2, 4, 2, MusicEnvelope.BOTH) == expected[i] : i;
@@ -89,6 +93,23 @@ public final class MusicEnvelopeCheck {
         assert rule.trigger(1, MusicEnvelope.FALLING, 1, 0, 0) == 0;
         assert preview.copyFrom(rule).trigger(0, MusicEnvelope.FALLING, 1, 0, 0, MusicEnvelope.BOTH) == 1;
         assert rule.value() == 0;
+    }
+
+    private static void checkRenewedFibreHold() {
+        MusicEnvelope rule = new MusicEnvelope(), preview = new MusicEnvelope();
+        // A falling edge on tick 88 reproduces 0x34356800 on tick 115, with position 1.7848575.
+        for (int tick = 1; tick <= 115; tick++) {
+            rule.trigger(tick < 88 ? 1 : .038403127f, false, 11.123098f, 21.659996f, 19.440002f);
+        }
+        for (int tick = 1; tick <= 52; tick++) {
+            float predicted = preview.copyFrom(rule).trigger(1, false, 11.123098f, 21.659996f, 19.440002f);
+            float actual = rule.trigger(1, false, 11.123098f, 21.659996f, 19.440002f);
+            assert actual == predicted;
+            if (tick <= 32) assert actual == 1 : tick;
+            if (tick == 33) assert actual < 1 : tick;
+            if (tick == 37) assert Math.abs(actual - .835571289f) < 1e-6f : actual;
+            if (tick == 52) assert actual == 0 : tick;
+        }
     }
 
     private static void checkRelease(int mode, int attack, int[] samples, float[] expected) {

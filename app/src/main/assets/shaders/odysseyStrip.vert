@@ -81,9 +81,11 @@ void main() {
         float span = columns*width*width + (columns-1.)*grid.z + float(uGrid.y-1)*uGaps.x;
         float cell = span / columns;
         float mini = (cell-grid.z) / float(uGrid.y);
-        width = max(0., mini-uGaps.x);
+        // Some B6 and H6 pulse shoulders are reversed. Use their signed span for the centre.
+        width = mini-uGaps.x;
         x = -.5*span + (random01(seed)-.5)*spread + float(column)*cell
           + float(lane % uGrid.y)*mini + .5*(grid.z+width);
+        width = abs(width);
         x2 = x;
         z += float(row) * birth.w / float(uGrid.z);
         z2 = z + max(0., birth.w / float(uGrid.z) - uGaps.y);

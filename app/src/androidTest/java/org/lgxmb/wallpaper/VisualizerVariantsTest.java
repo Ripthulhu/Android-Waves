@@ -14,6 +14,7 @@ import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -189,8 +190,11 @@ public final class VisualizerVariantsTest {
         renderer.drawFrame(0, 0, levels);
         Field field = WaveRenderer.class.getDeclaredField("waveTarget");
         field.setAccessible(true);
-        WaveRenderer.Target wave = (WaveRenderer.Target) field.get(renderer);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, wave.framebuffer);
+        return targetPixels((WaveRenderer.Target) field.get(renderer), width, height);
+    }
+
+    private static byte[] targetPixels(WaveRenderer.Target target, int width, int height) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -226,6 +230,38 @@ public final class VisualizerVariantsTest {
         }
     }
 
+    @Test public void seasonalFadeBlendsFromTheSameSnapshotEveryFrame() throws Exception {
+        long midnight = new GregorianCalendar(2026, Calendar.AUGUST, 10, 0, 0).getTimeInMillis();
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        try {
+            prefs.edit().putInt(WallpaperSettings.COLOUR_MONTH, 0).putInt(WallpaperSettings.TIME_MODE, 1).apply();
+            renderer.applySettings(WallpaperSettings.read(prefs));
+            Field field = WaveRenderer.class.getDeclaredField("monthlyTarget");
+            field.setAccessible(true);
+            byte[][] frames = new byte[5][];
+            for (int i = 0; i <= 4; i++) {
+                renderer.updateBackgroundMillis(midnight + (i == 0 ? -1 : i * 250));
+                frames[i] = targetPixels((WaveRenderer.Target) field.get(renderer), 64, 32);
+            }
+            int contrast = 0;
+            float error = 0;
+            for (int p = 0; p < frames[0].length; p++) {
+                if (p % 4 == 3) continue;
+                int start = frames[0][p] & 255, delta = (frames[4][p] & 255) - start;
+                contrast = Math.max(contrast, Math.abs(delta));
+                for (int i = 1; i < 4; i++) {
+                    float t = i * .25f;
+                    float expected = start + delta * t * t * (3 - 2 * t);
+                    error = Math.max(error, Math.abs((frames[i][p] & 255) - expected));
+                }
+            }
+            assertTrue("Expected a visible seasonal change, got " + contrast, contrast > 4);
+            assertTrue("Largest channel error during fade: " + error, error <= 2);
+        } finally {
+            renderer.release();
+        }
+    }
+
     @Test public void fixedLightingCachesSeasonalAndPurpleBackdrops() {
         WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
         long january = new GregorianCalendar(2026, Calendar.JANUARY, 31, 23, 59, 58).getTimeInMillis() / 1000;
@@ -240,6 +276,10 @@ public final class VisualizerVariantsTest {
             assertFalse(backdropDrawn(renderer, january + 1, query[0]));
             assertFalse(drewSamples(query[0], renderer::updateMusicBackground));
             assertTrue("New month", backdropDrawn(renderer, january + 2, query[0]));
+            assertTrue("Snapshot blends for one second", drewSamples(query[0],
+                    () -> renderer.updateBackgroundMillis((january + 2) * 1000 + 400)));
+            assertTrue("Complete the fade", backdropDrawn(renderer, january + 3, query[0]));
+            assertFalse("Fixed light returns to cached colour", backdropDrawn(renderer, january + 4, query[0]));
             assertTrue("Same blend, different month after resume", backdropDrawn(renderer, march, query[0]));
             assertTrue("Next day's blend", backdropDrawn(renderer, march + 86400, query[0]));
             assertFalse("Purple only follows the light", drewSamples(query[0], renderer::updateMusicBackground));
@@ -647,6 +687,35 @@ public final class VisualizerVariantsTest {
         }
         assertEquals(33, total);
         assertTrue(failures.toString(), failures.isEmpty());
+    }
+
+    @Test public void canyonStripPairsPreserveEveryTriangleAndDiagonal() {
+        for (int width : new int[]{128, 255}) {
+            ShortBuffer mesh = CanyonRenderer.terrainStrips(width);
+            int stride = CanyonRenderer.stripIndices(width);
+            assertEquals(254 * stride, mesh.remaining());
+            boolean[] seen = new boolean[2 * (width - 1) * 254];
+            int a = 0, b = 0, count = 0;
+            for (int i = 0; mesh.hasRemaining(); i++) {
+                int c = mesh.get() & 0xffff;
+                if (a != b && b != c && a != c) {
+                    boolean upper = (i & 1) != 0;
+                    int corner = upper ? a : a - width;
+                    int x = corner % width, z = corner / width;
+                    if (x >= width - 1 || z / 2 != i / (2 * stride)
+                            || b != corner + (upper ? width : 1)
+                            || c != corner + (upper ? 1 : width + 1))
+                        throw new AssertionError("Unexpected triangle at index " + i);
+                    int face = 2 * (z * (width - 1) + x) + (upper ? 0 : 1);
+                    if (seen[face]) throw new AssertionError("Duplicate face " + face);
+                    seen[face] = true;
+                    count++;
+                }
+                a = b;
+                b = c;
+            }
+            assertEquals(seen.length, count);
+        }
     }
 
     @Test public void canyonRotatingTrailsAndSkyKeepTheirLandscapeFraming() throws Exception {

@@ -211,7 +211,11 @@ function checkWaveProjection(gl, program, target, shaders, material) {
                 const px = w/2 + offset, py = 216 + 180*y;
                 const taper = Math.min(1, 5*(1-Math.abs(x))) * Math.min(1, 5*(1-2*Math.abs(y)));
                 // The normal has length step²/2. Light is proportional to z / distance².
-                const expected = 3.4 * .2 * .5 * .5 * taper / (x*x+y*y+.25);
+                // Compare against the captured 4096-entry two-channel light encoding.
+                const light = .2 * .5 * .5 * taper / (x*x+y*y+.25);
+                const lookup = Math.floor(light*4096) * (128/4095);
+                const low = Math.floor((lookup%1)*255/4), high = Math.floor(Math.floor(lookup)*255/64);
+                const expected = 3.4 * (low/32 + high/2) / 255;
                 const rgba = new Float32Array(4);
                 gl.readPixels(px, py, 1, 1, gl.RGBA, gl.FLOAT, rgba);
                 if (!rgba.every(c => Math.abs(c-expected) < .005))
@@ -260,11 +264,13 @@ function checkWaveProjection(gl, program, target, shaders, material) {
 function checkHomeWaves(gl, program, target, shaders) {
     const fullscreen = shaders['fullscreenVertex.vert'];
     const lightVertex = fullscreen.replace('void main()', `
-        uniform float testLight;
+        uniform float testLight, testSpan;
         out highp vec4 vLightParams;
         out mediump float vEdge;
         out highp float vSourceClipX;
-        void main()`).replace('vUV=p;', 'vLightParams=vec4(testLight,0.,.5,.5); vEdge=1.; vSourceClipX=0.;');
+        void main()`).replace('vUV=p;', `
+            float u=(128.5+(p.y*32.-16.5)*testSpan)/512.;
+            vLightParams=vec4(testLight,0.,u,.5); vEdge=1.; vSourceClipX=0.;`);
     const wave = program(lightVertex, shaders['waveFragment.frag']);
     const width = 64, height = 32;
     const scene = target(width, height, gl.RGBA16F);
@@ -287,6 +293,26 @@ function checkHomeWaves(gl, program, target, shaders) {
     gl.uniform3f(wave('uWave'), 1, .6, .3);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 14, width, 4);
+    // Sample a quadratic highlight at its crest. The average over one
+    // pixel is 1 - span²/(12*8²). Very steep folds use the centre value.
+    const ridge = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, ridge);
+    const curve = Uint8Array.from({length:512}, (_,i) =>
+        Math.round(255*Math.max(0, 1-((i-128)/8)**2)));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 512, 1, 0, gl.RED, gl.UNSIGNED_BYTE, curve);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.uniform1f(wave('testLight'), .25);
+    for (const span of [12, -12, 28, 96, 0]) {
+        gl.uniform1f(wave('testSpan'), span);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const coverage = read(32, 16)[3];
+        const expected = 3.4*.25*(Math.abs(span)>=28 ? 1 : 1-span*span/(12*64));
+        if (!(Math.abs(coverage-expected)<.012))
+            throw Error('Wave highlight span '+span+' returned '+coverage+', expected '+expected);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, material.texture);
+    gl.deleteTexture(ridge);
     let previous = 0;
     for (const light of [.085, .115, .145, .5]) {
         gl.uniform1f(wave('testLight'), light);

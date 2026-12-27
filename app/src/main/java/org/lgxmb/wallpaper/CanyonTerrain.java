@@ -99,7 +99,8 @@ final class CanyonTerrain {
         // A preset can change the texture scale mid-flight. Only new travel uses the new scale.
         double position = committed + fraction;
         double scale = Float.isNaN(lastDetailScale) ? detailScale : .5 * (lastDetailScale + (double) detailScale);
-        detailPhase = (detailPhase + (position - lastDetailPosition) * scale / SIZE) % 1.;
+        // Both material axes span 127 intervals. Keep V continuous across the 128-row ring.
+        detailPhase = (detailPhase + (position - lastDetailPosition) * scale / (SIZE - 1)) % 1.;
         lastDetailPosition = position;
         lastDetailScale = detailScale;
     }
@@ -133,7 +134,8 @@ final class CanyonTerrain {
         if (audible) lastSignal = committed;
         seedFade = start ? 0 : Math.min(1, seedFade + 3 * (float) elapsed);
         peak = Math.max(peak, 1);
-        if (start || seedPosition < SIZE) seedHistory((float) elapsed, peak, start, audible);
+        double startingFraction = fraction;
+        if (start) seedStart = committed;
         fraction += distance;
         while (fraction >= 1 - 1e-10) {
             fraction = Math.max(0, fraction - 1);
@@ -156,6 +158,9 @@ final class CanyonTerrain {
             }
             commit(1 / peak, (float) (slide + remaining * (lastSlide - slide)));
         }
+        // Fill only the missing rows. A long frame may cross a live row before the first note.
+        if (start || seedPosition < SIZE)
+            seedHistory(elapsed, distance, startingFraction, start, history, width, spectrum);
         lastSlide = slide;
         lastWidth = width;
         if (preset != null) System.arraycopy(preset, 20, lastValley, 0, 4);
@@ -244,26 +249,64 @@ final class CanyonTerrain {
 
     // A slow preset can take two minutes to cross an empty grid. Give those missing rows
     // the first two seconds of actual music. Normal rows always win as they arrive.
-    private void seedHistory(float elapsed, float peak, boolean start, boolean audible) {
+    private void seedHistory(double elapsed, double distance, double startingFraction, boolean start,
+                             MusicSnapshots history, float width, float[] spectrum) {
+        final long period = 2_000_000_000L / SIZE;
+        double step = elapsed * (SIZE / 2.);
         if (start) {
-            seedStart = committed;
             seedPosition = 0;
+            float peak = 0;
+            if (history != null) {
+                // Begin at the first audible packet, even if this draw includes earlier silence.
+                long begin = previousFrameNs - Math.round(elapsed * 1e9);
+                long after = begin - 1;
+                while (after < previousFrameNs) {
+                    long first = history.readPeakStart(after, previousFrameNs, 0, rowAudio);
+                    if (first <= after || !history.read(first, 0, rowAudio)) break;
+                    double age = (previousFrameNs - first) / (double) period;
+                    float firstPeak = shape(rowAudio, (float) (width + age / step * (lastWidth - width)));
+                    if (firstPeak > 0) {
+                        peak = firstPeak;
+                        seedStart += (long) (startingFraction + distance * (1 - age / step) - 1e-10);
+                        step = age;
+                        break;
+                    }
+                    after = first;
+                }
+            }
+            seedShape(peak > 0 ? peak : shape(spectrum, width));
+            for (long i = committed + 1; i <= seedStart + SIZE; i++) storeRow(rowWork, (int) i & (SIZE - 1));
         }
-        int from = (int) seedPosition;
-        seedPosition = Math.min(SIZE, seedPosition + elapsed * (SIZE / 2f));
-        int to = (int) seedPosition;
-        // Let the window expire during silence without flattening ridges already seeded by music.
-        if (!audible || (!start && from == to)) return;
-        for (int x = 0; x < SIZE; x++) rowWork[x] = target[x] = row[x] / peak;
-        filter(rowWork);
-        if (start) {
-            for (int i = 0; i < SIZE; i++) storeRow(rowWork, i);
+        int from = (int) (seedPosition + 1e-10);
+        double cursor = seedPosition + step;
+        seedPosition = cursor + 1e-10 >= SIZE ? SIZE : cursor;
+        int to = (int) (seedPosition + 1e-10);
+        if (from == to) return;
+        // Hold the preview through silence. Each replacement takes its own 1/64 s of history.
+        if (history == null && !start) {
+            float peak = shape(spectrum, width);
+            if (!(peak > 0)) return;
+            seedShape(peak);
         }
         for (int i = from + 1; i <= to; i++) {
             long slot = seedStart + i;
             if (slot <= committed) continue;
+            if (history != null) {
+                long endNs = previousFrameNs - Math.round((cursor - i) * period);
+                if (!history.readPeaks(endNs - period, endNs, 0, rowAudio)) continue;
+                double remaining = (cursor - i) / (elapsed * (SIZE / 2.));
+                float rowPeak = shape(rowAudio, (float) (width + remaining * (lastWidth - width)));
+                if (!(rowPeak > 0)) continue;
+                seedShape(rowPeak);
+            }
             storeRow(rowWork, (int) slot & (SIZE - 1));
         }
+    }
+
+    private void seedShape(float peak) {
+        peak = Math.max(1, peak);
+        for (int x = 0; x < SIZE; x++) rowWork[x] = target[x] = row[x] / peak;
+        filter(rowWork);
     }
 
     private static void filter(float[] values) {

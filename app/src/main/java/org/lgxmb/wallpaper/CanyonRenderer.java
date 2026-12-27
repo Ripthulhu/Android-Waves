@@ -16,6 +16,9 @@ import static android.opengl.GLES30.*;
 final class CanyonRenderer {
     private static final int SIZE = CanyonTerrain.SIZE;
     private static final int SUBDIVIDED_SIZE = 2 * SIZE - 1;
+    private static final int TILE_COLUMNS = 16;
+    // One guard row beyond the shader's 13-row fade keeps the band continuous as the eye moves.
+    private static final int NEAR_ROWS = 14;
     private static final int DETAIL_SIZE = 512;
     private static final int MASK_WIDTH = 512;
     private static final int MAX_SEED_MIP = 4;
@@ -43,7 +46,7 @@ final class CanyonRenderer {
     private long uploadedRevision = -1;
     private float[] appliedPreset;
     private int appliedWidth, appliedHeight;
-    private boolean smoothTerrain;
+    private boolean smoothTerrain, mayMirrorHistory;
     private int focusSamples;
 
     CanyonRenderer(WaveRenderer renderer, AssetManager assets, CanyonTerrain terrain, int colourFormat,
@@ -190,28 +193,43 @@ final class CanyonRenderer {
         latest = -1;
     }
 
-    private void createTerrainIndices(int width) {
+    static ShortBuffer terrainStrips(int width) {
         int count = (SUBDIVIDED_SIZE - 1) * stripIndices(width);
         ShortBuffer indices = ByteBuffer.allocateDirect(count * Short.BYTES)
                 .order(ByteOrder.nativeOrder()).asShortBuffer();
-        for (int z = 0; z < SUBDIVIDED_SIZE - 1; z++) {
-            int row = z * width;
-            indices.put((short) row);
-            for (int x = 0; x < width; x++) {
-                indices.put((short) (row + x));
-                indices.put((short) (row + width + x));
+        // Draw two strips at a time so the GPU can reuse the middle row's
+        // surface calculations. Both mesh densities always end on a pair.
+        for (int z = 0; z < SUBDIVIDED_SIZE - 1; z += 2) {
+            for (int left = 0; left < width - 1; left += TILE_COLUMNS) {
+                int right = Math.min(left + TILE_COLUMNS, width - 1);
+                for (int row = z * width; row <= (z + 1) * width; row += width) {
+                    indices.put((short) (row + left));
+                    for (int x = left; x <= right; x++) {
+                        indices.put((short) (row + x));
+                        indices.put((short) (row + width + x));
+                    }
+                    indices.put((short) (row + width + right));
+                }
             }
-            indices.put((short) (row + 2 * width - 1));
         }
         indices.flip();
+        return indices;
+    }
+
+    private void createTerrainIndices(int width) {
+        ShortBuffer indices = terrainStrips(width);
         if (terrainIndices[0] == 0) glGenBuffers(1, terrainIndices, 0);
         glBindVertexArray(vao[0]);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, terrainIndices[0]);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * Short.BYTES, indices, GL_STATIC_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.remaining() * Short.BYTES, indices, GL_STATIC_DRAW);
         glBindVertexArray(0);
     }
 
-    private static int stripIndices(int width) { return 2 * width + 2; }
+    static int stripIndices(int width) {
+        int tiles = (width - 2) / TILE_COLUMNS + 1;
+        // Two indices per column and two duplicate endpoints per tile.
+        return 2 * (width - 1) + 4 * tiles;
+    }
 
     void resize(int w, int h) {
         prepareColour(w, h);
@@ -294,7 +312,7 @@ final class CanyonRenderer {
         }
         palette.bind(p);
         glActiveTexture(GL_TEXTURE0);
-        camera.place(p, (float) width / height, tiltX, tiltY);
+        camera.place(p, flight.orientation, (float) width / height, tiltX, tiltY);
         glUniform3fv(program.location("eye"), 1, camera.eye, 0);
         glUniform3fv(program.location("right"), 1, camera.right, 0);
         glUniform3fv(program.location("up"), 1, camera.up, 0);
@@ -312,8 +330,7 @@ final class CanyonRenderer {
         program.i("joinedRows", joinedRows);
         if (joinedRows > 0) {
             program.i("separateRows", 0);
-            int widthInVertices = smoothTerrain ? SUBDIVIDED_SIZE : SIZE;
-            glDrawElements(GL_TRIANGLE_STRIP, 2 * joinedRows * stripIndices(widthInVertices), GL_UNSIGNED_SHORT, 0);
+            drawJoinedRows(joinedRows);
         }
         // The last cell extends past the moving cut in all phases of the row ring.
         program.i("separateRows", 1);
@@ -323,6 +340,24 @@ final class CanyonRenderer {
         int texture = finishFrame(p, frame, destination, skyRed, skyGreen, skyBlue, terrainGain);
         glBindVertexArray(0);
         return texture;
+    }
+
+    private void drawJoinedRows(int joinedRows) {
+        int first = 0, refined = 0;
+        if (smoothTerrain) {
+            // Quarter rows only near the lens. The last strip still joins a loose tile at its corners.
+            int centre = (int) Math.floor(camera.eye[2] + terrain.fraction);
+            first = Math.max(0, centre - NEAR_ROWS);
+            refined = Math.max(0, Math.min(joinedRows - 1, centre + NEAR_ROWS) - first);
+        }
+        int strips = 2 * (joinedRows + refined);
+        int stride = stripIndices(smoothTerrain ? SUBDIVIDED_SIZE : SIZE);
+        // Reuse the 16-bit index buffer. Consecutive draws share the vertex row at the split.
+        int limit = SUBDIVIDED_SIZE - 1;
+        for (int offset = 0; offset < strips; offset += limit) {
+            glUniform3i(program.location("refinedRows"), first, refined, offset);
+            glDrawElements(GL_TRIANGLE_STRIP, Math.min(strips - offset, limit) * stride, GL_UNSIGNED_SHORT, 0);
+        }
     }
 
     private int finishFrame(float[] p, long frame, WaveRenderer.Target destination,
@@ -375,7 +410,11 @@ final class CanyonRenderer {
         int grainSeed = (int) (frame / 16_666_667L) * 0x9e3779b9;
         finish.f3("grain", grainSeed >>> 25, (grainSeed >>> 16) & 127, terrainGain);
         if (retention > 0) {
-            feedback.advance(p[35], p[36], p[37], frames);
+            // A skipped frame can cross the mirror edge before the final history lookup.
+            // Fold those whole ticks in the shader. The hardware handles the last step.
+            int mirroredTicks = mayMirrorHistory ? (int) Math.ceil(frames) - 1 : 0;
+            finish.i("mirroredTicks", mirroredTicks);
+            feedback.advance(p[35], p[36], p[37], frames - mirroredTicks);
             glUniformMatrix2fv(finish.location("feedbackTransform"), 1, false, feedback.matrix, 0);
         } else feedback.reset();
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -490,7 +529,9 @@ final class CanyonRenderer {
         float turnCos = (float) Math.cos(p[37]), turnSin = (float) Math.sin(p[37]);
         feedback.setViewport(width, height);
         feedback.setTransform(turnCos * p[35], turnSin * p[35], -turnSin * p[36], turnCos * p[36]);
-        glUniform4fv(finish.location("skyTransform"), 1, feedback.matrix, 0);
+        float[] m = feedback.matrix;
+        mayMirrorHistory = Math.abs(m[0]) + Math.abs(m[2]) > 1 || Math.abs(m[1]) + Math.abs(m[3]) > 1;
+        glUniform4fv(finish.location("skyTransform"), 1, m, 0);
         program.use();
     }
 

@@ -139,7 +139,26 @@ public final class SensorMotionCheck {
         };
     }
 
+    private static void briefShake(int hz) {
+        PhoneMotion motion = new PhoneMotion();
+        motion.start(0, START);
+        int event = 0;
+        // A 10 ms acceleration pulse at 210 ms falls between 30 Hz draws.
+        for (int frame = 1; frame <= hz / 3; frame++) {
+            long time = START + Math.round(frame * 1_000_000_000d / hz);
+            while (START + event * 10_000_000L <= time) {
+                motion.accelerometer(event == 21 ? 8 : 0, 0, G,
+                        START + event * 10_000_000L, false, true);
+                event++;
+            }
+            motion.sample(time);
+        }
+        // Twelve quiet intervals follow the pulse by t=333 ms at every rate.
+        near(motion.shake(), (float) ((1 - Math.exp(-10d / 35)) * Math.exp(-120d / 180)), .0001f);
+    }
+
     public static void main(String[] args) {
+        for (int hz : new int[]{30, 60, 90, 120, 144}) briefShake(hz);
         for (int rotation = 0; rotation < 4; rotation++) uprightRotation(rotation);
         for (int hz : new int[]{25, 50, 100}) canyonRest(hz);
         canyonTable(0, false);

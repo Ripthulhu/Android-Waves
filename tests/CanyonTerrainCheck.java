@@ -62,6 +62,7 @@ public final class CanyonTerrainCheck {
         checkRowSlides();
         checkRowSpring();
         checkTimedRows();
+        checkStartupHistory();
         checkDetailTravel();
         float[][] presets = CanyonPresets.read(Files.readString(Path.of("app/src/main/assets/canyon-presets.csv")));
         checkRowTargets(presets);
@@ -155,6 +156,42 @@ public final class CanyonTerrainCheck {
                     && height(terrain, 127, 36) > .03f, "short and boundary notes reach the terrain");
             if (reference == null) reference = terrain.rows;
             else require(Arrays.equals(reference, terrain.rows), "timestamped row samples at " + fps + " Hz");
+        }
+    }
+
+    private static void checkStartupHistory() {
+        // Include first notes before, at and after the very first 16 Hz terrain crossing.
+        // Compare the provisional rows as well as the ones the flight has already reached.
+        for (long onset : new long[]{1_000_000L, 44_000_000L, 62_500_000L, 73_000_000L}) {
+            float[] reference = null;
+            for (int fps : new int[]{64, 30, 60, 90, 120, 144}) {
+                CanyonTerrain terrain = new CanyonTerrain();
+                MusicSnapshots history = new MusicSnapshots();
+                float[] sample = new float[128], frame = new float[128];
+                history.record(0, sample);
+                long previous = 0;
+                int packet = 0;
+                for (int f = 1; f <= 2 * fps; f++) {
+                    long now = Math.round(f * 1e9 / fps);
+                    while (onset + packet * 10_000_000L <= now) {
+                        Arrays.fill(sample, 0);
+                        sample[5 + packet * 7 % 40] = .25f;
+                        history.record(onset + packet * 10_000_000L, sample);
+                        packet++;
+                    }
+                    history.readFrame(previous, now, frame);
+                    terrain.setCapture(history, previous);
+                    terrain.advance((now - previous) * 1e-9f, 16, 0, 1, 0, frame, now);
+                    previous = now;
+                }
+                float sum = 0;
+                for (int x = 0; x < 128; x++) sum += terrain.rows[85 * 128 + x];
+                require(terrain.committed == 32 && sum > .20f, "startup rows missing");
+                FloatBuffer data = FloatBuffer.allocate(4 * 128 * 128);
+                terrain.writeRows(data, 0, 128);
+                if (reference == null) reference = data.array();
+                else require(Arrays.equals(reference, data.array()), "startup history at " + fps + " Hz, onset " + onset);
+            }
         }
     }
 
@@ -381,6 +418,10 @@ public final class CanyonTerrainCheck {
     }
 
     private static void checkDetailTravel() {
+        // Stock UV reaches 1 at row 127. Crossing the ring must not restart the pattern.
+        CanyonTerrain wrap = new CanyonTerrain();
+        for (int i = 0; i < 128; i++) wrap.advance(.0625f, 16, 0, 1, null);
+        require(Math.abs(wrap.detailPhase - 1. / 127) < 1e-8, "one full ring spans 128/127 texture repeats");
         // Voyage 07 to 08 changes the scale from 13.5254 to 1.8 in five seconds.
         for (int hz : new int[]{30, 60, 120}) {
             CanyonTerrain recent = new CanyonTerrain(), old = new CanyonTerrain();
@@ -388,7 +429,7 @@ public final class CanyonTerrainCheck {
             float start = 13.5254f, end = 1.8f;
             recent.advance(0, 22, 0, start, null);
             old.advance(0, 22, 0, start, null);
-            double offset = (5000. * start / CanyonTerrain.SIZE) % 1.;
+            double offset = (5000. * start / (CanyonTerrain.SIZE - 1)) % 1.;
             require(Math.abs(old.detailPhase - offset) < 1e-7, "fixed-scale detail matches the original phase");
             for (int i = 1; i <= 5 * hz; i++) {
                 float t = i / (5f * hz);
@@ -401,7 +442,7 @@ public final class CanyonTerrainCheck {
                 old.advance(0, 22, 0, scale, null);
                 require(old.detailPhase == hold, "a second surface advanced the texture");
             }
-            double expected = (5. * 22 * (start + end) * .5 / CanyonTerrain.SIZE) % 1.;
+            double expected = (5. * 22 * (start + end) * .5 / (CanyonTerrain.SIZE - 1)) % 1.;
             require(Math.abs(recent.detailPhase - expected) < .00002, "texture travel changes with refresh rate");
         }
     }

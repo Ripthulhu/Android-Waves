@@ -22,6 +22,7 @@ public final class WaveSceneCheck {
     public static void main(String[] args) throws Exception {
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
         displayLifetime();
+        brightnessTransitions(reference);
         continuity(reference);
         viewportAndMotion(reference);
         swipeWhileWavesAreHidden(reference);
@@ -48,6 +49,57 @@ public final class WaveSceneCheck {
         visualizerCycle();
         canyonTilt(reference);
         System.out.println("Shared scene handoff checks passed");
+    }
+
+    private static void brightnessTransitions(JSONObject reference) throws Exception {
+        Object wallpaper = new Object(), dream = new Object();
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        scene.activate(wallpaper, WALLPAPER);
+        scene.configure(settings(Map.of(WallpaperSettings.BRIGHTNESS, 100)));
+        long now = 1_000_000_000L;
+        scene.advance(wallpaper, now);
+        scene.configure(settings(Map.of(WallpaperSettings.BRIGHTNESS, 25)));
+        for (int i = 1; i <= 30; i++) {
+            scene.advance(wallpaper, now += FRAME);
+            float t = i / 60f;
+            check(Math.abs(scene.waveBrightness(.25f, 0) - (1 - .75f * t * t * (3 - 2 * t))) < 1e-6,
+                    "The Home brightness curve must follow elapsed time");
+        }
+        scene.activate(dream, DREAM);
+        scene.configure(settings(Map.of(WallpaperSettings.BRIGHTNESS, 25)));
+        scene.advance(dream, now += FRAME);
+        check(scene.waveBrightness(.25f, 0) == .625f, "Changing owners restarted brightness");
+        check(scene.waveBrightness(.25f, .5f) == .4375f && scene.waveBrightness(.25f, 1) == .25f,
+                "The Home adjustment should disappear with the Home layer");
+        ScreensaverFade dim = new ScreensaverFade();
+        dim.configure(0, 40, 80);
+        dim.setActive(true);
+        dim.finish();
+        float gain = scene.waveBrightness(.25f, 0);
+        check(gain * dim.background == 0 && gain * dim.wave == .25f && gain * dim.sparkles == .5f,
+                "Brightness must preserve independent screen saver gains");
+        scene.configure(settings(Map.of(WallpaperSettings.BRIGHTNESS, 100)));
+        for (int i = 0; i < 30; i++) scene.advance(dream, now += FRAME);
+        check(scene.waveBrightness(1, 0) == .8125f, "Retarget must start at the displayed gain");
+        try {
+            WallpaperSettings.brightnessTouchChanges = 2;
+            WallpaperSettings dragged = settings(Map.of(WallpaperSettings.BRIGHTNESS, 44));
+            WallpaperSettings.brightnessTouchChanges = -1;
+            scene.configure(dragged);
+            check(scene.waveBrightness(.44f, 0) == .44f, "Delayed slider dispatch must stay live");
+        } finally {
+            WallpaperSettings.brightnessTouchChanges = -1;
+        }
+        scene.configure(settings(Map.of(WallpaperSettings.BRIGHTNESS, 55)));
+        check(scene.waveBrightness(.55f, 0) == .44f, "Discrete changes should still fade after scrubbing");
+        scene.pauseForBatterySaver();
+        check(scene.waveBrightness(.55f, 0) == .55f, "A still frame needs the settled brightness");
+        scene.deactivate(dream);
+        scene.deactivate(wallpaper);
+        scene.activate(wallpaper, WALLPAPER);
+        scene.configure(settings(Map.of(WallpaperSettings.BRIGHTNESS, 70)));
+        check(scene.waveBrightness(.7f, 0) == .7f, "Resume must display the current preference");
     }
 
     private static void roomVariants(JSONObject reference) throws Exception {

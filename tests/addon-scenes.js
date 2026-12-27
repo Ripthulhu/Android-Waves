@@ -258,6 +258,23 @@ function checkModularPlacement(gl, effect, target, layout) {
         if (!lit(58,256) || !lit(51,131) || lit(74,256))
             throw Error('Modular cable missed the recorded quarter points from end '+first);
     }
+
+    // Both departing bars cross the arrival X during retraction. At t=.75
+    // the cable stays 59.0625 units to the same side of the arrival point.
+    gl.uniform2i(effect('uEnds[0]'),0,1);
+    gl.uniform2f(effect('uTips[0]'),.672,1);
+    for (const [from,to,x,y] of [[169,198,349,114],[470,447,54,173]]) {
+        const a = data.slice(12*from,12*from+12), b = data.slice(12*to,12*to+12);
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,3,2,gl.RGBA,gl.FLOAT,new Float32Array([...a,...b]));
+        const entry = new Float32Array(128).fill(1);
+        for (const offset of [-.25,.25]) {
+            entry[a[7]] = 1 - (b[0] - a[0] + offset)/a[8];
+            gl.uniform4fv(effect('uEntry[0]'),entry);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,128,1);
+            if (!lit(x,y)) throw Error('Modular cable flipped as bar '+from+' passed '+to);
+        }
+    }
 }
 
 // Exercise the production shader interfaces with a birth on either side of a preset change.
@@ -505,7 +522,7 @@ function checkAlienCell(gl, cell, target) {
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(null);
     gl.vertexAttrib2f(0,-300,0);
-    gl.vertexAttrib2f(2,60,60);
+    gl.vertexAttrib2f(2,60,-60);
     gl.vertexAttrib1f(3,0);
     const palette = new Float32Array(21*4);
     palette[1] = .6;
@@ -518,7 +535,7 @@ function checkAlienCell(gl, cell, target) {
     gl.uniform4f(cell('uSpread'),0,1,0,0);
     gl.uniform4f(cell('uDotRadii'),3,3,3,3);
     function sample(left,x,y) {
-        gl.vertexAttrib2f(1,left,60);
+        gl.vertexAttrib2f(1,left,-60);
         gl.clearColor(0,0,0,1);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES,0,6);
@@ -526,43 +543,60 @@ function checkAlienCell(gl, cell, target) {
         gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,sample);
         return sample;
     }
-    if (sample(-60,330,285)[0] < 250 || sample(-160,330,285)[0] !== 0)
+    if (sample(-60,360,285)[0] < 250 || sample(-160,360,285)[0] !== 0)
         throw Error('Alien Contact ink must recede when its corner leaves the instrument mask');
     gl.vertexAttrib4f(3,0,1,0,1);
     palette[7*4+2] = palette[7*4+3] = 1;
     gl.uniform4fv(cell('uPalette[0]'),palette);
-    if (sample(-60,330,285)[2] < 250) throw Error('Alien Contact ignored the endpoint swatch');
+    if (sample(-60,360,285)[2] < 250) throw Error('Alien Contact ignored the endpoint swatch');
     gl.vertexAttrib4f(3,0,1,0,.5);
-    const transition = sample(-60,330,285);
+    const transition = sample(-60,360,285);
     if ([0,2].some(c => Math.abs(transition[c]-128)>1))
         throw Error('Alien Contact snapped to the next swatch: '+transition);
     gl.vertexAttrib4f(3,0,0,0,1);
     palette[7*4+2] = palette[7*4+3] = 0;
     gl.uniform4fv(cell('uPalette[0]'),palette);
-    const wire = sample(-60,330,299)[1], mark = sample(-160,329,270)[2];
+    const wire = sample(-60,360,293)[1], mark = sample(-160,359,270)[2];
     if (wire < 20 || mark < 150)
         throw Error('Alien Contact lost its outline or independently masked site mark: '+[wire,mark]);
-    // The slow background layer starts at floor(.05*255) opacity.
+    // At 0.4 screen pixels per unit use a four-unit radius so all four
+    // centre pixels resolve the full floor(.05*255) opacity.
+    gl.uniform4f(cell('uSlowInk'),0,0,1,.05);
+    gl.uniform4f(cell('uDotRadii'),4,4,4,4);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP,6,4,1);
     const disk = new Uint8Array(4);
-    gl.readPixels(330,270,1,1,gl.RGBA,gl.UNSIGNED_BYTE,disk);
+    gl.readPixels(360,270,1,1,gl.RGBA,gl.UNSIGNED_BYTE,disk);
     if (disk[2] < 250 || disk[3] !== 12) throw Error('Alien Contact lost its faint background disk: '+disk);
+    // A worker position near the left band at positive Y lands below the centre.
+    gl.vertexAttrib2f(0,-800,475);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,6,4,1);
+    gl.readPixels(160,80,1,1,gl.RGBA,gl.UNSIGNED_BYTE,disk);
+    if (disk[2] < 250 || disk[3] !== 12) throw Error('Alien Contact camera missed its left band: '+disk);
+    gl.uniform4f(cell('uSlowInk'),152/255,128/255,129/255,.3);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,6,4,1);
+    gl.readPixels(160,80,1,1,gl.RGBA,gl.UNSIGNED_BYTE,disk);
+    if (disk.some((c,i) => c !== [152,128,129,76][i]))
+        throw Error('Alien Contact 5 lost its brighter background disk: '+disk);
+    gl.vertexAttrib2f(0,-300,0);
+    gl.uniform4f(cell('uDotRadii'),3,3,3,3);
     gl.uniform3f(cell('uLight'),.5,.5,1);
-    const dim = sample(-60,330,285);
+    const dim = sample(-60,360,285);
     gl.uniform3f(cell('uLight'),.5,.5,0);
-    const hidden = sample(-60,330,285);
+    const hidden = sample(-60,360,285);
     if (Math.abs(dim[0]-128)>1 || hidden[0] !== 0 || Math.abs(hidden[1]-77)>1)
         throw Error('Alien Contact gains must dim its ink and reveal its preset background');
     target(1200,540);
     gl.viewport(0,0,1200,540);
     gl.uniform2f(cell('uSize'),1200,540);
     gl.uniform3f(cell('uLight'),1,1,1);
-    if (sample(-60,450,285)[0] < 250) throw Error('Wide Alien Contact moved its center cell');
+    if (sample(-60,480,285)[0] < 250) throw Error('Wide Alien Contact moved its center cell');
     palette[6] = .75;
     gl.uniform4fv(cell('uPalette[0]'),palette);
     gl.vertexAttrib2f(0,1060,0);
-    if (sample(-60,1130,285)[2] < 180) throw Error('Wide Alien Contact lost its outer cells');
+    if (sample(-60,1024,285)[2] < 180) throw Error('Wide Alien Contact lost its outer cells');
     // A clipped triangle can end well outside the viewport. Its visible part still needs ground ink.
     for (const width of [1418,2880]) {
         target(width,540);
@@ -570,19 +604,32 @@ function checkAlienCell(gl, cell, target) {
         gl.uniform2f(cell('uSize'),width,540);
         for (const sign of [-1,1]) {
             gl.vertexAttrib2f(0,sign*1100,0);
-            gl.vertexAttrib2f(2,sign*(width+20-1100),800);
-            if (sample(sign*(width+20-1100),width/2+sign*(width/2-5),330)[2] < 180)
+            gl.vertexAttrib2f(2,sign*(width/.8+20-1100),-800);
+            if (sample(sign*(width/.8+20-1100),width/2+sign*(width/2-5),330)[2] < 180)
                 throw Error('Alien Contact exposed a ground edge at width '+width);
         }
     }
 
-    // Crop around the second band at two pixels per canvas unit.
+    // At 960 output units the separate radial strip lies between its two colour stops.
+    target(960,540);
+    gl.viewport(0,0,960,540);
+    gl.uniform2f(cell('uSize'),960,540);
+    gl.vertexAttrib2f(0,1190,0);
+    gl.vertexAttrib2f(2,60,-60);
+    palette.set([124/255,50/255,49/255,1],4);
+    palette.set([40/255,36/255,5/255,141/255],19*4);
+    gl.uniform4fv(cell('uPalette[0]'),palette);
+    const shade = sample(-60,959,284);
+    if ([119,55,51].some((v,c)=>Math.abs(shade[c]-v)>1)) throw Error('Alien Contact radial shade: '+shade);
+
+    // Zoom the viewport by 1.25 for an isolated two-pixel-per-worker-unit
+    // crop. Keep the two-pixel line setting independent of cell projection.
     target(360,168);
-    gl.viewport(-240,-928,2160,2160);
+    gl.viewport(-510,-1198,2700,2700);
     gl.uniform2f(cell('uSize'),2160,2160);
-    gl.vertexAttrib2f(0,-300,-60);
+    gl.vertexAttrib2f(0,-300,60);
     gl.vertexAttrib2f(1,-60,0);
-    gl.vertexAttrib2f(2,60,120);
+    gl.vertexAttrib2f(2,60,-120);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLES,0,6);
     const diagonal = new Uint8Array(4);
@@ -591,13 +638,13 @@ function checkAlienCell(gl, cell, target) {
     if (Math.abs(diagonal[1] - 255*(1.5-Math.SQRT2)) > 5)
         throw Error('Alien Contact diagonal outline changed width: '+diagonal);
 
-    // Two corners trade places as the farthest from (-300,-500). A subpixel
+    // Two corners trade places as the farthest from (-300,500). A subpixel
     // change in their distances must not move the ink to the other side.
     gl.vertexAttrib2f(0,-250,0);
-    gl.vertexAttrib2f(2,-50,-60);
+    gl.vertexAttrib2f(2,-50,60);
     function inkCentre(offset) {
         const tipY = Math.sqrt(500**2+50**2-110**2)-500+offset;
-        gl.vertexAttrib2f(1,-160,tipY);
+        gl.vertexAttrib2f(1,-160,-tipY);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.drawArrays(gl.TRIANGLES,0,6);
         const pixels = new Uint8Array(360*168*4);
@@ -626,7 +673,9 @@ function checkWideFibre(gl, fibre, target) {
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
-    gl.texStorage2D(gl.TEXTURE_2D,1,gl.R8,1,1);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA32F,128,128);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
     const params = new Float32Array(44);
     params.set([1,1,1,1],12); // single white strand
     params[20] = 24;

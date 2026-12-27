@@ -39,6 +39,21 @@ public final class WavePresentationCheck {
         wave.setHomeProfile(1.27579f, 2.88782f, -1.33509f, 18.1208f, .0998587f);
         assert Arrays.equals(seed, wave.controls) : "Day no longer reproduces the captured seed";
 
+        int initial = wave.revision;
+        wave.prepareHomeProfile(1.27473f, 2.88939f, -1.34164f, 18.1208f, .1f);
+        assert initial == wave.revision : "A live clock update should share the next animation step";
+        wave.setHomeProfile(1.27473f, 2.88939f, -1.34164f, 18.1208f, .1f);
+        assert !Arrays.equals(seed, wave.controls) : "A paused draw must finish the prepared update";
+        WaveSimulation live = new WaveSimulation(reference);
+        for (int i = 1; i <= 120; i++) {
+            float angle = 14f - .0008f * i / 120f;
+            int before = live.revision;
+            live.prepareHomeProfile(1.2f, 3f, -1.83395f, angle, .1f);
+            live.advanceTicks(.5);
+            live.setHomeProfile(1.2f, 3f, -1.83395f, angle, .1f);
+            assert live.revision == before + 1 : "Clock triggered an extra control update";
+        }
+
         for (float blend : new float[]{0, .5f, 1}) {
             WaveSimulation day = initialized(reference, blend);
             wave = initialized(reference, blend);

@@ -5,7 +5,7 @@ in vec2 vUV;
 uniform highp sampler2D terrainImage, previousFrame, focusMask;
 uniform highp sampler2D cone0, cone1, cone2, cone3;
 uniform float softness, retention, presetMinScale, presetRetention;
-uniform int focusSamples;
+uniform int focusSamples, mirroredTicks;
 uniform bool nativeResolution;
 uniform bool toDisplay;
 uniform vec3 skyColour, grain;
@@ -36,11 +36,12 @@ float grainGain(vec2 drift) {
 }
 
 vec3 defocused(float layer) {
-    if (layer <= 0.) return texture(cone0, vUV).rgb;
-    if (layer < 1.) return mix(texture(cone0, vUV).rgb, texture(cone1, vUV).rgb, layer);
-    if (layer < 2.) return mix(texture(cone1, vUV).rgb, texture(cone2, vUV).rgb, layer - 1.);
-    if (layer < 3.) return mix(texture(cone2, vUV).rgb, texture(cone3, vUV).rgb, layer - 2.);
-    return texture(cone3, vUV).rgb;
+    // Adjacent fragments can select different cones. These are single-level targets.
+    if (layer <= 0.) return textureLod(cone0, vUV, 0.).rgb;
+    if (layer < 1.) return mix(textureLod(cone0, vUV, 0.).rgb, textureLod(cone1, vUV, 0.).rgb, layer);
+    if (layer < 2.) return mix(textureLod(cone1, vUV, 0.).rgb, textureLod(cone2, vUV, 0.).rgb, layer - 1.);
+    if (layer < 3.) return mix(textureLod(cone2, vUV, 0.).rgb, textureLod(cone3, vUV, 0.).rgb, layer - 2.);
+    return textureLod(cone3, vUV, 0.).rgb;
 }
 
 void main() {
@@ -69,17 +70,22 @@ void main() {
         float signal = currentContrast;
         if (blurWeight > 0. && layer < 1. && terrainCoverage > 0.) {
             // A dark fold can match the sky. Only borrow support from a wider lens footprint.
-            vec3 surround = texture(cone1, vUV).rgb - skyColour;
+            vec3 surround = textureLod(cone1, vUV, 0.).rgb - skyColour;
             signal = max(signal, terrainCoverage * peakContrast(surround));
         }
         float softLimit = 2. * max(0., signal - 1. / 255.);
         float historyWeight = retention * mix(sharpSupport, 1., blurWeight);
         if (historyWeight > 0. && (sharpSupport > 0. || softLimit > 0.)) {
-            vec2 offset = feedbackTransform * (vUV - .5);
+            vec2 offset = vUV - .5;
+            for (int i = 0; i < mirroredTicks; ++i) {
+                vec2 uv = .5 + mat2(skyTransform) * offset;
+                offset = .5 - abs(mod(uv, 2.) - 1.);
+            }
+            offset = feedbackTransform * offset;
             drift = offset - (vUV - .5);
-            vec3 trail = texture(previousFrame, .5 + offset).rgb;
+            vec3 trail = textureLod(previousFrame, .5 + offset, 0.).rgb;
             if (presetMinScale < .5) {
-                vec3 local = texture(previousFrame, vUV).rgb;
+                vec3 local = textureLod(previousFrame, vUV, 0.).rgb;
                 vec3 bounded = clamp(trail, min(body, local), max(body, local));
                 float support = smoothstep(2. / 255., 26. / 255., skyDifference);
                 vec3 extra = (trail - bounded) * support;
@@ -105,7 +111,7 @@ void main() {
         // Current blurred reflections keep the sky moving without revealing the sharp history edge.
         vec2 uv = .5 + mat2(skyTransform) * (vUV - .5);
         vec2 mirror = 1. - abs(mod(uv, 2.) - 1.);
-        vec3 reflection = texture(cone3, mirror).rgb - skyColour;
+        vec3 reflection = textureLod(cone3, mirror, 0.).rgb - skyColour;
         float peak = peakContrast(reflection);
         float glow = skyWeight / (1. + skyWeight * peak * (255. / 4.));
         // The capped glow also enters history. Replace the fraction that decayed
