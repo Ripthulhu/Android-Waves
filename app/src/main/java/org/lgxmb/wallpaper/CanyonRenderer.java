@@ -18,6 +18,7 @@ final class CanyonRenderer {
     private static final int SUBDIVIDED_SIZE = 2 * SIZE - 1;
     private static final int DETAIL_SIZE = 512;
     private static final int MASK_WIDTH = 512;
+    private static final int MAX_SEED_MIP = 4;
     private final CanyonTerrain terrain;
     private final int colourFormat;
     private final int opaqueFormat;
@@ -30,11 +31,11 @@ final class CanyonRenderer {
     private final WaveRenderer.Target[] cones = new WaveRenderer.Target[4];
     private final WaveRenderer.Target[] history = new WaveRenderer.Target[2];
     private final int[] depth = new int[1];
-    private final WaveRenderer.Target[] downsampled = new WaveRenderer.Target[4];
+    private final WaveRenderer.Target[] downsampled = new WaveRenderer.Target[MAX_SEED_MIP];
     private static final int[] DEPTH_ATTACHMENT = {GL_DEPTH_ATTACHMENT};
     private int latest = -1;
     private final float[][] presets;
-    private final FloatBuffer transfer = ByteBuffer.allocateDirect(SIZE * SIZE * 4)
+    private final FloatBuffer transfer = ByteBuffer.allocateDirect(SIZE * SIZE * 4 * Float.BYTES)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final int[] textures = new int[2], vao = new int[1];
     private final int[] terrainIndices = new int[1];
@@ -42,7 +43,6 @@ final class CanyonRenderer {
     private long uploadedRevision = -1;
     private float[] appliedPreset;
     private int appliedWidth, appliedHeight;
-    private int joinedRows;
     private boolean smoothTerrain;
     private int focusSamples;
 
@@ -65,7 +65,7 @@ final class CanyonRenderer {
         glGenTextures(2, textures, 0);
         palette = new CanyonPalette();
         glBindTexture(GL_TEXTURE_2D, textures[0]);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, SIZE, SIZE);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, SIZE, SIZE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         createSurfaceDetail();
@@ -100,7 +100,7 @@ final class CanyonRenderer {
     private void createSurfaceDetail() {
         glBindTexture(GL_TEXTURE_2D, textures[1]);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RG8, DETAIL_SIZE, DETAIL_SIZE, 0, GL_RG, GL_UNSIGNED_BYTE,
-                SurfaceDetail.NORMALS.duplicate());
+                surfaceDetail());
         // Mipmaps keep the fine grain stable as terrain recedes towards the horizon.
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -117,6 +117,8 @@ final class CanyonRenderer {
     private static final class SurfaceDetail {
         private static final ByteBuffer NORMALS = surfaceNormals(DETAIL_SIZE);
     }
+
+    static ByteBuffer surfaceDetail() { return SurfaceDetail.NORMALS.duplicate(); }
 
     static ByteBuffer surfaceNormals(int size) {
         float[] height = new float[size * size];
@@ -212,9 +214,8 @@ final class CanyonRenderer {
     private static int stripIndices(int width) { return 2 * width + 2; }
 
     void resize(int w, int h) {
-        if (image != null && image.width == w && image.height == h) return;
-        releaseTargets();
-        image = new WaveRenderer.Target(w, h, colourFormat);
+        prepareColour(w, h);
+        if (depth[0] != 0) return;
         image.bind();
         glGenRenderbuffers(1, depth, 0);
         glBindRenderbuffer(GL_RENDERBUFFER, depth[0]);
@@ -224,6 +225,30 @@ final class CanyonRenderer {
             throw new IllegalStateException("Canyon depth target is incomplete");
         }
         Log.d("XMBWallpaper", "Canyon render size " + w + "x" + h);
+    }
+
+    private void prepareColour(int w, int h) {
+        if (image != null && image.width == w && image.height == h) return;
+        releaseTargets();
+        image = new WaveRenderer.Target(w, h, colourFormat);
+    }
+
+    // ANGLE commits a large target on its first clear. Separate the colour and
+    // depth allocations from each other and from the first visible terrain draw.
+    boolean stageTargets(int w, int h) {
+        if (image == null || image.width != w || image.height != h) {
+            prepareColour(w, h);
+            image.bind();
+            glClear(GL_COLOR_BUFFER_BIT);
+            return false;
+        }
+        if (depth[0] == 0) {
+            resize(w, h);
+            glDepthMask(true);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            return false;
+        }
+        return true;
     }
 
     private void prepareHistory() {
@@ -240,12 +265,13 @@ final class CanyonRenderer {
              float tiltX, float tiltY, WaveRenderer.Target destination) {
         CanyonFlight flight = terrain.flight;
         float[] p = flight.sample(presets, group, index, dt);
-        terrain.advance(dt, p[6], p[42], p[41], spectrum);
+        terrain.advance(dt, p, spectrum, frame);
         boolean changed = feedback.updateView(terrain.elapsedSeconds, backgroundGain, terrainGain, tiltX, tiltY);
         if (!changed && latest >= 0 && p[34] > 0 && width == appliedWidth && height == appliedHeight)
             return history[latest].texture;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, textures[0]);
+        program.use();
         uploadRows();
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, textures[1]);
@@ -263,7 +289,6 @@ final class CanyonRenderer {
         glDepthMask(true);
         glClearDepthf(1f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        program.use();
         if (flight.moving() || p != appliedPreset || width != appliedWidth || height != appliedHeight) {
             applyPreset(p, width, height);
         }
@@ -275,13 +300,16 @@ final class CanyonRenderer {
         glUniform3fv(program.location("up"), 1, camera.up, 0);
         glUniform3fv(program.location("forward"), 1, camera.forward, 0);
         program.i("newest", (int) terrain.committed);
-        program.f("progress", terrain.fraction);
+        program.f("progress", (float) terrain.fraction);
         program.f("audioHeightGain", terrain.audioHeightGain());
         program.f("detailTravel", (float) terrain.detailPhase);
         program.f3("fogColour", skyRed, skyGreen, skyBlue);
         program.f("terrainGain", terrainGain);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LESS);
+        // Join each tile when its far edge reaches the release plane, even between row commits.
+        int joinedRows = Math.max(0, Math.min(SIZE - 1, (int) (p[44] + terrain.fraction)));
+        program.i("joinedRows", joinedRows);
         if (joinedRows > 0) {
             program.i("separateRows", 0);
             int widthInVertices = smoothTerrain ? SUBDIVIDED_SIZE : SIZE;
@@ -316,7 +344,8 @@ final class CanyonRenderer {
         glBindTexture(GL_TEXTURE_2D, image.texture);
         if (focusSamples != 1) {
             int coneWidth = focusSamples == 12 ? 640 : 512;
-            int maskMip = seedMip(MASK_WIDTH), coneMip = seedMip(coneWidth);
+            int extent = SceneProjection.filterExtent(image.width, image.height);
+            int maskMip = seedMip(extent, MASK_WIDTH), coneMip = seedMip(extent, coneWidth);
             generateFocusMips(Math.max(maskMip, coneMip));
             filterFocus(seedTexture(maskMip), skyRed, skyGreen, skyBlue, trails);
             filterColour(coneWidth, seedTexture(coneMip));
@@ -339,7 +368,7 @@ final class CanyonRenderer {
                 : output.width == image.width && output.height == image.height;
         finish.i("nativeResolution", nativeResolution ? 1 : 0);
         float frames = feedback.frames;
-        float retention = trails && latest >= 0 && frames > 0 ? (float) Math.pow(p[34], frames) : 0;
+        float retention = feedback.retention(p[34], latest >= 0);
         finish.f("retention", retention);
         finish.f3("skyColour", skyRed, skyGreen, skyBlue);
         // Stock shifts a 128-square grain tile each tick. Share the phase across surfaces and refresh rates.
@@ -354,9 +383,15 @@ final class CanyonRenderer {
         return output == null ? 0 : output.texture;
     }
 
-    private int seedMip(int longEdge) {
-        int ratio = Math.max(image.width, image.height) / longEdge;
-        return Math.min(downsampled.length, 31 - Integer.numberOfLeadingZeros(Math.max(1, ratio)));
+    static int seedMip(int extent, int target) {
+        // A near 2:1 reduction can skip a moving highlight between cone taps.
+        // At the midpoint between mip levels, prefer the prefiltered source.
+        int level = 0;
+        while (level < MAX_SEED_MIP && extent >= target * 1.5f) {
+            extent /= 2;
+            level++;
+        }
+        return level;
     }
 
     private int seedTexture(int level) {
@@ -382,7 +417,7 @@ final class CanyonRenderer {
 
     private void filterFocus(int seed, float skyRed, float skyGreen, float skyBlue, boolean trails) {
         if (focusMask == null) {
-            float scale = Math.min(1f, (float) MASK_WIDTH / Math.max(image.width, image.height));
+            float scale = Math.min(1f, (float) MASK_WIDTH / SceneProjection.filterExtent(image.width, image.height));
             int w = Math.max(1, Math.round(image.width * scale));
             int h = Math.max(1, Math.round(image.height * scale));
             focusRow = new WaveRenderer.Target(w, h, GL_RG8);
@@ -407,7 +442,7 @@ final class CanyonRenderer {
     }
 
     private void filterColour(int longEdge, int seed) {
-        int sourceEdge = Math.max(image.width, image.height);
+        int sourceEdge = SceneProjection.filterExtent(image.width, image.height);
         if (cones[0] == null) {
             float scale = Math.min(1f, (float) longEdge / sourceEdge);
             int w = Math.max(1, Math.round(image.width * scale));
@@ -440,22 +475,18 @@ final class CanyonRenderer {
         program.f2("lens", (float) width / height, (float) (1 / Math.tan(Math.toRadians(p[7] * .5))));
         glUniform2fv(program.location("fogDepth"), 1, p, 13);
         program.f2("terrainScale", .3f * p[18], p[19]);
-        glUniform4fv(program.location("valley"), 1, p, 20);
         glUniform3fv(program.location("lineColour"), 1, p, 24);
         glUniform3fv(program.location("lineShape"), 1, p, 27);
         program.f("bump", p[30]);
         program.f2("detailScale", p[41], p[39]);
         program.f2("rowEffect", p[40], p[44]);
-        joinedRows = Math.max(0, Math.min(SIZE - 1, (int) Math.floor(p[44])));
-        program.i("joinedRows", joinedRows);
         program.f("fadeColour", p[45]);
-        program.f("slide", .25f * p[43]);
         glUniform2fv(program.location("focus"), 1, p, 31);
         program.f("skyBlur", p[33]);
         finish.use();
         finish.f("softness", p[38]);
         finish.f("presetMinScale", Math.min(p[35], p[36]));
-        finish.f("skyReflection", .75f * p[34]);
+        finish.f("presetRetention", p[34]);
         float turnCos = (float) Math.cos(p[37]), turnSin = (float) Math.sin(p[37]);
         feedback.setViewport(width, height);
         feedback.setTransform(turnCos * p[35], turnSin * p[35], -turnSin * p[36], turnCos * p[36]);
@@ -465,6 +496,7 @@ final class CanyonRenderer {
 
     private void uploadRows() {
         if (uploadedRevision == terrain.revision) return;
+        glUniform1fv(program.location("rowSlides"), SIZE, terrain.rowSlides, 0);
         // Each surface may have missed a different set of committed or seeded rows.
         int row = 0;
         while (row < SIZE) {
@@ -476,8 +508,9 @@ final class CanyonRenderer {
             while (end < SIZE && terrain.rowRevisions[end] > uploadedRevision) end++;
             int count = end - row;
             transfer.clear();
-            transfer.put(terrain.rows, row * SIZE, count * SIZE).flip();
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, SIZE, count, GL_RED, GL_FLOAT, transfer);
+            terrain.writeRows(transfer, row, count);
+            transfer.flip();
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, SIZE, count, GL_RGBA, GL_FLOAT, transfer);
             row = end;
         }
         uploadedRevision = terrain.revision;

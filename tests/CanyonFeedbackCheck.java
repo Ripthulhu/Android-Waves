@@ -31,6 +31,20 @@ public final class CanyonFeedbackCheck {
         }
         assert preview.updateView(shared.elapsedSeconds + .5, 1, 1, 0, 0) && preview.frames == 0
                 : "Discard stale trails when a surface misses a long stretch of animation";
+        assert preview.retention(.84f, true) == 0;
+        for (int hz : new int[]{30, 60, 90, 120, 144}) {
+            CanyonFeedback trail = new CanyonFeedback();
+            float preset = .84f;
+            trail.updateView(0, 1, 1, 0, 0);
+            double remaining = 1;
+            for (int frame = 1; frame <= hz / 6; frame++) {
+                trail.updateView(frame / (double) hz, 1, 1, 0, 0);
+                assert trail.retention(preset, false) == 0 : "A new trail must start clean";
+                assert trail.retention(0, true) == 0 : "A dry preset must ignore history";
+                remaining *= trail.retention(preset, true);
+            }
+            assert Math.abs(remaining - Math.pow(preset, 10)) < 1e-6 : "Different trail decay at " + hz;
+        }
         List<String> rows = Files.readAllLines(Path.of("app/src/main/assets/canyon-presets.csv"));
         for (String row : rows.subList(1, rows.size())) {
             String[] fields = row.split(",");
@@ -43,15 +57,69 @@ public final class CanyonFeedbackCheck {
             check(x, y, angle, twice, 2);
             check(x, y, angle, twice, .375, 1.125, .5);
             check(x, y, angle, twice, 2./3, 2./3, 2./3);
+            // Twelve 144 Hz frames cover exactly five stock frames.
+            double[] intervals = new double[12];
+            java.util.Arrays.fill(intervals, 60. / 144);
+            double[] five = multiply(multiply(twice, twice), stock);
+            check(x, y, angle, five, intervals);
+            check(x, y, angle, five, .3125, 2.75, .9375, 1);
+            CanyonFeedback trail = new CanyonFeedback();
+            trail.advance(x, y, angle, .375);
+            trail.advance(x, y, angle, 1);
+            for (int i = 0; i < 4; i++)
+                assert trail.matrix[i] == (float) stock[i] : "A late frame shifted the next 60 Hz sample";
+        }
+        // 14:19:48 packet 4001. The old alternating halves sampled x = 1716.661 and 1699.963.
+        CanyonFeedback packet = new CanyonFeedback();
+        for (int width : new int[]{1920, 2560}) {
+            packet.setViewport(width, 1080);
+            for (int frame = 0; frame < 8; frame++) {
+                packet.advance(.78720933, 1.02460992, Math.atan2(.29370582, .9558959), .5);
+                float[] m = packet.matrix;
+                double dx = .375 * 1920 / width, dy = -.375;
+                assert Math.abs(width * (m[0]*dx + m[2]*dy) - (1708.058 - 960)) < .001;
+                assert Math.abs(1080 * (.5 + m[1]*dx + m[3]*dy) - 185.026) < .001;
+            }
+        }
+        check(.25, 1, Math.acos(.8), new double[]{.2, .15, -.6, .8}, .375, .625);
+        // Blue 02 → 03 crosses a repeated positive eigenvalue. Manual changes from
+        // Voyage 02 and Volvic 04 to Blue 03 also cross the negative branch.
+        checkFade(.8, 1.01, .3);
+        checkFade(.01, .01, 2.78);
+        checkFade(.01, .01, 10.57);
+    }
+
+    private static void checkFade(double x, double y, double angle) {
+        CanyonFeedback trail = new CanyonFeedback();
+        for (int hz : new int[]{90, 120, 144}) {
+            float[] previous = new float[4];
+            for (int frame = 0; frame <= 18 * hz; frame++) {
+                double t = frame / (18. * hz);
+                t *= t * (3 - 2*t);
+                trail.advance(x + (.01 - x)*t, y + (1.51 - y)*t, angle + (.79 - angle)*t, 60. / hz);
+                float[] m = trail.matrix;
+                assert m[0]*m[3] > m[1]*m[2] : "History flipped during a preset blend";
+                for (int i = 0; i < 4; i++) {
+                    if (frame > 0) assert Math.abs(m[i] - previous[i]) < .05
+                            : "History jumped in a preset blend at " + hz + " Hz";
+                    previous[i] = m[i];
+                }
+            }
         }
     }
 
     private static void check(double x, double y, double angle, double[] expected, double... intervals) {
         CanyonFeedback feedback = new CanyonFeedback();
         double[] result = {1, 0, 0, 1};
+        float[] last = null;
+        double lastElapsed = 0;
         for (double elapsed : intervals) {
             feedback.advance(x, y, angle, elapsed);
             float[] m = feedback.matrix;
+            if (last != null && elapsed == lastElapsed)
+                assert java.util.Arrays.equals(last, m) : "Alternating history lookups";
+            last = m.clone();
+            lastElapsed = elapsed;
             result = multiply(result, new double[]{m[0], m[1], m[2], m[3]});
         }
         for (int i = 0; i < 4; i++)

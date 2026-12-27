@@ -5,8 +5,8 @@ import java.util.concurrent.ThreadLocalRandom;
 
 /** Preset order from the 3.01 music player's live selector table. */
 final class CanyonPresets {
-    static final int VOYAGE = 3;
-    // Keep the 46 stock controls intact and interpolate the derived values alongside them.
+    static final int VOYAGE = 3, VOLVIC = 5;
+    // Keep the 46 stock controls intact and append the derived values.
     private static final int CONTROLS = 46;
     static final int YAW = CONTROLS, PITCH = YAW + 1, GRAZING_RGB = PITCH + 1, SIZE = GRAZING_RGB + 3;
     static final String[] GROUP_NAMES = {"Bir A", "Bir B", "Bir C", "Voyage", "Volcano", "Volvic", "Blue"};
@@ -30,10 +30,14 @@ final class CanyonPresets {
     }
 
     static void prepare(float[] preset) {
+        aim(preset);
+        for (int c = 0; c < 3; c++) preset[GRAZING_RGB + c] = preset[8 + c] == 0 ? 1 : 0;
+    }
+
+    static void aim(float[] preset) {
         float x = preset[3] - preset[0], y = preset[4] - preset[1], z = preset[5] - preset[2];
         preset[YAW] = (float) Math.atan2(x, z);
         preset[PITCH] = (float) Math.atan2(y, Math.hypot(x, z));
-        for (int c = 0; c < 3; c++) preset[GRAZING_RGB + c] = preset[8 + c] == 0 ? 1 : 0;
     }
 
     static int otherGroup(int current) {

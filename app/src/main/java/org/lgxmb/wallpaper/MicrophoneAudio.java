@@ -52,10 +52,8 @@ final class MicrophoneAudio {
         active = null;
     }
 
-    boolean snapshot(long previousFrameNs, float[] output) {
-        long now = System.nanoTime();
-        if (previousFrameNs < now - 100_000_000L) previousFrameNs = now;
-        return history.readPeaks(previousFrameNs, now, 0, output);
+    boolean snapshot(long previousFrameNs, long frameNs, float[] output) {
+        return history.readFrame(previousFrameNs, frameNs, output);
     }
 
     MusicSnapshots history() { return history; }

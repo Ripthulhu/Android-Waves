@@ -14,12 +14,14 @@ final class GaiaRenderer {
     private final int[] maps = new int[4];
     private final GaiaSun sun = new GaiaSun();
     private final float[] pose = new float[11];
+    private final float[] aperture = new float[3];
     private WaveRenderer.Program program;
 
     private final int maxSize;
     private final CompletableFuture<GaiaMaps> textures;
     private final float anisotropy;
     private int nextMap;
+    private int levelIndex, row;
 
     GaiaRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
         int[] limit = new int[1];
@@ -42,24 +44,50 @@ final class GaiaRenderer {
 
     boolean ready() { return nextMap == maps.length; }
 
-    void prepare(boolean inheritedFrame) {
+    void prepare(boolean inheritedFrame) { prepare(inheritedFrame, 0); }
+
+    void prepare(boolean inheritedFrame, long uploadBudgetNs) {
         if (ready()) return;
         GaiaMaps available = inheritedFrame ? textures.join() : textures.getNow(null);
         if (available == null) return;
-        do { uploadNext(available.maps[nextMap]); } while (inheritedFrame && !ready());
+        long deadline = uploadBudgetNs > 0 ? System.nanoTime() + uploadBudgetNs : 0;
+        do { uploadNext(available.maps[nextMap], deadline); } while (inheritedFrame && !ready());
     }
 
-    private void uploadNext(GaiaMaps.Map map) {
+    private void uploadNext(GaiaMaps.Map map, long deadline) {
         glBindTexture(GL_TEXTURE_2D, maps[nextMap]);
-        int width = map.width(), height = map.height(), gpuLevel = 0;
-        for (ByteBuffer level : map.levels()) {
-            if (width <= maxSize && height <= maxSize) {
-                glCompressedTexImage2D(GL_TEXTURE_2D, gpuLevel++, GL_COMPRESSED_RGB8_ETC2,
+        // A shared cache may also contain levels from a larger context.
+        int first = 0;
+        while ((Math.max(map.width(), map.height()) >> first) > maxSize) first++;
+        if (levelIndex == 0) levelIndex = first;
+        while (levelIndex < map.levels().length) {
+            int width = Math.max(1, map.width() >> levelIndex);
+            int height = Math.max(1, map.height() >> levelIndex);
+            ByteBuffer level = map.levels()[levelIndex];
+            int gpuLevel = levelIndex - first;
+            if ((deadline != 0 && level.remaining() > 262144) || row > 0) {
+                // ANGLE decodes ETC2 on the CPU. Submit whole rows of 4x4 blocks
+                // between frames without resampling the image or dropping mip levels.
+                if (row == 0) glCompressedTexImage2D(GL_TEXTURE_2D, gpuLevel, GL_COMPRESSED_RGB8_ETC2,
+                        width, height, 0, level.remaining(), null);
+                int stride = ((width + 3) / 4) * 8;
+                int rows = Math.min(height - row, 4 * Math.max(1, 262144 / stride));
+                int bytes = stride * ((rows + 3) / 4);
+                ByteBuffer slice = level.duplicate();
+                slice.position(row / 4 * stride);
+                slice.limit(slice.position() + bytes);
+                glCompressedTexSubImage2D(GL_TEXTURE_2D, gpuLevel, 0, row, width, rows,
+                        GL_COMPRESSED_RGB8_ETC2, bytes, slice);
+                row += rows;
+            } else {
+                glCompressedTexImage2D(GL_TEXTURE_2D, gpuLevel, GL_COMPRESSED_RGB8_ETC2,
                         width, height, 0, level.remaining(), level);
+                row = height;
             }
-            width = Math.max(1, width / 2);
-            height = Math.max(1, height / 2);
+            if (row == height) { levelIndex++; row = 0; }
+            if (deadline != 0 && System.nanoTime() >= deadline) return;
         }
+        levelIndex = 0;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
@@ -79,11 +107,12 @@ final class GaiaRenderer {
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(0);
         program.use();
+        sun.update(System.currentTimeMillis());
         configureCamera(program, shot, destination);
-        if (sun.update(System.currentTimeMillis())) program.f2("uSubsolar", sun.longitude, sun.latitude);
         GaiaPaths.Light light = GaiaPaths.LIGHTS[flight.shotIndex()];
         GaiaPaths.Stars stars = GaiaPaths.STARS[flight.shotIndex()];
-        program.f3("uStarLight", stars.brightness(), stars.power(), stars.whiteness());
+        // With Earth hidden AddonGlare returns the scene directly, so draw only the sky.
+        if (earthGain <= 0f) program.f3("uStarLight", stars.brightness(), stars.power(), stars.whiteness());
         glUniform4f(program.location("uEarthLighting"), light.ground(), light.air(), light.seaGlint(), light.landGlint());
         program.f2("uGlintPower", light.seaPower(), light.landPower());
         program.f2("uCloudLighting", light.cloudBrightness(), light.cloudBlend());
@@ -97,12 +126,23 @@ final class GaiaRenderer {
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    void configureCamera(WaveRenderer.Program cameraProgram, GaiaFlight.Shot shot, WaveRenderer.Target destination) {
-        float aspect = (float) destination.width / destination.height;
-        float referenceField = (float) Math.tan(Math.toRadians(pose[10]) * .5);
-        float field = referenceField * Math.max(1, .70f / aspect);
-        float horizontal = field * aspect;
-        cameraProgram.f3("uProjection", horizontal, field, aspect < 1 ? referenceField * 16 / 9 : horizontal);
+    void configureStars(WaveRenderer.Program compose, GaiaFlight flight, float skyGain, WaveRenderer.Target destination) {
+        GaiaPaths.Stars stars = GaiaPaths.STARS[flight.shotIndex()];
+        compose.use();
+        configureCamera(compose, flight.shot(), destination);
+        compose.f3("uStarLight", stars.brightness(), stars.power(), stars.whiteness());
+        compose.f("uStarGain", skyGain);
+        compose.f("uCloudBlend", GaiaPaths.LIGHTS[flight.shotIndex()].cloudBlend());
+        // Units 0–7 are rebound for the eight glare levels before composition.
+        compose.i("uClouds", 8);
+        glActiveTexture(GL_TEXTURE0 + 8);
+        glBindTexture(GL_TEXTURE_2D, maps[1]);
+    }
+
+    private void configureCamera(WaveRenderer.Program cameraProgram, GaiaFlight.Shot shot, WaveRenderer.Target destination) {
+        GaiaFlight.projection(pose[10], (float) destination.width / destination.height, aperture);
+        cameraProgram.f2("uSubsolar", sun.longitude, sun.latitude);
+        cameraProgram.f3("uProjection", aperture[0], aperture[1], aperture[2]);
         cameraProgram.f("uDistance", pose[9]);
         cameraProgram.f3("uEyeDirection", pose[0], pose[1], pose[2]);
         cameraProgram.f3("uForward", pose[3], pose[4], pose[5]);

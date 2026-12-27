@@ -612,7 +612,7 @@ void main() {
     o10.w=vv.w;
   }
   o0.y+=(aParticle.y-aBirthY)*uPortraitSpread*uModelviewProjection[1].y;
-  gl_Position=fitWaveFrame(o0);
+  gl_Position=fitSparkleFrame(o0,aParticle.xyz,uModelviewProjection[0],uModelviewProjection[3]);
   vBackdropTransmission=1.0;
   if(uAmbientEnabled && o0.w>0.000001)
     vBackdropTransmission=texture(uAmbient,0.5*(o0.xy/o0.w)+0.5).r;

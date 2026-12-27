@@ -4,6 +4,31 @@ import static org.lgxmb.wallpaper.WallpaperSettings.*;
 
 public final class AddonGlareCheck {
     public static void main(String[] args) {
+        // A dim foreground fades the finished image, including overlapping ink and glare.
+        // The zero endpoint draws just the backdrop and must not extract bright pixels.
+        for (float background : new float[]{0, .35f, 1}) {
+            assert MusicEffect.sceneLight(background, 0) == 0;
+            for (float light : new float[]{.01f, .25f, .35f, .8f, 1}) {
+                float gain = MusicEffect.sceneLight(background, light);
+                assert gain >= background && gain >= light;
+                float mix = MusicEffect.foregroundOpacity(background, light);
+                assert Math.abs(gain * mix - light) < 1e-6f;
+                if (light >= background) assert gain == light && mix == 1;
+            }
+        }
+
+        for (int mode : new int[]{MUSIC_MODULAR, MUSIC_CONSCIOUS_THOUGHT}) {
+            var source = AddonGlare.Source.forEffect(mode);
+            assert source.filterExtent(2400, 1080) == 1920;
+            assert source.filterExtent(1080, 2400) == 1920;
+            assert source.filterExtent(1080, 1200) == 1200;
+        }
+        assert AddonGlare.Source.forEffect(MUSIC_CONSCIOUS_THOUGHT) == AddonGlare.Source.BRUSHES;
+        assert AddonGlare.Source.forEffect(MUSIC_MODULAR) != AddonGlare.Source.BRUSHES;
+        for (int mode : new int[]{MUSIC_FIBRE, MUSIC_ALLSEEING, MUSIC_ODYSSEY})
+            assert AddonGlare.Source.forEffect(mode).filterExtent(1080, 2400) == 2400;
+        assert AddonGlare.Source.GAIA.filterExtent(1080, 2400) == 2400;
+
         float[] kernel = new float[24], weights = new float[7];
         assert AddonGlare.kernel(kernel, 0, 2.2f) == 5;
         assert AddonGlare.kernel(kernel, 1, 2.9f) == 7;
@@ -24,6 +49,31 @@ public final class AddonGlareCheck {
         assert Math.abs(earthScales[0] - .757104f) < .0001f;
         assert Math.abs(earthScales[7] - 10.22675f) < .0002f;
         for (var p : GaiaGlare.SHOTS) assert p.count() == 8 && p.first() >= 0 && p.first() <= 1;
+        // Only the two measured solar halos gain light. Preserve the rim and broadest haze.
+        for (int shot = 0; shot < GaiaGlare.SHOTS.length; shot++) {
+            var p = GaiaGlare.SHOTS[shot];
+            for (int height : new int[]{360, 1080, 1920}) {
+                AddonGlare.scaleWeights(p, p.level(), earthScales);
+                float[] original = earthScales.clone();
+                GaiaGlare.adjustHalo(p, earthScales, height, false);
+                float[] fixed = original.clone();
+                GaiaGlare.adjustHalo(p, fixed, height, true);
+                for (int i = 0; i < p.count(); i++) {
+                    float gain = 1;
+                    if (shot == 22 && i >= 2 && i < 6) gain = 1.4f;
+                    if (shot == 26 && i >= 2 && i < 7) gain = height == 360 ? 1.7f : 2;
+                    assert Math.abs(earthScales[i] - original[i] * gain) < 1e-6f;
+                    if (shot == 26 && i >= 2 && i <= 4) gain *= 2;
+                    if (shot == 26 && i == 6) gain *= .5f;
+                    assert Math.abs(fixed[i] - original[i] * gain) < 1e-6f;
+                }
+            }
+        }
+        // At the outer edge of the solar halo, red spreads furthest on the warm flybys.
+        for (int shot : new int[]{7, 8, 19}) { // 2a, 2b, 6a
+            var p = GaiaGlare.SHOTS[shot];
+            assert p.redRadius() > p.greenRadius() && p.greenRadius() > p.blueRadius();
+        }
         var brushes = AddonGlare.profile(MUSIC_CONSCIOUS_THOUGHT, 0);
         AddonGlare.scaleWeights(brushes, brushes.level(), weights);
         assert brushes.count() == 1 && Math.abs(weights[0] - .09f) < 1e-6f;

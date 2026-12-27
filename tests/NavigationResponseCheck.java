@@ -16,6 +16,29 @@ public final class NavigationResponseCheck {
     private static void exact(double actual, double expected, String label) {
         if (actual != expected) throw new AssertionError(label + ": " + actual + " != " + expected);
     }
+
+    private static void windDelay(JSONObject reference) throws Exception {
+        ParticleSimulation particles = new ParticleSimulation(reference, new WaveSimulation(reference));
+        particles.setNavigationEnabled(true);
+        var responseField = ParticleSimulation.class.getDeclaredField("navigation");
+        var windField = ParticleSimulation.class.getDeclaredField("iconWind");
+        responseField.setAccessible(true);
+        windField.setAccessible(true);
+        NavigationResponse response = (NavigationResponse) responseField.get(particles);
+        IconWind wind = (IconWind) windField.get(particles);
+        particles.navigate(1);
+        particles.advanceWithWave(1, 1, null, 0, 16_666_667L, 0);
+        exact(response.strength, .03f, "Right impulse on the first worker tick");
+        if (wind.active) throw new AssertionError("Icon wind started on the impulse tick");
+        particles.navigate(2);
+        particles.advanceWithWave(1, 1, null, 0, 16_666_667L, 0);
+        exact(response.strength, .0594f, "Up impulse on the second worker tick");
+        exact(wind.field[3 * (11 * 32 + 8) + 1], -61, "Right wind on the second worker tick");
+        exact(wind.field[28], 0, "Up wind has not started yet");
+        particles.advanceWithWave(1, 1, null, 0, 16_666_667L, 0);
+        exact(wind.field[28], -124, "Up wind on the third worker tick");
+    }
+
     public static void main(String[] args) throws Exception {
         // 3.01 guest instructions 0x6669c and 0x64a78, mixed-direction case.
         NavigationResponse mixed = new NavigationResponse();
@@ -31,6 +54,7 @@ public final class NavigationResponseCheck {
         exact(mixed.brownian, 0, "vertical presses alone cause no Brownian impulse");
 
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
+        windDelay(reference);
         // The JS fixture covers the d-pad response alone. The live moving-icon
         // field has its own capture check.
         for (int i = 0; i < 4; i++) reference.getJSONArray("particleParams").put(0x8a0 + i, 0);

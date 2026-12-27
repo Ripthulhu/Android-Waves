@@ -13,6 +13,7 @@ final class WaveScene {
     WaveSimulation wave;
     ParticleSimulation particles;
     final ScrollMotion scroll = new ScrollMotion();
+    private final PendingNavigation navigation = new PendingNavigation();
     final PhoneMotionResponse phoneMotion = new PhoneMotionResponse();
     private final ArrayList<Object> wallpapers = new ArrayList<>();
     private final ArrayList<Object> fullscreenHosts = new ArrayList<>();
@@ -20,10 +21,11 @@ final class WaveScene {
     private final FrameTiming timing = new FrameTiming();
     private Object owner;
     private WallpaperSettings configured;
-    private int[] sessionVariants;
+    private int[] sessionVariants, pendingVariants;
     private long lastFrameNs = Long.MIN_VALUE;
     private long presentationRevision;
-    private float waveSpeed = 1, scrollStrength;
+    private double waveSpeed = 1;
+    private float scrollStrength;
     final float[] musicWeights = new float[WallpaperSettings.MUSIC_MODES.length];
     private final float[] fadeStart = new float[musicWeights.length];
     private float fadeProgress = 1;
@@ -32,9 +34,11 @@ final class WaveScene {
     final GaiaFlight gaiaFlight = new GaiaFlight();
     double musicTime;
     final MusicBands musicBands = new MusicBands();
+    private long lastBandFrameNs = Long.MIN_VALUE;
     private final long[] previousAudioFrame = new long[musicWeights.length];
     private final long[] consumedAudio = new long[musicWeights.length];
     ConsciousFlock consciousFlock;
+    final CanvasCheckpoint consciousCanvas = new CanvasCheckpoint();
     ModularMotion modularMotion;
     OdysseyMotion odysseyMotion;
     PatternMotion patternMotion;
@@ -44,6 +48,7 @@ final class WaveScene {
     float canyonTiltX;
     private float canyonTiltY;
     private boolean portraitDisplay;
+    private int consciousWidth = 1920, consciousHeight = 1080;
     private final PhoneMotion canyonMotion = new PhoneMotion(true);
     private int canyonRotation = -1;
     private float canyonTiltGain;
@@ -74,18 +79,24 @@ final class WaveScene {
         chooseOwner();
     }
 
-    void deactivate(Object host) {
+    Runnable deactivate(Object host) {
+        boolean retarget = awaitingWallpaper && visibleWallpaper() == host;
         wallpapers.remove(host);
         fullscreenHosts.remove(host);
         dreams.remove(host);
         chooseOwner();
+        return retarget && awaitingWallpaper ? requestWallpaperFrame() : null;
     }
 
     void wallpaperAttached(Object host, Runnable redraw) { attachedWallpapers.put(host, redraw); }
 
-    void wallpaperDetached(Object host) {
+    Runnable wallpaperDetached(Object host) {
+        boolean retarget = awaitingWallpaper && visibleWallpaper() == host;
         if (attachedWallpapers.remove(host) == null)
             throw new IllegalStateException("Wallpaper was not attached");
+        if (!awaitingWallpaper) return null;
+        if (attachedWallpapers.isEmpty()) return finishWallpaperHandoff();
+        return retarget ? requestWallpaperFrame() : null;
     }
 
     Runnable beginWallpaperHandoff(Object dream, Runnable ready) {
@@ -93,7 +104,19 @@ final class WaveScene {
         // Hold the last dream frame until the wallpaper has actually submitted it.
         awaitingWallpaper = true;
         wallpaperReady = ready;
-        // Redraw hidden wallpaper buffers without making them part of the dream's transition.
+        return requestWallpaperFrame();
+    }
+
+    private Object visibleWallpaper() {
+        // Match the wallpaper that will inherit the scene when the dream leaves.
+        for (Object host : wallpapers) if (attachedWallpapers.containsKey(host)) return host;
+        return null;
+    }
+
+    private Runnable requestWallpaperFrame() {
+        Object visible = visibleWallpaper();
+        if (visible != null) return attachedWallpapers.get(visible);
+        // Android can keep every wallpaper hidden until the dream finishes.
         ArrayList<Runnable> redraws = new ArrayList<>(attachedWallpapers.values());
         return () -> { for (Runnable redraw : redraws) redraw.run(); };
     }
@@ -104,6 +127,26 @@ final class WaveScene {
         portraitDisplay = width < height;
     }
 
+    void setConsciousCanvas(int width, int height) {
+        consciousWidth = width;
+        consciousHeight = height;
+    }
+
+    // The paint is premultiplied RGBA before lighting, glare and fractional brush previews.
+    // Only completed pixels cross GL contexts. Both hosts access them under the scene lock.
+    static final class CanvasCheckpoint {
+        java.nio.ByteBuffer pixels;
+        int width, height;
+        float aspect;
+        long tick = -1;
+        ConsciousFlock flock;
+
+        boolean canResume(ConsciousFlock current) {
+            return pixels != null && flock == current && tick >= 0 && tick <= current.paintTick
+                    && tick >= current.oldestStamp() - 1 && !current.clearedSince(tick);
+        }
+    }
+
     float canyonPitch() {
         return portraitDisplay ? -canyonTiltY : canyonTiltY;
     }
@@ -111,8 +154,14 @@ final class WaveScene {
 
     Runnable wallpaperPresented(Object host, long stamp) {
         if (!awaitingWallpaper || !attachedWallpapers.containsKey(host)) return null;
+        Object visible = visibleWallpaper();
+        if (visible != null && visible != host) return null;
         // Battery Saver can replace a music frame while the wallpaper buffer is being submitted.
         if (stamp != presentationRevision) return attachedWallpapers.get(host);
+        return finishWallpaperHandoff();
+    }
+
+    private Runnable finishWallpaperHandoff() {
         Runnable ready = wallpaperReady;
         endWallpaperHandoff();
         return ready;
@@ -134,6 +183,7 @@ final class WaveScene {
         endWallpaperHandoff();
         // A handoff keeps the scene, but never catches up time spent hidden.
         timing.pause();
+        navigation.clear();
         phoneMotion.recenter();
         if (particles != null) particles.clearPadSensors();
     }
@@ -146,12 +196,24 @@ final class WaveScene {
     }
 
     void nextSessionVariant(int mode, int count) {
-        if (sessionVariants == null) {
-            sessionVariants = new int[musicWeights.length];
-            if (configured != null) for (int i : WallpaperSettings.MUSIC_MODES)
-                sessionVariants[i] = configured.musicVariant(i);
+        queueSessionVariant(mode, count);
+        applyQueuedVariants();
+    }
+
+    // A paused desktop may redraw on a new surface before the simulation can move.
+    // Keep its palette and paint on the same variation until the next live frame.
+    void queueSessionVariant(int mode, int count) {
+        if (pendingVariants == null) {
+            pendingVariants = new int[musicWeights.length];
+            for (int i : WallpaperSettings.MUSIC_MODES) pendingVariants[i] = musicVariant(i);
         }
-        sessionVariants[mode] = (sessionVariants[mode] + 1) % count;
+        pendingVariants[mode] = (pendingVariants[mode] + 1) % count;
+    }
+
+    private void applyQueuedVariants() {
+        if (pendingVariants == null) return;
+        sessionVariants = pendingVariants;
+        pendingVariants = null;
     }
 
     boolean canCycleVisualizer(Object host, Host role, int playingMode) {
@@ -174,6 +236,18 @@ final class WaveScene {
         if (!isOwner(host) || awaitingWallpaper) return;
         requestedVisualizer = mode;
         if (fadeProgress == 0 || fadeProgress == 1) startMusicFade();
+    }
+
+    // A new selection or GL context invalidates the previously staged destination.
+    // Finish a visible fade, but hold its source if the next fade hasn't drawn yet.
+    void holdCurrentFade(Object host) {
+        int target = visualizer;
+        if (fadeProgress == 0) {
+            for (int mode : WallpaperSettings.MUSIC_MODES) {
+                if (musicWeights[mode] == 1) { target = mode; break; }
+            }
+        }
+        setVisualizer(host, target);
     }
 
     private void startMusicFade() {
@@ -209,6 +283,7 @@ final class WaveScene {
 
     void pauseForBatterySaver() {
         timing.pause();
+        navigation.clear();
         visualizerDelta = 0;
         requestedVisualizer = WallpaperSettings.MUSIC_OFF;
         if (!hasMusicVisualizer()) return;
@@ -243,13 +318,93 @@ final class WaveScene {
         if (particles.limit > 0 && settings.particleCount == 0) particles.resetEmitterHistory();
         particles.limit = settings.particleCount;
         particles.setNavigationEnabled(settings.navigationParticles && settings.particleCount > 0);
+        if (!settings.navigationParticles || settings.particleCount == 0) navigation.clear();
         phoneMotion.configure(settings.phoneMotion && settings.extraWaveMotion, settings.motionStrengthPercent / 100f);
-        waveSpeed = settings.waveSpeedPercent / 100f;
+        waveSpeed = settings.waveSpeedPercent / 100d;
         scrollStrength = settings.scrollStrengthPercent / 100f;
     }
 
+    // Keep callbacks in order until the rendering thread can apply the page
+    // hysteresis. 32 entries cover the 100 ms frame cap even at 240 Hz.
+    static final class LauncherOffsets {
+        private static final int SIZE = 32;
+        private final long[] times = new long[SIZE];
+        private final float[] xs = new float[SIZE], ys = new float[SIZE];
+        private final float[] xSteps = new float[SIZE], ySteps = new float[SIZE];
+        private int head, count;
+
+        boolean hasOffsets() { return count != 0; }
+
+        void add(long timeNs, float x, float y, float xStep, float yStep) {
+            int i = (head + count) % SIZE;
+            times[i] = timeNs;
+            xs[i] = x;
+            ys[i] = y;
+            xSteps[i] = xStep;
+            ySteps[i] = yStep;
+            if (count == SIZE) head = (head + 1) % SIZE;
+            else count++;
+        }
+
+        void apply(WaveScene scene, Object host, long frameNs) {
+            while (count > 0 && (frameNs == 0 || times[head] <= frameNs)) {
+                scene.setOffsets(host, xs[head], ys[head], xSteps[head], ySteps[head], times[head]);
+                // Retain the current page for a surface replacement or a frozen redraw.
+                if (count == 1) break;
+                head = (head + 1) % SIZE;
+                count--;
+            }
+        }
+    }
+
+    // A subframe may accept a launcher change without running a worker tick.
+    // Consume at most one accepted direction per tick, including after a dropped frame.
+    private static final class PendingNavigation implements ParticleSimulation.NavigationQueue {
+        private static final int SIZE = 32;
+        private final long[] times = new long[SIZE];
+        private final int[] directions = new int[SIZE];
+        private int head, count;
+
+        void clear() { count = 0; }
+
+        void discardBefore(long startNs) {
+            while (count > 0 && times[head] < startNs) poll(startNs);
+        }
+
+        void add(long timeNs, int direction) {
+            int i = (head + count) % SIZE;
+            times[i] = timeNs;
+            directions[i] = direction;
+            if (count == SIZE) head = (head + 1) % SIZE;
+            else count++;
+        }
+
+        @Override public int poll(long tickNs) {
+            if (count == 0 || times[head] > tickNs) return 4;
+            int direction = directions[head];
+            head = (head + 1) % SIZE;
+            count--;
+            return direction;
+        }
+    }
+
     void setOffsets(Object host, float x, float y, float xStep, float yStep) {
-        if (isOwner(host) && wallpapers.contains(host)) scroll.setOffsets(x, y, xStep, yStep);
+        setOffsets(host, x, y, xStep, yStep, lastFrameNs);
+    }
+
+    void setOffsets(Object host, float x, float y, float xStep, float yStep, long timeNs) {
+        if (!isOwner(host) || !wallpapers.contains(host)) return;
+        scroll.setOffsets(x, y, xStep, yStep);
+        int direction = scroll.consumeNavigationDirection();
+        if (direction != 4 && waveWeight() > 0 && configured != null
+                && configured.navigationParticles && particles.limit > 0)
+            navigation.add(timeNs, direction);
+    }
+
+    void startPhoneMotion(Object host, PhoneMotion sensor, int rotation, long nowNs) {
+        sensor.start(rotation, nowNs);
+        // A new zero after rotation or a visualizer switch must not look like a tilt.
+        if (isOwner(host)) phoneMotion.recenter();
     }
 
     void setPhoneMotion(Object host, float tiltX, float tiltY, float shake) {
@@ -297,9 +452,16 @@ final class WaveScene {
         presentationRevision++;
         float elapsed = timing.deltaSeconds(frameNs);
         visualizerDelta = elapsed;
-        if (!(elapsed > 0)) return;
+        if (!(elapsed > 0)) {
+            // The first page after a pause or handoff establishes a baseline.
+            navigation.clear();
+            return;
+        }
+        applyQueuedVariants();
         advanceMusicFade(elapsed);
         if (musicWeights[WallpaperSettings.MUSIC_CANYON] > 0) {
+            if (canyonTerrain == null) canyonTerrain = new CanyonTerrain();
+            canyonTerrain.setCapture(audioHistory, previous);
             canyonMotion.sample(sensorTimeNs, canyonTiltGain);
             canyonTiltX = -canyonMotion.tiltX();
             canyonTiltY = -canyonMotion.tiltY();
@@ -310,56 +472,63 @@ final class WaveScene {
         }
         if (musicWeights[WallpaperSettings.MUSIC_GAIA] > 0) gaiaFlight.advance(elapsed);
         if (visibleBandEffect() != WallpaperSettings.MUSIC_OFF) {
-            musicBands.advance(elapsed, spectrum);
+            // Release old Filaments peaks across inactive scenes without running
+            // any detectors or animation while those scenes are hidden.
+            if (lastBandFrameNs != Long.MIN_VALUE && lastBandFrameNs < previous)
+                musicBands.advance((previous - lastBandFrameNs) * 1e-9f, null);
+            lastBandFrameNs = frameNs;
+            if (audioHistory != null && musicWeights[WallpaperSettings.MUSIC_FILAMENTS] > 0)
+                musicBands.advanceFilaments(audioHistory, previous, frameNs);
+            else musicBands.advance(elapsed, spectrum);
             musicTime += elapsed;
             for (int mode = WallpaperSettings.MUSIC_ALIEN_CONTACT; mode < musicWeights.length; mode++) {
                 if (musicWeights[mode] == 0) continue;
                 if (audioHistory == null) advanceEffect(mode, elapsed);
-                else advanceWithAudio(mode, elapsed, previous, frameNs, audioHistory);
+                else advanceWithAudio(mode, previous, frameNs, audioHistory);
             }
         }
         // Launcher swipes can finish while another visualizer covers the waves.
         scroll.advance(elapsed);
-        int navigation = scroll.consumeNavigationDirection();
-        if (waveWeight() == 0) return;
+        if (waveWeight() == 0) {
+            navigation.clear();
+            return;
+        }
         phoneMotion.advance(elapsed);
         wave.setPhoneMotion(phoneMotion.waveX, phoneMotion.waveY, phoneMotion.waveShake);
         if (samples == null) particles.clearPadSensors();
-        if (navigation != 4) particles.navigate(navigation);
-        float sceneSeconds = elapsed * waveSpeed * scroll.speed(scrollStrength);
-        float waveSeconds = sceneSeconds * phoneMotion.speed();
+        // Keep the frame timestamp precision through the speed adjustment and
+        // apply FrameTiming's 100 ms cap before splitting the emitter ticks.
+        long elapsedNs = Math.min(frameNs - previous, 100_000_000L);
+        if (previous < frameNs - elapsedNs) navigation.discardBefore(frameNs - elapsedNs);
+        double sceneTicks = elapsedNs * 60e-9 * waveSpeed * scroll.speed(scrollStrength);
         if (particles.limit == 0) {
-            wave.advance(waveSeconds);
+            wave.advanceTicks(sceneTicks * phoneMotion.speed());
             return;
         }
-        // The emitter measures velocity between successive wave meshes, even on a 30 fps display.
-        int steps = Math.max(1, Math.round(sceneSeconds * 60));
-        float realStep = elapsed / steps;
         float strength = configured == null ? 0 : configured.motionStrengthPercent / 100f;
-        for (int i = 1; i <= steps; i++) {
-            wave.advance(waveSeconds / steps);
-            long endNs = sensorTimeNs - Math.round((steps - i) * (double) realStep * 1_000_000_000);
-            particles.advance(sceneSeconds / steps, samples, endNs, realStep, strength, i == steps);
-        }
+        particles.advanceWithWave(sceneTicks, phoneMotion.speed(), samples, sensorTimeNs, elapsedNs, strength,
+                frameNs, navigation);
     }
 
-    private void advanceWithAudio(int mode, float elapsed, long previous, long now, MusicSnapshots history) {
+    private void advanceWithAudio(int mode, long previous, long now, MusicSnapshots history) {
         // A handoff, hidden surface or slow frame must not replay notes from outside the simulated interval.
         long start = Math.max(previous, now - 100_000_000L);
         if (previousAudioFrame[mode] != previous || start != previous) consumedAudio[mode] = start;
         previousAudioFrame[mode] = now;
-        double remaining = elapsed;
+        // Keep the frame timestamps precise through the split. Rounding each piece to float
+        // could move a packet on the 50 ms boundary into a different tick at 144 Hz.
+        double remaining = (now - start) * 1e-9;
         while (remaining > 0) {
             double before = tickFraction(mode);
-            float untilTick = (float)((1 - before) / 60);
+            double untilTick = (1 - before) / 60;
             if (before + 60.0 * untilTick < 1) untilTick = Math.nextUp(untilTick);
-            // Float seconds round a nominal 30 Hz frame a few nanoseconds short of two native ticks.
-            float step = remaining + 1e-8 >= untilTick ? untilTick : (float)remaining;
-            remaining = Math.max(0, remaining - step);
-            long end = now - Math.round((now - start) * remaining / elapsed);
+            double step = remaining + 1e-9 >= untilTick ? untilTick : remaining;
+            remaining -= step;
+            if (remaining < 1e-9) remaining = 0;
+            long end = now - Math.round(remaining * 1e9);
             musicBands.sampleInputs(history, consumedAudio[mode], end);
             advanceEffect(mode, step);
-            // A 120 Hz intermediate draw advances interpolation only. Keep its samples until the tick consumes them.
+            // Intermediate draws keep their samples until a simulation tick consumes them.
             if (before + 60.0 * step - tickFraction(mode) > .5) consumedAudio[mode] = end;
         }
     }
@@ -371,17 +540,17 @@ final class WaveScene {
             case WallpaperSettings.MUSIC_MODULAR -> modularMotion == null ? 0 : modularMotion.tickFraction();
             case WallpaperSettings.MUSIC_ALLSEEING -> patternMotion == null ? 0 : patternMotion.allseeingFraction();
             case WallpaperSettings.MUSIC_ALIEN_CONTACT -> patternMotion == null ? 0 : patternMotion.alienFraction();
-            case WallpaperSettings.MUSIC_FIBRE ->
-                    fibreMotion == null || fibreMotion.variant != musicVariant(mode) ? 0 : fibreMotion.fraction;
+            case WallpaperSettings.MUSIC_FIBRE -> fibreMotion == null ? 0 : fibreMotion.fraction;
             default -> 0;
         };
     }
 
-    private void advanceEffect(int mode, float elapsed) {
+    private void advanceEffect(int mode, double elapsed) {
         switch (mode) {
             case WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT -> {
                 if (consciousFlock == null) consciousFlock = new ConsciousFlock();
                 consciousFlock.setVariant(musicVariant(mode));
+                consciousFlock.setCanvasSize(consciousWidth, consciousHeight);
                 consciousFlock.advance(elapsed, musicBands);
             }
             case WallpaperSettings.MUSIC_ODYSSEY -> {

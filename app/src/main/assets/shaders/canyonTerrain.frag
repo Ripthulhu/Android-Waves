@@ -1,19 +1,19 @@
 #version 300 es
 precision highp float;
 
-uniform vec2 terrainScale, detailScale;
+uniform vec2 detailScale;
 uniform vec3 fogColour, lineColour, lineShape;
-uniform float detailTravel, slide, bump, fadeColour, terrainGain, progress, skyBlur;
+uniform float detailTravel, bump, fadeColour, terrainGain, skyBlur;
 uniform bool hdrHighlights;
 uniform sampler2D surfaceDetail;
 uniform highp sampler2D surfacePalette;
 in vec3 world, normal;
 in vec4 viewAndVisibility;
+in float across;
 in float blur;
 out vec4 pixel;
 
 void main() {
-    float across = (world.x / max(.05, terrainScale.y) + slide + .5) / 127.;
     vec2 uv = vec2((.5 + across) * detailScale.x, world.z * detailScale.x / 128. + detailTravel);
     // Keep the original bilinear grain nearby and restore full mip filtering towards the horizon.
     vec2 texels = uv * 128.;
@@ -34,15 +34,26 @@ void main() {
     incidence += overlap * overlap / max(span, .000001);
     // World Z is relative to the scroll time minus 127 rows.
     if (world.z > 126.9) discard;
-    vec3 material = texture(surfacePalette, vec2(incidence, .5)).rgb;
+    // Invert CanyonPalette's quartic spacing and sample between the two endpoint texel centres.
+    float position = 1. - sqrt(sqrt(max(0., 1. - incidence)));
+    float width = float(textureSize(surfacePalette, 0).x);
+    vec3 material = texture(surfacePalette, vec2((position * (width - 1.) + .5) / width, .5)).rgb;
 
     // Sample the stripe between mesh rows so narrow presets keep a steady peak as they scroll.
     float stripe = 1. - smoothstep(0., max(.001, detailScale.y), abs(world.z - lineShape.x));
     float lineMix = .2 * abs(world.y) * stripe;
-    vec3 ground = mix(material, lineColour * fadeColour, lineMix);
+    vec3 line = lineColour * fadeColour;
+    vec3 ground = mix(material, line, lineMix);
+    if (lineMix > 1.) {
+        // A grazing reflection can exceed the stripe in every channel. Keep its
+        // colour as the extrapolation darkens, without capping bright overdrive.
+        float peak = max(ground.r, max(ground.g, ground.b));
+        float linePeak = max(.0001, max(line.r, max(line.g, line.b)));
+        ground = mix(max(ground, .5 * line), ground, smoothstep(.5 * linePeak, linePeak, peak));
+    }
     float side = min(1., abs(2. * across));
-    // Let the last rows disappear into fog before the mesh ends, even in clear presets.
-    float endFade = smoothstep(0., 4., min(world.z + progress, 126.9 - world.z));
+    // Both fades stay fixed in world space when the row ring rolls over.
+    float endFade = smoothstep(0., 4., min(world.z, 126.9 - world.z));
     float visible = viewAndVisibility.w * (1. - side * side * side) * endFade;
     vec3 colour = mix(fogColour, ground * terrainGain, visible);
     vec3 surface = clamp(colour, 0., 1.);

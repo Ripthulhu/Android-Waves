@@ -3,7 +3,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     const p = gl.createProgram();
     gl.attachShader(p, compile(gl.VERTEX_SHADER, terrainVertex));
     gl.attachShader(p, compile(gl.FRAGMENT_SHADER, terrainFragment));
-    gl.transformFeedbackVaryings(p, ['world', 'normal', 'gl_Position', 'viewAndVisibility', 'blur'], gl.INTERLEAVED_ATTRIBS);
+    gl.transformFeedbackVaryings(p, ['world', 'normal', 'gl_Position', 'viewAndVisibility', 'blur', 'across'], gl.INTERLEAVED_ATTRIBS);
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
     gl.useProgram(p);
@@ -17,7 +17,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     gl.uniform2f(u('fogDepth'), 10, 40);
     gl.uniform2f(u('focus'), 5, 50);
     gl.uniform3f(u('lineShape'), -10, 0, 0);
-    gl.uniform2f(u('rowEffect'), 0, -60);
+    gl.uniform2f(u('rowEffect'), 0, rows);
     const height = (x, z) => .03 * (x-60)**2 + .12 * (z-8)**2;
     const texels = new Float32Array(128*128);
     for (let z=0; z<128; z++) {
@@ -25,14 +25,20 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
         texels.set([5,1,1.1,20], z*128+30);
         texels.set([9,11,11,9], z*128+42);
     }
+    // Keep analytic curves at full precision. Use the actual half-float format for the capture below.
+    function paired(values) {
+        const rgba = new Float32Array(4 * values.length);
+        for (let i=0; i<values.length; i++) rgba[4*i] = rgba[4*i+1] = values[i];
+        return rgba;
+    }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 128, 128, 0, gl.RED, gl.FLOAT, texels);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 128, 128, 0, gl.RGBA, gl.FLOAT, paired(texels));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
-    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 15*4, gl.STREAM_READ);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 16*4, gl.STREAM_READ);
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buffer);
     gl.enable(gl.RASTERIZER_DISCARD);
     function read(id, smooth) {
@@ -40,7 +46,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
         gl.beginTransformFeedback(gl.POINTS);
         gl.drawArrays(gl.POINTS, id, 1);
         gl.endTransformFeedback();
-        const data = new Float32Array(15);
+        const data = new Float32Array(16);
         gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, data);
         return data;
     }
@@ -57,17 +63,38 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     sub(65,10).forEach((v,i) => near(v, corner[i]));
     const midRow = standard(65,10.5);
     near(midRow[1], height(65,10.5));
-    near(-midRow[5]/midRow[4], .24*(10.5-8));
+    // The light spans two rows, even though the geometry is subdivided every half row.
+    near(-midRow[5]/midRow[4], .48*(10.5-8));
     for (const [x,z] of [[65.5,10],[65,10.5],[65.5,10.5]]) {
         const [wx, h, wz, nx, ny, nz] = sub(x,z);
         near(wx, x-64); near(wz, z); near(h, height(x,z));
-        near(-nx/ny, .06*(x-60)); near(-nz/ny, .24*(z-8));
+        near(-nx/ny, .06*(x-60)); near(-nz/ny, .48*(z-8));
     }
     const peak = sub(31.5,10)[1];
     if (!(peak >= 1 && peak <= 1.1)) throw Error('Canyon midpoint overshot a sharp ridge: '+peak);
     near(sub(43.5,10)[1],11.25);
     near(sub(43.5,10)[3],0);
-    near(sub(65.5,rows)[1], (height(65,rows)+height(66,rows))/2);
+    const edge = standard(65,rows);
+    sub(65.5,rows).forEach((v,i) => near(v,edge[i]));
+    // The grid bends with each row's slide. Surface detail follows its original column.
+    const slides = Float32Array.from({length:128}, (_,z) => z*.125);
+    gl.uniform1fv(u('rowSlides'),slides);
+    for (const sample of [standard,sub]) {
+        const x = sample === sub ? 65.5 : 65;
+        const vertex = sample(x,10.5);
+        near(vertex[0],x-64-10.5*.125); near(vertex[1],height(x,10.5)); near(vertex[2],10.5);
+        near(-vertex[5]/vertex[4],2*(.24*2.5+.125*.06*(x-60)));
+        near(vertex[15],(x-63.5)/127);
+    }
+    // At a fixed Blue 03 UV, stock vertices retained the slide of each row.
+    slides[9] = 24-22.609375;
+    slides[10] = 24-22.328125;
+    slides[11] = 24-21.875;
+    gl.uniform1fv(u('rowSlides'),slides);
+    gl.uniform2f(u('terrainScale'),1,2.45);
+    for (const z of [9,10,11]) near(sub(88,z)[0],(24-slides[z])*2.45);
+    gl.uniform2f(u('terrainScale'),1,1);
+    gl.uniform1fv(u('rowSlides'),slides.fill(0));
     // The audio grid rises through the eye while the camera is between four vertices.
     gl.uniform3f(u('eye'),1.25,-15,10.25);
     for (const x of [65,65.5,66]) for (const z of [10,10.5,11]) {
@@ -96,6 +123,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
         const inside = Math.abs(clip[8]) <= clip[9];
         if (inside !== (depth>.1 && depth<10000)) throw Error('Canyon clip plane at depth '+depth);
     }
+    gl.uniform2f(u('rowEffect'),0,-60);
     gl.uniform1i(u('separateRows'), 1);
     for (let id=0; id<4; id++) {
         const loose = read(id,false);
@@ -107,28 +135,71 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     const tail = new Float32Array(128*2);
     tail.fill(2,0,128);
     tail.fill(10,128);
-    gl.texSubImage2D(gl.TEXTURE_2D,0,0,126,128,2,gl.RED,gl.FLOAT,tail);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,126,128,2,gl.RGBA,gl.FLOAT,paired(tail));
     gl.uniform1i(u('joinedRows'),127);
+    slides[126] = 1;
+    slides[127] = 2;
+    slides[0] = 3;
+    gl.uniform1fv(u('rowSlides'),slides);
     gl.uniform1f(u('progress'),1);
     const beforeCommit = [0,1,2,3].map(id => read(id,false));
     for (const phase of [.05,.5,.95]) {
         gl.uniform1f(u('progress'),phase);
         const guard = read(1,false);
+        near(guard[0],-65-phase**2*(3-2*phase));
         near(guard[1],2+8*phase**2*(3-2*phase));
         near(guard[2],128-phase);
         if (guard[2] <= 126.9) throw Error('The guard row ended before the moving cutoff');
     }
-    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,1,gl.RED,gl.FLOAT,new Float32Array(128).fill(32));
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,1,gl.RGBA,gl.FLOAT,paired(new Float32Array(128).fill(32)));
     gl.uniform1i(u('joinedRows'),126);
     gl.uniform1i(u('newest'),128);
     gl.uniform1f(u('progress'),0);
     beforeCommit.forEach((vertex,id) => read(id,false).forEach((v,i) => near(v,vertex[i])));
     gl.uniform1f(u('progress'),.5);
+    near(read(1,false)[0],-66.5);
     near(read(1,false)[1],21);
     gl.uniform1f(u('progress'),1);
     near(read(1,false)[1],32);
+    gl.uniform1fv(u('rowSlides'),slides.fill(0));
+
+    // Voyage 04 joins row 119 at phase .4, then carries that same strip across the ring wrap.
+    // Include a low patch outside the camera ceiling with a changing scan target.
+    const joining = new Float32Array(4*4*4);
+    for (let i=0; i<16; i++) joining.set([.05,.02*i,.01,.015],4*i);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,69,118,4,4,gl.RGBA,gl.FLOAT,joining);
+    gl.uniform3f(u('forward'),0,0,-1);
+    gl.uniform3f(u('eye'),0,100,10);
+    gl.uniform3f(u('lineShape'),117.8,11.31,.31);
+    gl.uniform2f(u('detailScale'),10.0254,1.77999);
+    gl.uniform2f(u('rowEffect'),.040003,119.6);
+    gl.uniform1i(u('newest'),127);
+    gl.uniform1f(u('progress'),.4);
+    gl.uniform1i(u('joinedRows'),119);
+    const tile = [0,1,2,3].map(id => read(id,false));
+    gl.uniform1i(u('separateRows'),0);
+    for (const sample of [standard,sub]) {
+        gl.uniform1i(u('newest'),127);
+        gl.uniform1i(u('joinedRows'),120);
+        gl.uniform1f(u('progress'),.4);
+        // The extra vertices start at the loose tile's corners, preserving its diagonal.
+        for (const x of sample === sub ? [0,.5,1] : [0,1]) for (const z of [119,119.5,120]) {
+            const corner = tile[2*Math.floor(x)+Math.floor(z)-119];
+            sample(x,z).forEach((v,i) => near(v,corner[i]));
+        }
+        gl.uniform1f(u('progress'),1);
+        const x = sample === sub ? 65.5 : 65;
+        const before = sample(x,119.5), low = sample(x+5,119.5);
+        near(before[2],118 + .5 * .648);
+        gl.uniform1i(u('newest'),128);
+        gl.uniform1i(u('joinedRows'),119);
+        gl.uniform1f(u('progress'),0);
+        sample(x,118.5).forEach((v,i) => near(v,before[i]));
+        sample(x+5,118.5).forEach((v,i) => near(v,low[i]));
+    }
 
     // At a steady input the narrow Voyage 06 ridge must not pulse as it crosses mesh rows.
+    gl.uniform2f(u('rowEffect'),0,rows);
     gl.uniform1i(u('separateRows'),0);
     gl.uniform1i(u('joinedRows'),rows);
     gl.uniform1i(u('newest'),127);
@@ -136,7 +207,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     gl.uniform3f(u('eye'),0,100,10);
     gl.uniform3f(u('lineShape'),10,5.40999,0);
     gl.uniform2f(u('detailScale'),1,1.48998);
-    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RED,gl.FLOAT,texels.fill(2.5));
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RGBA,gl.FLOAT,paired(texels.fill(2.5)));
     const crest = [];
     for (let i=0; i<=16; i++) {
         const phase = i/16, row = Math.floor(phase*2)/2, weight = 2*(phase-row);
@@ -146,13 +217,58 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     }
     if (Math.min(...crest)<9.8 || Math.max(...crest)-Math.min(...crest)>1.2)
         throw Error('Canyon narrow ridge changed height across mesh rows: '+crest);
+
+    // Blue 03 draw 1016, translated by 139 rows. Vertex 19274 has distinct spring/target
+    // heights. Vertex 11056 and its neighbours pin the lighting before fog, detail and glare.
+    const blue = new Float32Array(4*128*128);
+    const put = (x,z,h,target) => blue.set([h,target,0,0],4*(128*z+x));
+    put(82,27,.054962158203125,.157958984375);
+    put(76,10,.047454833984375,.12457275390625);
+    put(75,10,.05072021484375,0); put(77,10,.0443115234375,0);
+    put(76, 9,.0286407470703125,0); put(76,11,.046234130859375,0);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,128,128,0,gl.RGBA,gl.FLOAT,blue);
+    gl.uniform1i(u('joinedRows'),32);
+    gl.uniform1f(u('progress'),0);
+    gl.uniform2f(u('rowEffect'),.22,32);
+    gl.uniform2f(u('terrainScale'),10.5,2.45);
+    gl.uniform2f(u('detailScale'),19.1,31.1);
+    gl.uniform3f(u('lineShape'),35.5666045,14,.18);
+    gl.uniform3f(u('eye'),71,20,-10.4333955);
+    slides[9] = 12-10.4375; slides[10] = 12-10.375; slides[11] = 12-10.3359375;
+    slides[27] = 18-16.875;
+    gl.uniform1fv(u('rowSlides'),slides);
+    for (const sample of [standard,sub]) {
+        near(sample(82,27)[1],.5554866);
+        const v = sample(76,10);
+        near(v[1],.6480735);
+        near(v[3],.041851); near(v[4],.973923); near(v[5],-.222986);
+        near(v[3]*v[10]+v[4]*v[11]+v[5]*v[12],.47249565);
+    }
+
+    // The valley survives the startup fade. Changing only the raw target pulls
+    // the scan line towards it without tilting a flat patch's reflection.
+    gl.uniform1fv(u('rowSlides'),slides.fill(0));
+    gl.uniform2f(u('terrainScale'),1,1);
+    gl.uniform3f(u('lineShape'),10,0,0);
+    const flat = [.25,.5,.125,.25];
+    for (let i=0; i<blue.length; i+=4) blue.set(flat,i);
+    blue[4*(128*10+66)+1] = 1;
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RGBA,gl.FLOAT,blue);
+    for (const gain of [0,.5,1]) {
+        gl.uniform1f(u('audioHeightGain'),gain);
+        const v = sub(65,10);
+        near(v[1],.15+.3*gain);
+        near(v[3],0); near(v[4],1); near(v[5],0);
+        near(sub(66,10)[1],.15+.4*gain);
+    }
+    gl.uniform2f(u('rowEffect'),0,rows);
     gl.disable(gl.RASTERIZER_DISCARD);
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
     gl.deleteBuffer(buffer);
     // Voyage 02's two-row stripe crosses a flat surface. Its peak should hold between rows.
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(-31,-31,63,63);
-    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RED,gl.FLOAT,texels.fill(2.5));
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RGBA,gl.FLOAT,paired(texels.fill(2.5)));
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
@@ -161,7 +277,7 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     gl.uniform1i(u('separateRows'),0);
     gl.uniform1i(u('smoothTerrain'),0);
     gl.uniform1i(u('joinedRows'),rows);
-    gl.uniform3f(u('eye'),0,10,10);
+    gl.uniform3f(u('fogColour'),0,1,0);
     gl.uniform3f(u('forward'),0,-1,0);
     gl.uniform3f(u('right'),1,0,0);
     gl.uniform3f(u('up'),0,0,1);
@@ -179,12 +295,38 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
     const indexBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(terrainIndices), gl.STATIC_DRAW);
-    for (const phase of [0,.25,.5,.75,1]) {
-        gl.uniform1f(u('progress'),phase);
+    // At depth 10 the stripe contributes half green. At depth 2 the fog does.
+    for (const [depth, feature] of [[10,'scan line'],[2,'edge fade']]) {
+        gl.uniform3f(u('eye'),0,10,depth);
+        for (const phase of [0,.25,.5,.75,1]) {
+            gl.uniform1f(u('progress'),phase);
+            gl.drawElements(gl.TRIANGLE_STRIP,terrainIndices.length,gl.UNSIGNED_SHORT,0);
+            const rgba = new Uint8Array(4);
+            gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+            if (Math.abs(rgba[1]-128)>1) throw Error('Canyon '+feature+' changed between rows: '+phase+' / '+rgba[1]);
+        }
+    }
+    // At the stripe centre a raw peak one column away changes the mesh slope,
+    // but the flat spring still faces the camera. Red shows the reflection,
+    // green shows the target-weighted stripe. The entire patch is before fog.
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,2,1,0,gl.RGBA,gl.UNSIGNED_BYTE,
+        new Uint8Array([0,0,0,255,255,0,0,255]));
+    gl.activeTexture(gl.TEXTURE0);
+    const patch = [1,3,.5,1];
+    for (let i=0; i<blue.length; i+=4) blue.set(patch,i);
+    blue[4*(128*10+65)+1] = 9;
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,128,gl.RGBA,gl.FLOAT,blue);
+    gl.uniform1f(u('progress'),0);
+    gl.uniform3f(u('eye'),0,10,10);
+    gl.uniform2f(u('detailScale'),1,4);
+    for (const gain of [0,.5,1]) {
+        gl.uniform1f(u('audioHeightGain'),gain);
         gl.drawElements(gl.TRIANGLE_STRIP,terrainIndices.length,gl.UNSIGNED_SHORT,0);
         const rgba = new Uint8Array(4);
         gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
-        if (Math.abs(rgba[1]-128)>1) throw Error('Canyon scan line dimmed between rows: '+phase+' / '+rgba[1]);
+        const stripe = 255 * .2 * (.6 + 1.4*gain);
+        if (Math.abs(rgba[0]-(255-stripe))>1 || Math.abs(rgba[1]-stripe)>1)
+            throw Error('Canyon reflection or stripe at gain '+gain+': '+rgba);
     }
     gl.deleteBuffer(indexBuffer);
     gl.activeTexture(gl.TEXTURE0);

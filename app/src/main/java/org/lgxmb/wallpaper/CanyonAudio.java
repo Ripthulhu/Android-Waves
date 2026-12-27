@@ -72,12 +72,8 @@ final class CanyonAudio {
         }
     }
 
-    boolean snapshot(long previousFrameNs, float[] output) {
-        if (capture != null) {
-            long now = System.nanoTime();
-            if (previousFrameNs < now - 100_000_000L) previousFrameNs = now;
-            return capture.history.readPeaks(previousFrameNs, now, 0, output);
-        }
+    boolean snapshot(long previousFrameNs, long frameNs, float[] output) {
+        if (capture != null) return capture.history.readFrame(previousFrameNs, frameNs, output);
         Arrays.fill(output, 0);
         return false;
     }

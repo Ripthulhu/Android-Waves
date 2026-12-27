@@ -34,10 +34,19 @@ for(const test of cases) {
   // Runtime host baseline excludes the captured worker's one-count sensor delta.
   particles.params.brownian = Math.fround(.22531099617481232);
   particles.emitter=new Core.Emitter(wave,particles,ref.basis,ref.viewProjection,Birth);
-  for(let i=0;i<test.frames;i++){wave.advance(test.seconds);particles.advance(test.seconds,true);}
+  // These cases advance the sheet once per frame. Emit before the final
+  // worker tick so the original worker also integrates every newborn.
+  particles.emitter.revision=wave.revision;
+  const ticks=Math.round(test.seconds*60);
+  for(let i=0;i<test.frames;i++) {
+    if(ticks>1) particles.advance((ticks-1)/60,true);
+    wave.advance(test.seconds);
+    particles.emitter.emit(ticks);
+    particles.advance(1/60,true);
+  }
   test.controls=Array.from(wave.controls);
   test.particleCount=particles.count;
   test.instances=Array.from(particles.render.subarray(0,particles.count*8));
 }
 fs.writeFileSync(process.argv[3],JSON.stringify(cases));
-console.log('Exported '+cases.length+' original simulation snapshots');
+console.log('Exported '+cases.length+' simulation snapshots with pre-worker births');

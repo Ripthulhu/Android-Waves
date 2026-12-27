@@ -2,7 +2,7 @@
 precision highp float;
 uniform vec3 uEyeDirection, uForward, uCameraUp;
 uniform float uDistance;
-uniform vec3 uProjection; // current aperture and the horizontal limit for portrait reframing
+uniform vec3 uProjection; // current aperture and original 16:9 horizontal aperture
 uniform vec2 uSunAngles;
 uniform vec2 uSubsolar; // Greenwich longitude (east positive) and latitude in radians
 uniform bool uFollowSun;
@@ -10,6 +10,22 @@ out vec3 vEye, vRay, vStarRay;
 out vec2 vUV;
 flat out vec3 vSun;
 flat out float vSunClearance;
+
+// Only the tracking point needs easing. Match the value and slope of the
+// ground intersection and the closest point on either side of the horizon.
+float trackingDepth(float discriminant) {
+    const float band = .02; // about 1% of Earth's radius on either side of tangency
+    if (discriminant >= band) return sqrt(discriminant);
+    float t = max(0.0, .5 + .5 * discriminant / band);
+    return sqrt(band) * t * t * (2.0 - t);
+}
+
+// Ease into a pan over a narrow strip at each crop edge.
+float pastEdge(float offset, float band) {
+    if (offset >= band) return offset;
+    float t = max(0.0, offset + band);
+    return t * t / (4.0 * band);
+}
 
 void main() {
     vec2 screen = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) * 2.0 - 1.0;
@@ -21,7 +37,7 @@ void main() {
     float sunYaw = uSunAngles.x;
     if (uFollowSun) {
         vec3 closest = vEye - dot(vEye,forward)*forward;
-        vec3 ground = closest - sqrt(max(0.0,1.0-dot(closest,closest)))*forward;
+        vec3 ground = closest - trackingDepth(1.0-dot(closest,closest))*forward;
         sunYaw += atan(ground.z,ground.x);
     }
     float sunLatitude = cos(uSunAngles.y);
@@ -30,9 +46,11 @@ void main() {
     vSunClearance = (length(vEye + sunDistance * vSun) - 1.0) / sunDistance;
     vec2 ray = screen*uProjection.xy;
     if (uProjection.z > uProjection.x) {
-        // Some wide shots put the entire limb beyond a portrait crop.
+        // Keep the limb in a narrow crop without moving past the original frame.
         float center = -dot(vEye,vRight)/max(.01,-dot(vEye,forward));
-        float shift = clamp(abs(center) - uProjection.x, 0.0, uProjection.z - uProjection.x);
+        float band = .1 * uProjection.x;
+        float shift = pastEdge(abs(center) - uProjection.x, band)
+                    - pastEdge(abs(center) - uProjection.z, band);
         ray.x += sign(center)*shift;
     }
     vRay = forward + ray.x*vRight + ray.y*vUp;

@@ -26,18 +26,31 @@ public final class PortraitParticleCheck {
         for (int i = 0; i < particles.instanceCount; i++)
             near(particles.birthHeights[i], particles.instances[i * 8 + 1]);
 
+        var records = ParticleSimulation.class.getDeclaredField("state");
+        records.setAccessible(true);
+        double[] state = (double[]) records.get(particles);
+        var step = ParticleSimulation.class.getDeclaredField("dt");
+        step.setAccessible(true);
+        double dtY = ((double[]) step.get(particles))[1];
         int observedBirths = 0, travelled = 0;
         for (int frame = 0; frame < 900; frame++) {
             if (frame % 70 == 0) particles.navigate((frame / 70) % 2);
             wave.advance(1f / 60); particles.advance(1f / 60);
-            for (int i = 0; i < particles.instanceCount; i++) {
+            int drawn = 0;
+            for (int at = 0; at < state.length; at += 12) {
+                if (state[at + 3] == -666) continue;
+                int i = drawn++;
                 float y = particles.instances[i * 8 + 1], birth = particles.birthHeights[i];
                 assert Float.isFinite(birth);
-                if (particles.instances[i * 8 + 3] == 0) {
-                    near(y, birth); observedBirths++;
+                assert particles.instances[i * 8 + 3] > 0 : "Transparent first draw";
+                if (state[at + 3] == state[at + 7]) {
+                    // The anchor stays on the sheet as the worker takes its first step.
+                    assert y == (float)(birth + state[at + 5] * dtY) : "Birth anchor moved";
+                    observedBirths++;
                 }
                 if (Math.abs(y - birth) > .01) travelled++;
             }
+            assert drawn == particles.instanceCount;
         }
         assert observedBirths > 500 : "Check fresh wave births, including reused slots";
         assert travelled > 1000 : "The portrait mapping must have actual travel to disperse";

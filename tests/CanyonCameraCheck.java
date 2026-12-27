@@ -11,12 +11,12 @@ public final class CanyonCameraCheck {
         CanyonCamera camera = new CanyonCamera();
         for (float aspect : new float[]{.45f, 16f / 9f, 2992f / 1344f}) {
             camera.place(preset, aspect, 0, 0);
-            require(camera.forward[2] == 1 && camera.right[0] == 1 && camera.up[1] == 1, "neutral");
+            require(camera.forward[2] == 1 && camera.right[0] == -1 && camera.up[1] == 1, "neutral");
             checkSteeringRange(preset, aspect);
             checkPhoneTilt(preset, aspect);
             for (int x : new int[]{-1, 1}) for (int y : new int[]{-1, 1}) {
                 camera.place(preset, aspect, x, y);
-                require(camera.forward[0] * x > 0 && camera.forward[1] * y > 0, "steering direction");
+                require(camera.forward[0] * x < 0 && camera.forward[1] * y > 0, "steering direction");
                 require(Math.acos(camera.forward[2]) < Math.toRadians(45.01), "bounded steering");
                 require(Math.abs(dot(camera.forward, camera.right)) < .00001f &&
                         Math.abs(dot(camera.right, camera.up)) < .00001f &&
@@ -33,7 +33,7 @@ public final class CanyonCameraCheck {
                 rows[row][1] = group;
             }
         }
-        for (int fps : new int[]{30, 60, 120}) {
+        for (int fps : new int[]{30, 60, 120, 144}) {
             CanyonFlight flight = new CanyonFlight();
             float x = 0;
             for (int i = 0; i < 11 * fps; i++) x = flight.sample(rows, 6, 0, 1f / fps)[0];
@@ -85,7 +85,20 @@ public final class CanyonCameraCheck {
     }
 
     private static void checkStockTransitions(float[][] rows) {
+        checkAutomaticTurns(rows);
+        checkSkyTransitions(rows);
         CanyonCamera camera = new CanyonCamera();
+        // Blue 03 stock projection (RSX draw 917). Wide views retain this centre at the same height.
+        float[] blue = rows[CanyonPresets.row(6, 2)];
+        for (float aspect : new float[]{16f / 9, 6720f / 2560}) {
+            camera.place(blue, aspect, 0, 0);
+            double lens = 1 / Math.tan(Math.toRadians(.5 * blue[7]));
+            double scale = (16. / 9) / aspect;
+            require(Math.abs(camera.right[0] * lens / aspect + 1.177607 * scale) < .001 &&
+                    Math.abs(camera.right[2] * lens / aspect + .676308 * scale) < .001 &&
+                    Math.abs(camera.up[1] * lens - 2.166184) < .001 &&
+                    Math.abs(camera.forward[2] - .778073) < .001, "Blue 03 projection axes");
+        }
         for (int[] pair : new int[][]{{3, 2, 3, 9}, {3, 9, 3, 0}, {3, 0, 3, 1}, {5, 2, 3, 1}}) {
             CanyonFlight flight = new CanyonFlight();
             camera.place(flight.sample(rows, pair[0], pair[1], 0), 2, 0, 0);
@@ -98,7 +111,7 @@ public final class CanyonCameraCheck {
                         "preset turn should stay smooth at 60 fps");
             }
             float[] target = rows[CanyonPresets.row(pair[2], pair[3])];
-            require(Math.abs(camera.right[2] + Math.sin(target[CanyonPresets.YAW])) < .00001,
+            require(Math.abs(camera.right[2] - Math.sin(target[CanyonPresets.YAW])) < .00001,
                     "finish on the authored heading");
         }
 
@@ -124,6 +137,103 @@ public final class CanyonCameraCheck {
                 double stock = (Math.pow(angle, row[8 + c]) * row[11] + row[12]) * row[45];
                 require(CanyonPalette.reflection(row, c, angle) == (float) stock, "retain settled reflection");
             }
+            // Sample both endpoints and the steep part of the near-normal curves.
+            for (double angle : new double[]{0, 1. / (1<<24), 1. / 1024, .11, .5, .99, .996, 1}) {
+                int last = CanyonPalette.WIDTH - 1;
+                double x = last * (1 - Math.sqrt(Math.sqrt(angle)));
+                int left = Math.min(last - 1, (int) x);
+                double a = CanyonPalette.reflection(row, c, CanyonPalette.grazingAt(left));
+                double b = CanyonPalette.reflection(row, c, CanyonPalette.grazingAt(left + 1));
+                double sampled = a + (b - a) * (x - left);
+                require(Math.abs(sampled - CanyonPalette.reflection(row, c, angle)) < .003, "palette interpolation");
+            }
+        }
+    }
+
+    private static void checkAutomaticTurns(float[][] rows) {
+        CanyonCamera camera = new CanyonCamera();
+        int yaw = CanyonPresets.YAW, pitch = CanyonPresets.PITCH;
+        double minDot = Math.cos(Math.toRadians(.4));
+        for (int group = 0; group < CanyonPresets.GROUP_NAMES.length; group++) {
+            for (int i = 0; i < CanyonPresets.count(group); i++) {
+                int next = (i + 1) % CanyonPresets.count(group);
+                float[] a = rows[CanyonPresets.row(group, i)], b = rows[CanyonPresets.row(group, next)];
+                String name = CanyonPresets.name(group, i);
+                boolean arc = group == 5 || (group == 3 && (i == 2 || i == 9));
+                CanyonFlight flight = new CanyonFlight();
+                camera.place(a, 16f / 9, 0, 0);
+                float[] right = camera.right.clone(), forward = camera.forward.clone();
+                float[] p = a;
+                for (int frame = 1; p != b && frame <= 20 * 60; frame++) {
+                    p = flight.sample(rows, group, i, 1f / 60);
+                    camera.place(p, 16f / 9, 0, 0);
+                    require(dot(right, camera.right) > minDot && dot(forward, camera.forward) > minDot,
+                            "automatic turn snapped at " + name);
+                    System.arraycopy(camera.right, 0, right, 0, 3);
+                    System.arraycopy(camera.forward, 0, forward, 0, 3);
+                    if (!flight.moving()) continue;
+                    if (!arc) {
+                        double length = Math.hypot(Math.hypot(p[3] - p[0], p[4] - p[1]), p[5] - p[2]);
+                        for (int axis = 0; axis < 3; axis++)
+                            require(Math.abs(forward[axis] - (p[axis + 3] - p[axis]) / length) < .000001,
+                                    "missed mixed target at " + name);
+                    } else {
+                        double t = group == 3 ? (frame / 60. - 4) / 12 : (frame / 60. - 2) / 18;
+                        double weight = t * t * (3 - 2 * t);
+                        double turn = Math.IEEEremainder(b[yaw] - a[yaw], 2 * Math.PI);
+                        require(Math.abs(p[yaw] - a[yaw] - turn * weight) < .00001 &&
+                                Math.abs(p[pitch] - a[pitch] - (b[pitch] - a[pitch]) * weight) < .00001,
+                                "lost short arc at " + name);
+                    }
+                }
+                require(p == b, "automatic turn did not finish at " + name);
+            }
+        }
+
+        CanyonFlight flight = new CanyonFlight();
+        advance(flight, rows, 6, 0, 11);
+        float[] visible = flight.sample(rows, 6, 0, 0).clone();
+        require(Math.abs(visible[CanyonPresets.GRAZING_RGB + 2] - .5) < .000001,
+                "aiming must retain the Blue 01 to 02 reflection blend");
+        require(flight.nextPreset() && Arrays.equals(visible, flight.sample(rows, 6, 0, 0)),
+                "retarget from the visible automatic pose");
+        advance(flight, rows, 6, 0, 2);
+        float[] midway = flight.sample(rows, 6, 0, 0), blue03 = rows[CanyonPresets.row(6, 2)];
+        require(Math.abs(midway[yaw] - .5 * (visible[yaw] + blue03[yaw])) < .000001 &&
+                Math.abs(midway[pitch] - .5 * (visible[pitch] + blue03[pitch])) < .000001,
+                "manual retarget keeps the four-second angle blend");
+    }
+
+    private static void checkSkyTransitions(float[][] rows) {
+        CanyonCamera camera = new CanyonCamera();
+        // Voyage 05/06 keep the whole mesh joined. Volvic 03 looks up at the loose tiles.
+        for (int[] path : new int[][]{{3, 4, 5, 2, 18}, {3, 5, 5, 2, 18}, {5, 2, 3, 4, 12}, {5, 2, 3, 5, 12}}) {
+            for (int fps : new int[]{60, 144}) {
+                CanyonFlight flight = new CanyonFlight();
+                CanyonTerrain terrain = new CanyonTerrain();
+                float[] pose = flight.sample(rows, path[0], path[1], 0);
+                terrain.advance(0, pose[6], pose[42], pose[41], .25f * pose[43], null, 0);
+                float previous = pose[CanyonPresets.PITCH];
+                float[] delta = new float[3];
+                for (int frame = 0; frame < path[4] * fps; frame++) {
+                    pose = flight.sample(rows, path[2], path[3], 1f / fps);
+                    terrain.advance(1f / fps, pose[6], pose[42], pose[41], .25f * pose[43], null, 0);
+                    float pitch = pose[CanyonPresets.PITCH];
+                    require(Math.abs(pitch - previous) * fps < Math.toRadians(20), "abrupt Volvic pitch change");
+                    previous = pitch;
+                    if (pose[44] < 118) continue;
+                    // The base of the centre column must stay in view until tiles rise in front of it.
+                    // Portrait has the narrowest horizontal field. Wider views share the same vertical field.
+                    camera.place(pose, .45f, 0, 0);
+                    delta[0] = -terrain.rowSlides[((int) terrain.committed + 116 - 127) & 127] * pose[19] - camera.eye[0];
+                    delta[1] = -camera.eye[1];
+                    delta[2] = 116 - camera.eye[2];
+                    double halfHeight = dot(delta, camera.forward) * Math.tan(Math.toRadians(.5 * pose[7]));
+                    require(Math.abs(dot(delta, camera.up)) < halfHeight &&
+                            Math.abs(dot(delta, camera.right)) < .45 * halfHeight, "silent terrain left the frame");
+                }
+                require(pose == rows[CanyonPresets.row(path[2], path[3])], "finish at the authored pose on time");
+            }
         }
     }
 
@@ -133,8 +243,8 @@ public final class CanyonCameraCheck {
         for (int fov : new int[]{42, 60, 76, 149}) {
             pose[7] = fov;
             camera.place(pose, aspect, 1, 0);
-            float yaw = camera.forward[0] / camera.forward[2];
-            float sideTravel = camera.eye[0] - pose[0];
+            float yaw = -camera.forward[0] / camera.forward[2];
+            float sideTravel = pose[0] - camera.eye[0];
             for (int direction : new int[]{-1, 1}) {
                 camera.place(pose, aspect, 0, direction);
                 float pitch = direction * camera.forward[1] / camera.forward[2];

@@ -7,7 +7,24 @@ import static org.lgxmb.wallpaper.WallpaperSettings.*;
 
 /** Per-shot glare before scene transitions and display encoding. */
 final class AddonGlare {
-    enum Source { FRAME, BRUSHES, GAIA, GAIA_HDR }
+    enum Source {
+        FRAME, ROTATED, BRUSHES, GAIA, GAIA_HDR;
+
+        static Source forEffect(int mode) {
+            return switch (mode) {
+                case MUSIC_MODULAR -> ROTATED;
+                case MUSIC_CONSCIOUS_THOUGHT -> BRUSHES;
+                default -> FRAME;
+            };
+        }
+
+        int filterExtent(int width, int height) {
+            // These two scenes rotate the landscape canvas, including its blur radii.
+            if (width < height && (this == ROTATED || this == BRUSHES))
+                return SceneProjection.filterExtent(height, width);
+            return SceneProjection.filterExtent(width, height);
+        }
+    }
     record Profile(float level, float threshold, int first, int count, float power,
                    float redRadius, float greenRadius, float blueRadius) {
         Profile(float level, float threshold, int count, float power, float radius) {
@@ -46,8 +63,24 @@ final class AddonGlare {
 
     private final WaveRenderer.Program seed, box, blur, sum, copy;
     final WaveRenderer.Program gaiaCompose;
-    private final WaveRenderer.Target[] levels = new WaveRenderer.Target[9], rows = new WaveRenderer.Target[9];
-    private final WaveRenderer.Target[] horizontalSeeds = new WaveRenderer.Target[3];
+    private static final class Pyramid {
+        final WaveRenderer.Target[] levels = new WaveRenderer.Target[9], rows = new WaveRenderer.Target[9];
+        final WaveRenderer.Target[] horizontalSeeds = new WaveRenderer.Target[3];
+
+        void release() {
+            for (int i = 0; i < levels.length; i++) {
+                WaveRenderer.dispose(levels[i]);
+                WaveRenderer.dispose(rows[i]);
+                levels[i] = rows[i] = null;
+            }
+            for (int i = 0; i < horizontalSeeds.length; i++) {
+                WaveRenderer.dispose(horizontalSeeds[i]);
+                horizontalSeeds[i] = null;
+            }
+        }
+    }
+    // Both orientations can be visible in one crossfade. Allocate the second set only as needed.
+    private final Pyramid normal = new Pyramid(), rotated = new Pyramid();
     private final float[] filterWeights = new float[24], scaleWeights = new float[8];
     private final int format;
     private int width, height;
@@ -69,24 +102,35 @@ final class AddonGlare {
         gaiaCompose.i("uScene", 1);
     }
 
-    private void prepare(WaveRenderer.Target source, Profile p) {
+    private Pyramid prepare(WaveRenderer.Target source, Profile p, Source type) {
         if (source.width != width || source.height != height) {
             release();
             width = source.width;
             height = source.height;
         }
-        float fit = Math.min(1f, 512f / Math.max(width,height));
+        int extent = type.filterExtent(width, height);
+        Pyramid pyramid = extent == SceneProjection.filterExtent(width, height) ? normal : rotated;
+        WaveRenderer.Target[] levels = pyramid.levels, rows = pyramid.rows;
+        float fit = Math.min(1f, 512f / extent);
         // The console's first scale is 512 x 256 on a 1920 x 1080 scene.
         int w = Math.max(1, Math.round(width * fit * (width < height ? 8f/9 : 1)));
         int h = Math.max(1, Math.round(height * fit * (width < height ? 1 : 8f/9)));
         for (int i = p.first; i < p.first + p.count; i++) {
             if (levels[i] != null) continue;
             int sw = Math.max(1, w >> i), sh = Math.max(1, h >> i);
-            levels[i] = new WaveRenderer.Target(sw, sh, format);
-            rows[i] = new WaveRenderer.Target(sw, sh, format);
+            // These are shared across effects. Publish the pair only when both targets exist.
+            WaveRenderer.Target level = new WaveRenderer.Target(sw, sh, format);
+            try {
+                rows[i] = new WaveRenderer.Target(sw, sh, format);
+                levels[i] = level;
+            } catch (RuntimeException error) {
+                WaveRenderer.dispose(level);
+                throw error;
+            }
         }
-        if (horizontalSeeds[p.first] == null)
-            horizontalSeeds[p.first] = new WaveRenderer.Target(levels[p.first].width, height, format);
+        if (pyramid.horizontalSeeds[p.first] == null)
+            pyramid.horizontalSeeds[p.first] = new WaveRenderer.Target(levels[p.first].width, height, format);
+        return pyramid;
     }
 
     static int kernel(float[] weights, int channel, float sigma) {
@@ -119,17 +163,29 @@ final class AddonGlare {
 
     WaveRenderer.Target add(WaveRenderer.Target scene, WaveRenderer.Target gaiaOutput,
                            Profile p, float level, float threshold, float white, Source source) {
+        return add(scene, gaiaOutput, p, level, threshold, white, source, 0, 0);
+    }
+
+    WaveRenderer.Target add(WaveRenderer.Target scene, WaveRenderer.Target gaiaOutput,
+                           Profile p, float level, float threshold, float white, Source source,
+                           int variant, float background) {
         if (level <= 0 || white <= 0) return scene;
         boolean gaiaHdr = source == Source.GAIA_HDR;
         boolean gaia = source == Source.GAIA || gaiaHdr;
         glActiveTexture(GL_TEXTURE0);
-        prepare(scene, p);
+        Pyramid pyramid = prepare(scene, p, source);
+        WaveRenderer.Target[] levels = pyramid.levels, rows = pyramid.rows;
         glDisable(GL_BLEND);
-        WaveRenderer.Target first = levels[p.first], horizontal = horizontalSeeds[p.first];
+        WaveRenderer.Target first = levels[p.first], horizontal = pyramid.horizontalSeeds[p.first];
         seed.use();
         seed.f("uWhite", white);
         seed.i("uGaia", gaia ? 1 : 0);
         seed.i("uBrushesOnly", source == Source.BRUSHES ? 1 : 0);
+        if (source == Source.BRUSHES) {
+            int sky = ConsciousFlock.BACKGROUNDS[variant];
+            float scale = background / 255f;
+            seed.f3("uBrushBackground", (sky >> 16) * scale, (sky >> 8 & 255) * scale, (sky & 255) * scale);
+        }
         seed.f("uThreshold", gaia ? threshold : threshold * white);
         seed.i("uHorizontal", 1);
         seed.f("uFootprint", (float) width / horizontal.width);
@@ -172,6 +228,7 @@ final class AddonGlare {
         sum.f("uGaiaWhite", gaia ? white : 0f);
         sum.i("uGaiaHdr", gaiaHdr ? 1 : 0);
         scaleWeights(p, level, scaleWeights);
+        if (gaia) GaiaGlare.adjustHalo(p, scaleWeights, height, format != GL_RGBA16F);
         glUniform1fv(sum.location("uWeight[0]"), p.count, scaleWeights, 0);
         for (int i = 0; i < scaleWeights.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
@@ -205,14 +262,7 @@ final class AddonGlare {
     }
 
     void release() {
-        for (int i = 0; i < levels.length; i++) {
-            WaveRenderer.dispose(levels[i]);
-            WaveRenderer.dispose(rows[i]);
-            levels[i] = rows[i] = null;
-        }
-        for (int i = 0; i < horizontalSeeds.length; i++) {
-            WaveRenderer.dispose(horizontalSeeds[i]);
-            horizontalSeeds[i] = null;
-        }
+        normal.release();
+        rotated.release();
     }
 }

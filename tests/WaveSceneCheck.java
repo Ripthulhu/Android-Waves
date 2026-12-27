@@ -26,9 +26,11 @@ public final class WaveSceneCheck {
         viewportAndMotion(reference);
         swipeWhileWavesAreHidden(reference);
         exitPresentation(reference);
+        wallpaperHandoffTargets(reference);
         sparkleToggle(reference);
         shakeSpeed(reference);
         compareFrameRates(reference);
+        navigationBetweenFrames(reference);
         gaiaFrameRates(reference);
         gaiaCuts();
         gaiaDeck();
@@ -228,6 +230,68 @@ public final class WaveSceneCheck {
                         && Arrays.equals(fast.particles.instances, 0, count * 8, highRefresh.particles.instances, 0, count * 8)
                         && Arrays.equals(fast.particles.birthHeights, 0, count, highRefresh.particles.birthHeights, 0, count),
                 "Rendering at 120 fps changed the emitter or particle motion");
+    }
+
+    private static void navigationBetweenFrames(JSONObject reference) throws Exception {
+        long start = 1_000_000_000L;
+        var field = ParticleSimulation.class.getDeclaredField("navigation");
+        field.setAccessible(true);
+        for (int fps : new int[]{30, 60, 90, 120, 144}) {
+            WaveScene scene = new WaveScene();
+            scene.initialize(reference);
+            scene.configure(settings(Map.of(WallpaperSettings.SCROLL_STRENGTH, 0)));
+            Object home = new Object();
+            scene.activate(home, WALLPAPER);
+            WaveScene.LauncherOffsets offsets = new WaveScene.LauncherOffsets();
+            offsets.add(start, .5f, .5f, .5f, .5f);
+            offsets.apply(scene, home, start);
+            scene.advance(home, start);
+            // Right and Up both arrive before the first 30 Hz draw. The last
+            // two changes share a worker interval and must retain their order.
+            offsets.add(start + 14_000_000L, 1, .5f, .5f, .5f);
+            offsets.add(start + 30_000_000L, 1, 0, .5f, .5f);
+            offsets.add(start + 89_000_000L, .5f, 0, .5f, .5f);
+            offsets.add(start + 90_000_000L, .5f, .5f, .5f, .5f);
+            NavigationResponse actual = (NavigationResponse) field.get(scene.particles);
+            NavigationResponse expected = new NavigationResponse();
+            int tick = 0;
+            for (int frame = 1; frame <= fps / 4; frame++) {
+                long now = start + Math.round(frame * 1e9 / fps);
+                offsets.apply(scene, home, now);
+                // Simulate sensor timestamps on a different clock, as after suspend.
+                scene.advance(home, now, null, now + 5_000_000_000L);
+                while (tick < frame * 60 / fps) {
+                    expected.step(switch (++tick) {
+                        case 1 -> 1;
+                        case 2 -> 2;
+                        case 6 -> 0;
+                        case 7 -> 3;
+                        default -> 4;
+                    });
+                }
+                check(actual.strength == expected.strength && actual.brownian == expected.brownian
+                                && actual.rotationY == expected.rotationY,
+                        "Navigation at " + fps + " fps disagreed on worker tick " + tick);
+            }
+            scene.setOffsets(home, 1, .5f, .5f, .5f, scene.frameStamp() + 1);
+            scene.pauseForBatterySaver();
+            long resumed = start + 5_000_000_000L;
+            scene.advance(home, resumed);
+            scene.advance(home, resumed + FRAME);
+            expected.step(4);
+            check(actual.strength == expected.strength, "A paused swipe must not replay on resume");
+            offsets.add(resumed + 30_000_000L, .5f, 0, .5f, .5f);
+            // At 90 Hz the pause preserves two thirds of a tick. This late
+            // change falls before tick six but after tick five at every rate.
+            offsets.add(resumed + 286_000_000L, 1, 0, .5f, .5f);
+            long late = resumed + 300_000_000L;
+            offsets.apply(scene, home, late);
+            scene.advance(home, late);
+            for (int i = 0; i < 5; i++) expected.step(4);
+            expected.step(1);
+            check(actual.strength == expected.strength && actual.brownian == expected.brownian,
+                    "Only the last 100 ms of a stalled frame may affect the simulation");
+        }
     }
 
     private static void gaiaFrameRates(JSONObject reference) throws Exception {
@@ -714,7 +778,7 @@ public final class WaveSceneCheck {
             nativeRate.advanceAllseeing(1f/60, bands);
             expected[tick] = nativeRate.turns[0];
         }
-        for (int fps : new int[]{30,60,120}) {
+        for (int fps : new int[]{30,60,120,144}) {
             WaveScene scene = new WaveScene();
             scene.initialize(reference);
             scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 0)));
@@ -844,9 +908,13 @@ public final class WaveSceneCheck {
         check(resumedBirths, "Sparkles must resume normal emission after their samples are refreshed");
     }
 
-    private static boolean hasFreshBirth(ParticleSimulation particles) {
-        for (int i = 0; i < particles.instanceCount; i++)
-            if (particles.instances[i * 8 + 3] == 0) return true;
+    private static boolean hasFreshBirth(ParticleSimulation particles) throws ReflectiveOperationException {
+        // Births have already integrated once, so age equals one age increment.
+        var field = ParticleSimulation.class.getDeclaredField("state");
+        field.setAccessible(true);
+        double[] state = (double[]) field.get(particles);
+        for (int i = 0; i < state.length; i += 12)
+            if (state[i + 3] > 0 && state[i + 3] == state[i + 7]) return true;
         return false;
     }
 
@@ -930,6 +998,50 @@ public final class WaveSceneCheck {
         scene.activate(dream, DREAM);
         check(scene.beginWallpaperHandoff(dream, ready) == ready,
                 "Removing the installed wallpaper must restore the immediate exit path");
+    }
+
+    private static void wallpaperHandoffTargets(JSONObject reference) throws Exception {
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        Object dream = new Object(), home = new Object(), lock = new Object();
+        int[] requests = new int[2];
+        Runnable ready = () -> {};
+        scene.wallpaperAttached(home, () -> requests[0]++);
+        scene.wallpaperAttached(lock, () -> requests[1]++);
+        scene.activate(home, WALLPAPER);
+        scene.activate(dream, DREAM);
+        long time = 1_000_000_000L;
+        scene.advance(dream, time);
+        long stamp = scene.presentationRevision();
+        scene.beginWallpaperHandoff(dream, ready).run();
+        check(requests[0] == 1 && requests[1] == 0, "Only the visible wallpaper needs a handoff frame");
+        check(scene.wallpaperPresented(lock, stamp) == null, "A hidden buffer cannot acknowledge the visible wallpaper");
+        check(scene.wallpaperDetached(lock) == null, "Losing a hidden surface must not queue a second visible frame");
+        scene.wallpaperAttached(lock, () -> requests[1]++);
+        scene.advance(dream, time += FRAME);
+        check(scene.presentationRevision() == stamp, "The visible wallpaper still needs the frozen frame");
+        check(scene.wallpaperPresented(home, stamp) == ready, "The visible wallpaper should complete the handoff");
+
+        scene.beginWallpaperHandoff(dream, ready).run();
+        scene.activate(lock, WALLPAPER);
+        scene.deactivate(home).run();
+        check(requests[1] == 1 && scene.wallpaperPresented(home, stamp) == null,
+                "A visibility change must redirect the pending handoff");
+        check(scene.wallpaperPresented(lock, stamp) == ready, "The new visible wallpaper can acknowledge the frame");
+
+        scene.beginWallpaperHandoff(dream, ready).run();
+        scene.wallpaperDetached(lock).run();
+        scene.deactivate(lock);
+        check(requests[0] == 3 && scene.wallpaperPresented(lock, stamp) == null,
+                "Losing the visible surface must request the remaining hidden wallpaper");
+        check(scene.wallpaperPresented(home, stamp) == ready, "A lone hidden wallpaper may finish the handoff");
+
+        scene.beginWallpaperHandoff(dream, ready).run();
+        check(scene.wallpaperDetached(home) == ready, "Detaching the last wallpaper must release the dream immediately");
+        check(scene.wallpaperPresented(home, stamp) == null, "A detached buffer cannot finish exit twice");
+        scene.advance(dream, time += FRAME);
+        check(scene.presentationRevision() > stamp && scene.visualizerDelta == 0,
+                "Removing the last wallpaper should unfreeze the scene and rebase its clock");
     }
 
     private static void compare(WaveScene actual, WaveSimulation wave, ParticleSimulation particles) {

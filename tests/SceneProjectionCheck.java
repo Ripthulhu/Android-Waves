@@ -1,5 +1,9 @@
 package org.lgxmb.wallpaper;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.json.JSONObject;
+
 public final class SceneProjectionCheck {
     private static void near(float actual, float expected) {
         if (Math.abs(actual - expected) > .00001f) throw new AssertionError(actual + " != " + expected);
@@ -10,7 +14,49 @@ public final class SceneProjectionCheck {
         return sum;
     }
 
-    public static void main(String[] args) {
+    private static void checkShoulder(int width, int height, double span, double limit) {
+        // waveFrame.glsl uses 2*(x-.25)^2 here. The chord misses its
+        // midpoint by half the squared span in the added width alone.
+        double extra = width * (1.0 - SceneProjection.scaleX(width, height));
+        double error = extra * span * span / 4;
+        assert error >= 0 && error <= limit : width + " wide shoulder error " + error + " px";
+    }
+
+    private static void checkWideFrame() throws Exception {
+        JSONObject reference = new JSONObject(Files.readString(Path.of("app/src/main/assets/reference.json")));
+        WaveSimulation wave = new WaveSimulation(reference);
+        double[] basis = WaveSimulation.array(reference.getJSONArray("basis"), 512);
+        // The daytime seed's widest diagonal within the curved shoulder
+        // joins vertices 10126 and 9999 of the 128 x 128 grid.
+        float[] p = new float[4];
+        wave.meshPoint(14, 79, basis, p);
+        double right = p[0] / p[3];
+        wave.meshPoint(15, 78, basis, p);
+        double left = p[0] / p[3];
+        assert .25 <= left && left < right && right <= .75;
+
+        checkShoulder(1920, 1080, right - left, 0);
+        checkShoulder(2992, 1344, right - left, .92);
+        checkShoulder(6720, 2560, right - left, 3.3);
+        checkShoulder(7680, 1440, right - left, 7.8);
+        near(SceneProjection.waveSampleFit(1344, 2992), 0);
+        near(SceneProjection.waveSampleFit(2992, 1344), 0);
+        near(SceneProjection.waveSampleFit(6720, 2560), 1 - SceneProjection.scaleX(6720, 2560));
+        near(SceneProjection.waveSampleFit(7680, 1440), 2f/3);
+    }
+
+    public static void main(String[] args) throws Exception {
+        checkWideFrame();
+        // The 512-wide reference buffer has 288 rows at 16:9. Preserve these
+        // and the 640-wide focus filter's 360 rows across physical desktops.
+        for (int[] size : new int[][]{{3840,2160}, {6720,2560}, {3360,1280}, {7680,1440}}) {
+            int extent = SceneProjection.filterExtent(size[0], size[1]);
+            assert Math.round(size[1] * 512f / extent) == 288;
+            assert Math.round(size[1] * 640f / extent) == 360;
+        }
+        assert SceneProjection.filterExtent(1080, 2404) == 2404;
+        assert SceneProjection.filterExtent(1920, 1200) == 1920;
+        assert SceneProjection.filterExtent(6720, 2560) / 640 == 7;
         near(SceneProjection.lift(40), .2f);
         near(SceneProjection.lift(50), 0);
         near(SceneProjection.lift(20), .6f);
@@ -30,7 +76,8 @@ public final class SceneProjectionCheck {
                 0, .2f, .8f, -.3f, .1f, .2f, .7f, 1.4f};
         float[] projected = new float[16];
         float[] point = {.3f, -.7f, .5f, 1};
-        int[][] surfaces = {{1920, 1080}, {1080, 2400}, {2992, 1344}, {1080, 1080}, {1600, 900}};
+        int[][] surfaces = {{1920, 1080}, {1080, 2400}, {1344, 2992}, {2992, 1344},
+                {1080, 1080}, {1600, 900}, {6720, 2560}, {7680, 1440}};
         for (int[] size : surfaces) {
             float sx = SceneProjection.scaleX(size[0], size[1]);
             near(sx * size[0] / size[1], 16f / 9);

@@ -23,6 +23,7 @@ uniform bool uFilter;
 uniform bool uHdr;
 uniform vec3 uTuning;
 uniform highp vec2 uBand;
+uniform highp float uWaveSampleFit;
 in highp vec2 vUV;
 layout(location=0) out mediump vec4 outColor;
 float signalAt(highp vec2 uv) {
@@ -33,25 +34,37 @@ float stepSize(int i) {
   if(i==4) return 4.0;
   return 2.0;
 }
-vec4 ribbonSample(out highp vec2 uv) {
-  uv=vUV;
-  vec4 center=texture(uScene,vUV);
+// Invert waveFrame.glsl's centre, quadratic shoulder and outer edge.
+// The rational form stays accurate as the quadratic starts to flatten.
+highp float ribbonX(highp float u) {
+  highp float fit=uWaveSampleFit;
+  if(fit<=0.0) return u;
+  highp float x=2.0*u-1.0, y=abs(x), a=1.0-fit;
+  highp float t=y-.25*a, src;
+  if(t<=0.0) src=y/a;
+  else if(y<.75*a+.5*fit) src=.25+2.0*t/(a+sqrt(a*a+8.0*fit*t));
+  else src=(y+fit)/(a+2.0*fit);
+  return .5+.5*sign(x)*src;
+}
+vec4 ribbonSample(highp vec2 source, out highp vec2 uv) {
+  uv=source;
+  vec4 center=texture(uScene,source);
   if(!uFilter) return center;
   float m=min(center.a,1.0);
-  float n=signalAt(vUV+vec2(0.0,uTexel.y));
-  float s=signalAt(vUV-vec2(0.0,uTexel.y));
-  float e=signalAt(vUV+vec2(uTexel.x,0.0));
-  float w=signalAt(vUV-vec2(uTexel.x,0.0));
+  float n=signalAt(source+vec2(0.0,uTexel.y));
+  float s=signalAt(source-vec2(0.0,uTexel.y));
+  float e=signalAt(source+vec2(uTexel.x,0.0));
+  float w=signalAt(source-vec2(uTexel.x,0.0));
   float hi=max(m,max(max(n,s),max(e,w)));
   float lo=min(m,min(min(n,s),min(e,w)));
   float contrast=hi-lo;
   if(contrast<max(uTuning.x,uTuning.y*hi)) {
     return center;
   }
-  float ne=signalAt(vUV+uTexel);
-  float nw=signalAt(vUV+vec2(-uTexel.x,uTexel.y));
-  float se=signalAt(vUV+vec2(uTexel.x,-uTexel.y));
-  float sw=signalAt(vUV-uTexel);
+  float ne=signalAt(source+uTexel);
+  float nw=signalAt(source+vec2(-uTexel.x,uTexel.y));
+  float se=signalAt(source+vec2(uTexel.x,-uTexel.y));
+  float sw=signalAt(source-uTexel);
   float horizontal=2.0*abs(n+s-2.0*m)+abs(ne+se-2.0*e)+abs(nw+sw-2.0*w);
   float vertical=2.0*abs(e+w-2.0*m)+abs(ne+nw-2.0*n)+abs(se+sw-2.0*s);
   bool isHorizontal=horizontal>=vertical;
@@ -62,7 +75,7 @@ vec4 ribbonSample(out highp vec2 uv) {
   if(gn>gp) {pixelStep=-pixelStep;opposite=negative;gradient=gn;}
   highp vec2 normalStep=isHorizontal?vec2(0.0,pixelStep):vec2(pixelStep,0.0);
   highp vec2 along=isHorizontal?vec2(uTexel.x,0.0):vec2(0.0,uTexel.y);
-  highp vec2 edgeUV=vUV+normalStep*0.5;
+  highp vec2 edgeUV=source+normalStep*0.5;
   float edgeValue=(m+opposite)*0.5, threshold=gradient*0.25;
   highp vec2 puv=edgeUV+along, nuv=edgeUV-along;
   float pd=signalAt(puv)-edgeValue, nd=signalAt(nuv)-edgeValue;
@@ -75,8 +88,8 @@ vec4 ribbonSample(out highp vec2 uv) {
   }
   if(!pEnd) puv+=along*8.0;
   if(!nEnd) nuv-=along*8.0;
-  highp float pDistance=isHorizontal?puv.x-vUV.x:puv.y-vUV.y;
-  highp float nDistance=isHorizontal?vUV.x-nuv.x:vUV.y-nuv.y;
+  highp float pDistance=isHorizontal?puv.x-source.x:puv.y-source.y;
+  highp float nDistance=isHorizontal?source.x-nuv.x:source.y-nuv.y;
   highp float nearest=min(pDistance,nDistance);
   bool endSign=(pDistance<=nDistance?pd:nd)>=0.0;
   float edgeBlend=0.0;
@@ -84,7 +97,7 @@ vec4 ribbonSample(out highp vec2 uv) {
   float sub=abs((2.0*(n+s+e+w)+ne+nw+se+sw)/12.0-m)/max(contrast,0.000001);
   sub=smoothstep(0.0,1.0,clamp(sub,0.0,1.0));
   float blend=max(edgeBlend,sub*sub*uTuning.z);
-  uv=vUV+normalStep*blend;
+  uv=source+normalStep*blend;
   return texture(uScene,uv);
 }
 vec3 displayColour(vec3 rgb) {
@@ -103,11 +116,12 @@ void main() {
     ambient=texture(uAmbient,backdropUV).rg;
   }
   vec3 displayBackground=extended?clamp(background,0.0,1.0)*ambient.x+vec3(ambient.y):background;
-  vec3 scene=uHomeGlowEnabled?texture(uHomeGlow,vUV).rgb:vec3(0.0);
+  highp vec2 ribbonUV=vec2(ribbonX(vUV.x),vUV.y);
+  vec3 scene=uHomeGlowEnabled?texture(uHomeGlow,ribbonUV).rgb:vec3(0.0);
   bool inBand=vUV.y>=uBand.x&&vUV.y<=uBand.y;
   if(inBand) {
     highp vec2 uv;
-    vec4 center=ribbonSample(uv);
+    vec4 center=ribbonSample(ribbonUV,uv);
     vec3 ribbon=center.rgb;
     if(uSoftness>0.0&&center.a>0.0) {
       highp vec2 stepUV=uTexel*uSoftness;

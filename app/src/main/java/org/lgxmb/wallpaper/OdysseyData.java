@@ -10,7 +10,13 @@ final class OdysseyData {
     record Material(int birth, int exit, float distance) {}
     record Pose(float x, float y, float pitch, float roll, float scaleX, float scaleZ) {}
     record Grid(int columns, int mini, int rows, float gapZ, float gapMini) {}
-    record Rule(int source, int target, float value, float low, float high, float attack, float release, int interpolation, float triggerHold) {}
+    record Rule(int source, int target, float value, float low, float high, float attack, float release,
+                int interpolation, float triggerHold, float valueMin) {
+        Rule(int source, int target, float value, float low, float high, float attack, float release,
+             int interpolation, float triggerHold) {
+            this(source, target, value, low, high, attack, release, interpolation, triggerHold, 0);
+        }
+    }
     record Emitter(int kind, int defaults, int grid, int palette, int views, int rules,
                    int shader, int clones, int cloneIndex, float depth,
                    float fov, float centerX, boolean spins) {}
@@ -32,10 +38,10 @@ final class OdysseyData {
             new Material(0x189463, 0x189463, 0.03f),
             new Material(0x3b3b34, 0x424239, 0.03f),
             new Material(0xd4d4d4, 0xd4d4d4, 0.03f),
-            new Material(0xc869bd, 0x466e80, 0.03f),
+            new Material(0xc869bc, 0x466e80, 0.03f),
             new Material(0x691f17, 0xb3b11c, 0.02f),
             new Material(0xfce1d1, 0x5892a9, 0.052778f),
-            new Material(0xf69100, 0xff2121, 0.02f),
+            new Material(0xf69000, 0xff2121, 0.02f),
             new Material(0xea5452, 0xf40c65, 0.05f),
             new Material(0xfce1d1, 0x5892a9, 0.2f),
             new Material(0xffffff, 0xffffff, 0.236111f),
@@ -291,9 +297,10 @@ final class OdysseyData {
             {
                     new Rule(19, ALPHA, 0.5f, 0.3f, 0.6f, 30, 30, 0, 30),
                     new Rule(19, EXIT_ALPHA, 0.5f, 0.3f, 0.6f, 30, 30, 0, 30),
-                    new Rule(19, WIDTH, 0.07f, 0, 1, 30, 60, 0, 10),
-                    new Rule(19, GAP, 0.003f, 0, 1, 30, 60, 0, 10),
-                    new Rule(19, TAPER, 0.25f, 0, 1, 30, 60, 0, 10)
+                    // pulse_h4a_t maps the full H3 input to 0.178571..1 for its spawner.
+                    new Rule(19, WIDTH, 0.07f, 0, 1, 30, 60, 0, 10, .178571f),
+                    new Rule(19, GAP, 0.003f, 0, 1, 30, 60, 0, 10, .178571f),
+                    new Rule(19, TAPER, 0.25f, 0, 1, 30, 60, 0, 10, .178571f)
             },
             {
                     new Rule(22, ALPHA, 1, 0, 0.6f, 20, 20, 0, -1),

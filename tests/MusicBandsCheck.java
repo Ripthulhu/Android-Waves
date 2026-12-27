@@ -49,12 +49,30 @@ public final class MusicBandsCheck {
         assert silent.input(MusicBands.S, 7) == 0;
         MusicSnapshots history = new MusicSnapshots();
         Arrays.fill(extended, 0);
-        for (int ms = 4; ms <= 100; ms += 4) {
+        for (int ms = 1; ms <= 116; ms++) {
             extended[MusicBands.CANYON_LEVELS + 2] = ms == 8 ? 1 : 0;
             history.record(ms * 1_000_000L, extended);
         }
         silent.sampleInputs(history, 0, 100_000_000L);
         assert silent.input(MusicBands.K, 2) == 1 : "Keep an early beat during a slow frame at the fastest poll rate";
+        checkFrameWindows();
+    }
+
+    private static void checkFrameWindows() {
+        MusicSnapshots history = new MusicSnapshots();
+        float[] bands = new float[MusicBands.SNAPSHOT_SIZE];
+        history.record(1_000_000L, bands);
+        // The 16.67 ms callback is late enough that the 17 ms note has already arrived.
+        bands[92] = 1;
+        history.record(17_000_000L, bands);
+        assert history.readFrame(0, 16_666_667L, bands) && bands[92] == 0 : "Note appeared a frame early";
+        bands[92] = 0;
+        history.record(33_000_000L, bands);
+        assert history.readFrame(16_666_667L, 33_333_333L, bands) && bands[92] == 1 : "Lost the short note";
+        assert history.readFrame(33_333_333L, 50_000_000L, bands) && bands[92] == 0 : "Repeated the note";
+        assert history.readFrame(Long.MIN_VALUE, 50_000_000L, bands) && bands[92] == 0 : "Replayed on startup";
+        assert history.readFrame(0, 150_000_000L, bands) && bands[92] == 0 : "Replayed after a pause";
+        assert !history.readFrame(0, 300_000_000L, bands) : "Held an expired sample";
     }
 
     private static float cycle(int fps, float[] bands) {

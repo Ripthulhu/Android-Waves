@@ -139,6 +139,36 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
                 throw Error('Gaia fixed-point composition clipped the rim colour: '+rgba);
             gl.uniform1i(compose('uFixedPoint'), 0);
         }
+        // Shot 8a at contact. Its blue halo never reaches white in the red channel.
+        // The rim should disappear into the surrounding blue, leaving a neutral disc.
+        gl.uniform1f(compose('uDistance'), 1 / Math.sin(sunAngle));
+        gl.uniform3f(compose('uProjection'), .0045, .012, .0045);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, mask.framebuffer);
+        gl.clearBufferfv(gl.COLOR, 0, [.22*gain, .33*gain, .61*gain, 1]);
+        for (const hdr of [0, 1]) {
+            gl.uniform1i(compose('uHdr'), hdr);
+            draw(composite, 3, 1);
+            gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
+            if (rgba[6] < rgba[4] + .1*gain || [0,1,2].some(c => Math.abs(rgba[c]-rgba[c+4]) > .003*gain)
+                    || rgba[8] <= gain || Math.abs(rgba[8]-rgba[10]) > .003*gain)
+                throw Error('Gaia blue eclipse left a sharp rim or tinted the disc: '+rgba);
+        }
+        gl.uniform1i(compose('uHdr'), 0);
+        // Once the sun clears Earth, only the disc sheds the blue tint.
+        gl.uniform1f(compose('uDistance'), 9);
+        draw(composite, 3, 1);
+        gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
+        if (rgba[2] < rgba[0]+.3*gain || Math.abs(rgba[8]-rgba[10]) > .003*gain || rgba[8] <= gain)
+            throw Error('Gaia clear disc inherited blue glare or lost the surrounding halo: '+rgba);
+        gl.uniform1f(compose('uDistance'), 1 / Math.sin(sunAngle));
+        // A warm halo of the same peak intensity should still show the orange horizon.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, mask.framebuffer);
+        gl.clearBufferfv(gl.COLOR, 0, [.61*gain, .33*gain, .22*gain, 1]);
+        draw(composite, 3, 1);
+        gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.FLOAT, rgba);
+        if (Math.abs(rgba[4] - 1.21*gain) > .003*gain)
+            throw Error('Gaia blue eclipse correction dimmed the warm horizon: '+rgba);
+        gl.uniform3f(compose('uProjection'), .012, .012, .012);
     }
     // Roll the camera so the samples fall above the rim, at the disc, and over the globe.
     gl.uniform1i(compose('uHdr'), 1);
@@ -209,9 +239,28 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     const waveSum = program(vertex, sumShader);
     gl.uniform1fv(waveSum('uWeight[0]'), new Float32Array([1, 0, 0, 0, 0, 0]));
     checkHalo('Purple Wave');
-    const homeHalo = program(vertex, downShader);
-    gl.uniform1f(homeHalo('uGain'), 1);
+    // Both paths now resolve through the pyramid. Check its coarsest index as well.
+    gl.uniform1fv(waveSum('uWeight[0]'), new Float32Array([0, 0, 0, 0, 0, 1]));
     checkHalo('Home');
+    // Red isolates each level, green measures the finest pair, blue measures total gain.
+    const taps = Array.from({length: 6}, () => make(1,1,gl.RGBA16F));
+    gl.uniform1iv(waveSum('uLevels[0]'), new Int32Array([0,1,2,3,4,5]));
+    for (const [power, gain, fine] of [[.5,.07,.76190476], [.65413396,.14,.62073934], [.738001,.18,.54309922]]) {
+        const weights = taps.map((_,i) => gain * power**i * (1-power)/(1-power**6));
+        gl.uniform1fv(waveSum('uWeight[0]'), Float32Array.from(weights));
+        for (let point=0; point<taps.length; point++) {
+            taps.forEach((tap,i) => {
+                gl.bindFramebuffer(gl.FRAMEBUFFER,tap.framebuffer);
+                gl.clearBufferfv(gl.COLOR,0,[i===point ? 1 : 0, i<2 ? 1 : 0, 1, 1]);
+                bind(i,tap);
+            });
+            draw(mask,1,1);
+            const rgba = new Float32Array(4);
+            gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+            if ([weights[point],gain*fine,gain].some((v,i) => Math.abs(rgba[i]-v) > .0002))
+                throw Error('Wave glare changed level '+point+' at power '+power+': '+rgba);
+        }
+    }
     // A bright brush backdrop stays unchanged when the music drives the glow.
     gl.useProgram(seedProgram);
     gl.uniform1i(gaiaSeed('uGaia'), 0);
@@ -220,6 +269,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     gl.uniform1f(gaiaSeed('uFootprint'), 1);
     gl.uniform1f(gaiaSeed('uWhite'), 1);
     gl.uniform1f(gaiaSeed('uThreshold'), .183333);
+    gl.uniform3f(gaiaSeed('uBrushBackground'), .68, .49, .42);
     for (const coverage of [0, .6, 1]) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, colour.framebuffer);
         gl.clearBufferfv(gl.COLOR, 0, [.68, .49, .42, coverage]);
@@ -229,8 +279,114 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rgba);
         if (Math.abs(rgba[0] - coverage*(.68-.183333)) > .001) throw Error('Brush glare coverage changed: '+rgba);
     }
+    // Conscious Thought 1 has red ink at 241 over paper at 9. The half-covered
+    // composite already includes coverage. Its single .09 level adds 7.04 codes.
+    for (const white of [1, .25]) {
+        gl.uniform1f(gaiaSeed('uWhite'), white);
+        gl.uniform1f(gaiaSeed('uThreshold'), .183333 * white);
+        gl.uniform3f(gaiaSeed('uBrushBackground'), 9/255 * white, 36/255 * white, 49/255 * white);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, colour.framebuffer);
+        gl.clearBufferfv(gl.COLOR, 0, [125/255 * white, 90/255 * white, 83/255 * white, .5]);
+        bind(0, colour);
+        draw(mask, 1, 1);
+        const rgba = new Float32Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+        if (Math.abs(rgba[0]*255*.09/white - 7.0425) > .01) throw Error('Half-covered ink lost light: '+rgba);
+    }
+    // At a Conscious Thought 5 edge, only the red ink at 214 should glow.
+    // The other half of the footprint is uncovered paper above the cutoff.
+    const edge = make(2, 1, gl.RGBA8);
+    bind(0, edge);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE,
+        new Uint8Array([214,85,83,255, 58,13,35,0]));
+    gl.uniform1f(gaiaSeed('uWhite'), 1);
+    gl.uniform1f(gaiaSeed('uFootprint'), 2);
+    gl.uniform1f(gaiaSeed('uThreshold'), .183333);
+    gl.uniform3f(gaiaSeed('uBrushBackground'), 58/255, 13/255, 35/255);
+    draw(mask, 1, 1);
+    const ink = new Float32Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, ink);
+    if (Math.abs(ink[0] - .5*(214/255-.183333)) > .001) throw Error('Paper brightened brush edge: '+ink);
+    // Odyssey 1 threshold follows the row reduction and precedes the column
+    // reduction. A 15-pixel red stripe tile must go dark. Green is a flat field,
+    // blue a single point that still contributes at the finer footprints.
+    gl.uniform1i(gaiaSeed('uBrushesOnly'), 0);
+    gl.uniform1f(gaiaSeed('uThreshold'), .175);
+    for (const format of [gl.RGB10_A2, gl.RGBA16F]) for (const width of [8, 15, 17, 30]) {
+        const row = make(4, 3, format), reduced = make(4, 1, gl.RGBA16F);
+        const tile = make(width, 3, gl.RGBA8);
+        const input = new Uint8Array(width*3*4);
+        for (let i=0; i<width*3; i++) {
+            input[4*i] = (i%width)%4 === 3 ? 102 : 0;
+            input[4*i+1] = 102;
+        }
+        input[2] = 255;
+        bind(0, tile);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, 3, gl.RGBA, gl.UNSIGNED_BYTE, input);
+        gl.uniform1i(gaiaSeed('uHorizontal'), 1);
+        gl.uniform1f(gaiaSeed('uFootprint'), width/4);
+        draw(row, 4, 3);
+        bind(0, row);
+        gl.uniform1i(gaiaSeed('uHorizontal'), 0);
+        gl.uniform1f(gaiaSeed('uFootprint'), 3);
+        draw(reduced, 4, 1);
+        const values = new Float32Array(16);
+        gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.FLOAT, values);
+        for (let x=0; x<4; x++) {
+            const stripe = width===8 && x%2 ? .025 : 0;
+            const point = x===0 ? Math.max(0, 4/width - .175)/3 : 0;
+            if (Math.abs(values[x*4]-stripe) > .001 || Math.abs(values[x*4+1]-.225) > .001
+                    || Math.abs(values[x*4+2]-point) > .001)
+                throw Error('Add-on glare reduction changed at width '+width+': '+values);
+        }
+    }
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
+    // Purple has straight alpha. Home has premultiplied light and a separate, cropped backdrop.
+    const opacity = program(vertex, downShader);
+    gl.uniform1i(opacity('uBackdrop'),1);
+    gl.uniform1i(opacity('uMusicBackdrop'),2);
+    gl.uniform4f(opacity('uBackdropParams'),1,0,.25,.5);
+    gl.uniform2i(opacity('uSeedSize'),1,1);
+    gl.uniform2f(opacity('uKnee'),.08,.32);
+    for (const [unit, value] of [[1,.25],[2,.75]]) {
+        const base = make(1,1,gl.RGBA16F);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,base.framebuffer);
+        gl.clearBufferfv(gl.COLOR,0,[value,0,0,1]);
+        bind(unit,base);
+        gl.activeTexture(gl.TEXTURE0);
+    }
+    for (const size of [3,4]) {
+        const source = make(size,size,gl.RGBA16F);
+        bind(0,source);
+        for (const home of [0,1]) for (const alpha of [0,.5,1]) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER,source.framebuffer);
+            gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(1,1,1,1);
+            gl.clearBufferfv(gl.COLOR,0,[home ? alpha : 1,0,0,alpha]);
+            gl.disable(gl.SCISSOR_TEST);
+            gl.uniform1i(opacity('uSparseWave'),home);
+            draw(mask,1,1);
+            const rgba = new Float32Array(4);
+            gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+            const expected = alpha * (home ? 1 + .375*.5 : 1) / (size*size);
+            if (Math.abs(rgba[0]-expected) > .0002) throw Error('Wave glare applied coverage incorrectly: '+rgba);
+        }
+    }
+    gl.uniform1i(opacity('uSparseWave'),0);
+    const purple = make(1,1,gl.RGBA16F);
+    bind(0,purple);
+    for (const white of [.25,1]) for (const peak of [.2,.45,.8,1,2]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER,purple.framebuffer);
+        gl.clearBufferfv(gl.COLOR,0,[peak*white,0,0,1]);
+        gl.uniform2f(opacity('uKnee'), .260814*white, white);
+        draw(mask,1,1);
+        const rgba = new Float32Array(4);
+        gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
+        const expected = peak * Math.min(1,Math.max(0,(peak-.260814)/(1-.260814)));
+        if (Math.abs(rgba[0]/white-expected) > .002) throw Error('Purple glare threshold: '+rgba);
+    }
     // Move slender crests and single-pixel glints through integer and fractional reduction footprints.
     const extract = program(vertex, downShader);
     for (const [width,height,rows] of [[3072,48,2], [1440,180,16], [1439,177,16]]) {
@@ -243,7 +399,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.clearBufferfv(gl.COLOR,0,[1,1,1,1]);
         const small = make(128,rows,gl.RGBA16F);
         const area = (width/128) * (height/rows);
-        for (const knee of [[.08,.32],[.38,.68]]) for (let offset=0; offset<48; offset++) {
+        for (const knee of [[.08,.32],[.260814,1]]) for (let offset=0; offset<48; offset++) {
             const glint = offset >= 24;
             gl.bindFramebuffer(gl.FRAMEBUFFER,stripe.framebuffer);
             gl.clearBufferfv(gl.COLOR,0,[.04,.04,.04,1]);
@@ -306,15 +462,19 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     gl.disable(gl.SCISSOR_TEST);
     bind(0, stripe);
     gl.uniform2f(extract('uWaveBand'), .25,.75);
+    gl.uniform2f(extract('uKnee'), .260814, 1);
+    gl.uniform1i(extract('uSparseWave'), 0);
     gl.uniform2i(extract('uSeedSize'), 16,12);
     draw(seed,16,12);
-    for (const [row, expected] of [[0,.8], [2,.25], [6,.25], [11,0]]) {
+    const backdrop = .8 * (.8-.260814) / (1-.260814);
+    for (const [row, expected] of [[0,backdrop], [2,.25], [6,.25], [11,0]]) {
         const light = new Float32Array(4);
         gl.readPixels(8,row,1,1,gl.RGBA,gl.FLOAT,light);
         if (Math.abs(light[0] - expected) > .001)
             throw Error('Wave band lost backdrop or crest at row '+row+': '+light[0]);
     }
     // With the same band, Home skips the backdrop read and retains the one-footprint margin.
+    gl.uniform2f(extract('uKnee'), .08, .32);
     gl.uniform1i(extract('uSparseWave'), 1);
     draw(seed,16,12);
     for (const [row, expected] of [[0,0], [2,.25], [6,.25], [11,0]]) {
@@ -364,7 +524,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             const h = Math.max(1, height >> (i + 2));
             const image = make(w, h, format);
             if (i) gl.uniform2f(down('uBoxSize'), levels[i-1].width / w, levels[i-1].height / h);
-            gl.uniform2f(down('uKnee'), .38, .68);
+            gl.uniform2f(down('uKnee'), .260814, 1);
             gl.uniform2i(down('uSeedSize'), i ? 0 : w, i ? 0 : h);
             bind(0, i ? levels[i - 1].image : scene);
             draw(image, w, h);

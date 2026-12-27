@@ -1,4 +1,4 @@
-# 1.0.0
+# 1.0.1
 
-- Smoother, rounder light around Canyon highlights, waves and music visualizers.
-- Three-finger taps keep switching visualizers during video playback.
+- Refined wave motion, Canyon terrain and Gaia lighting.
+- Smoother transitions and more consistent music response across visualizers.

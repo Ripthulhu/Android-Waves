@@ -1,11 +1,19 @@
 package org.lgxmb.wallpaper;
 
 import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 
 public final class CanyonTerrainCheck {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         checkSurfaceDetail();
+        int halfWide = SceneProjection.filterExtent(1280, 540);
+        require(CanyonRenderer.seedMip(halfWide, 512) == 1, "prefilter 540 rows before the 288-row cone");
+        require(CanyonRenderer.seedMip(halfWide, 640) == 1, "prefilter 540 rows before the 360-row cone");
+        require(CanyonRenderer.seedMip(640, 640) == 0, "native cone should keep full resolution");
+        require(CanyonRenderer.seedMip(3840, 512) == 3, "prefilter 4K highlights");
         CanyonTerrain low = new CanyonTerrain(), high = new CanyonTerrain();
         float[] stereo = new float[128];
         // The bass bins meet at the two outer walls. Treble meets in the centre.
@@ -51,11 +59,102 @@ public final class CanyonTerrainCheck {
         checkResume();
         checkInterruptedSeed();
         checkRowRevisions();
+        checkRowSlides();
         checkRowSpring();
+        checkTimedRows();
         checkDetailTravel();
+        float[][] presets = CanyonPresets.read(Files.readString(Path.of("app/src/main/assets/canyon-presets.csv")));
+        checkRowTargets(presets);
+        checkPresetTravel(presets);
         for (int g = 0; g < CanyonPresets.GROUP_NAMES.length; g++) {
             require(CanyonPresets.otherGroup(g) != g, "group gesture changes groups");
             require(CanyonPresets.randomIndex(g) < CanyonPresets.count(g), "preset range");
+        }
+    }
+
+    private static void checkPresetTravel(float[][] presets) {
+        FloatBuffer a = FloatBuffer.allocate(4 * 128), b = FloatBuffer.allocate(4 * 128);
+        for (int group = 0; group < CanyonPresets.GROUP_NAMES.length; group++) {
+            CanyonTerrain stock = new CanyonTerrain(), fast = new CanyonTerrain();
+            // Compare every twelfth of a second through a complete automatic cycle,
+            // then switch groups mid-blend.
+            int cycle = 20 * CanyonPresets.count(group);
+            for (int i = 0; i < (cycle + 8) * 12; i++) {
+                int target = i < cycle * 12 ? group : i < (cycle + 3) * 12 ? 3 : 5;
+                travel(stock, presets, target, 60);
+                travel(fast, presets, target, 144);
+                double gap = stock.committed - fast.committed + (double) stock.fraction - fast.fraction;
+                require(Math.abs(gap) < .001, "terrain speed changed during a blend");
+                int common = (int) Math.min(stock.committed, fast.committed) & 127;
+                require(Math.abs(stock.rowSlides[common] - fast.rowSlides[common]) < .002f,
+                        "slide at a row crossing changed with refresh rate");
+                a.clear();
+                b.clear();
+                stock.writeRows(a, common, 1);
+                fast.writeRows(b, common, 1);
+                for (int k = 2; k < a.position(); k += 4) {
+                    require(Math.abs(a.get(k) - b.get(k)) < .0002f && Math.abs(a.get(k + 1) - b.get(k + 1)) < .0004f,
+                            "valley or scan target slipped during a blend");
+                }
+                require(Math.abs(Math.IEEEremainder(stock.detailPhase - fast.detailPhase, 1)) < .0002,
+                        "surface detail slipped during a blend");
+            }
+        }
+    }
+
+    private static void travel(CanyonTerrain terrain, float[][] presets, int group, int hz) {
+        for (int frame = 0; frame < hz / 12; frame++) {
+            float[] p = terrain.flight.sample(presets, group, 0, 1f / hz);
+            double previous = terrain.committed + (double) terrain.fraction;
+            terrain.advance(1f / hz, p, null, 0);
+            require(terrain.committed + (double) terrain.fraction > previous, "terrain held a frame");
+        }
+    }
+
+    private static void checkRowSlides() {
+        CanyonTerrain terrain = new CanyonTerrain();
+        terrain.advance(0, 40, 0, 1, 2.125f, null, 0);
+        for (float slide : terrain.rowSlides) require(slide == 2.125f, "starting pose fills the path");
+        // Cross the row ring in a single draw. Each new row samples its own point on the ramp.
+        for (int i = 0; i < 63; i++) terrain.advance(.05f, 40, 0, 1, 2.125f, null, 0);
+        terrain.advance(.1f, 40, 0, 1, 4.125f, null, 0);
+        for (int i = 0; i <= 4; i++) {
+            require(Math.abs(terrain.rowSlides[(126 + i) & 127] - (2.125f + .5f * i)) < .00001f,
+                    "historical slide at crossing " + i);
+        }
+        float[] path = terrain.rowSlides.clone();
+        terrain.advance(0, 40, 0, 1, 9, null, 0);
+        terrain.advance(.01f, 40, 0, 1, 4.325f, tone(187.5), 0);
+        require(Arrays.equals(path, terrain.rowSlides), "redraws and music startup must preserve older offsets");
+    }
+
+    private static void checkTimedRows() {
+        // The note lasts just one packet. A 30 Hz draw spans two crossings,
+        // while a 120 Hz draw can see the note and commit no row at all.
+        float[] reference = null;
+        for (int fps : new int[]{60, 30, 120, 144}) {
+            CanyonTerrain terrain = new CanyonTerrain();
+            MusicSnapshots history = new MusicSnapshots();
+            float[] sample = new float[128], frame = new float[128];
+            long previous = 0;
+            int packet = 0;
+            for (int f = 1; f <= 3 * fps; f++) {
+                long now = Math.round(f * 1e9 / fps);
+                while ((packet + 1) * 10_000_000L <= now) {
+                    packet++;
+                    sample[36] = packet == 1 || packet == 231 || packet == 300 ? 1 : 0;
+                    history.record(packet * 10_000_000L, sample);
+                }
+                history.readFrame(previous, now, frame);
+                terrain.setCapture(history, previous);
+                terrain.advance((now - previous) * 1e-9f, 49, -.439908f, 13.5254f, 0, frame, now);
+                previous = now;
+            }
+            // 2.31 s lands on row 114 and the final packet lands exactly on row 147.
+            require(terrain.committed == 147 && terrain.rows[114 * 128 + 36] > .03f
+                    && height(terrain, 127, 36) > .03f, "short and boundary notes reach the terrain");
+            if (reference == null) reference = terrain.rows;
+            else require(Arrays.equals(reference, terrain.rows), "timestamped row samples at " + fps + " Hz");
         }
     }
 
@@ -208,11 +307,13 @@ public final class CanyonTerrainCheck {
         CanyonTerrain onTime = new CanyonTerrain();
         onTime.advance(.05f, 10, 0, null);
         onTime.advance(.05f, 10, 0, loud);
-        require(Math.abs(onTime.rows[128 + 64] - .2949585f) < .00001f,
+        require(Math.abs(onTime.rows[128 + 64] - .2935775f) < .000001f,
                 "first real row uses the normalized note and starts the spring from rest");
+        require(Math.abs(onTime.rows[128] - .00924137f) < 1e-7f
+                && Math.abs(onTime.rows[255] - .01385076f) < 1e-7f, "five passes clamp both ends");
         onTime.advance(0, 10, 0, loud);
         onTime.advance(.1f, 10, 0, null);
-        require(onTime.committed == 2 && Math.abs(onTime.rows[256 + 64] - .3103672f) < .00001f,
+        require(onTime.committed == 2 && Math.abs(onTime.rows[256 + 64] - .30902177f) < .000001f,
                 "the next row carries velocity and the previous filtered height");
         for (int i = 0; i < 240; i++) {
             onTime.advance(.1f, 10, 0, i % 40 < 20 ? loud : null);
@@ -222,6 +323,52 @@ public final class CanyonTerrainCheck {
                 require(y > -.05f && y < 1.05f, "a sustained beat must keep the spring bounded");
             }
         }
+    }
+
+    private static void checkRowTargets(float[][] presets) {
+        FloatBuffer data = FloatBuffer.allocate(4 * 128 * 4);
+        CanyonTerrain steady = new CanyonTerrain();
+        steady.advance(0, presets[CanyonPresets.row(0, 0)], null, 0);
+        steady.writeRows(data, 127, 1);
+        require(Math.abs(data.get(2) - 2.9078366f) < .00001f && Math.abs(data.get(3) - 3.3122562f) < .00001f,
+                "Bir A 01 starts with a settled wall and its independent scan target");
+
+        CanyonTerrain terrain = new CanyonTerrain();
+        float[] p = new float[CanyonPresets.SIZE], levels = new float[128];
+        p[6] = 40;
+        p[21] = 3;
+        p[23] = 1;
+        terrain.advance(0, p, levels, 0);
+        // Sweep a uniform valley from zero to four in one long draw.
+        p[20] = 4;
+        terrain.advance(.1f, p, levels, 0);
+        data.clear();
+        terrain.writeRows(data, 1, 4);
+        require(data.position() == 4 * 128 * 4, "four channels per sample");
+        for (int i = 0; i < 4; i++) {
+            int at = 4 * (128 * i + 64);
+            require(Math.abs(data.get(at + 3) - (i + 1)) < .00001f, "sample the valley at each crossing");
+            require(data.get(at) == 0 && data.get(at + 1) == 0, "the valley cannot seed the audio");
+        }
+        int centre = 4 * 64;
+        float wall = data.get(centre + 2);
+        require(Math.abs(wall - .2935775f) < .000001f, "profile enters the spring before smoothing");
+        p[20] = 0;
+        levels[127] = 2;
+        terrain.advance(.025f, p, levels, 0);
+        data.clear();
+        terrain.writeRows(data, 1, 1);
+        require(terrain.audioHeightGain() == 0 && data.get(centre + 2) == wall
+                && Math.abs(data.get(centre + 3) - 1) < .00001f, "music startup keeps the earlier valley");
+        require(data.get(centre + 1) == 1, "the startup fill preserves the undamped target");
+        data.clear();
+        terrain.writeRows(data, 5, 1);
+        require(data.get(centre + 1) == 1 && data.get(centre - 3) == 0 && data.get(centre + 5) == 0,
+                "the scan sees the normalized note before damping and smoothing");
+        require(Math.abs(data.get(centre - 4) - .065402985f) < 1e-7f
+                && Math.abs(data.get(centre) - .06789036f) < 1e-7f
+                && Math.abs(data.get(centre + 4) - .050088644f) < 1e-7f,
+                "the asymmetric impulse uses the updated left neighbour");
     }
 
     private static float[] tone(double hz) {

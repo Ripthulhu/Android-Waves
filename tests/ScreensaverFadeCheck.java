@@ -25,7 +25,43 @@ public final class ScreensaverFadeCheck {
         assert !fade.isFading();
         return fade;
     }
+    private static void rendererReplacement() {
+        ScreensaverFade fade = new ScreensaverFade();
+        fade.configure(100, 0, 50);
+        fade.setActive(true);
+        fade.advance(.6f);
+        // A replacement renderer reapplies settings and activation to the host's fade.
+        fade.configure(100, 0, 50);
+        fade.setActive(true);
+        near(fade.wave, .5, .000001);
+        near(fade.sparkles, .75, .000001);
+        near(fade.purpleGlareScale(), .5, .000001);
+        fade.advance(.599f);
+        assert fade.purpleGlareScale() > 0 && fade.purpleGlareScale() < .00001f;
+        fade.advance(.002f);
+        fade.configure(100, 0, 50);
+        fade.setActive(true);
+        assert !fade.isFading();
+        near(fade.background, 1, 0); near(fade.wave, 0, 0); near(fade.sparkles, .5, 0);
+        near(fade.purpleGlareScale(), 0, 0);
+        fade.setActive(false);
+        fade.advance(.08f);
+        fade.configure(100, 0, 50);
+        fade.setActive(false);
+        near(fade.purpleGlareScale(), .5, .000001);
+        fade.advance(.081f);
+        full(fade); assert !fade.isFading();
+
+        fade.setActive(true);
+        fade.configure(25, 25, 0); fade.finish();
+        near(fade.purpleGlareScale(), 1, 0);
+        fade.configure(0, 50, 100); fade.finish();
+        near(fade.purpleGlareScale(), 1, 0);
+        fade.configure(0, 0, 100); fade.finish();
+        near(fade.purpleGlareScale(), 0, 0);
+    }
     public static void main(String[] args) {
+        rendererReplacement();
         assert ScreensaverFade.ENTER_MILLIS == 1200 && ScreensaverFade.EXIT_MILLIS == 160;
         ScreensaverFade wallpaper = new ScreensaverFade();
         wallpaper.configure(0, 0, 0);

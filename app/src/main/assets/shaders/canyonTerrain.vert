@@ -6,26 +6,41 @@ precision highp sampler2D;
 uniform bool separateRows, smoothTerrain;
 uniform sampler2D heights;
 uniform int newest, joinedRows;
-uniform float progress, slide, audioHeightGain;
+uniform float progress, audioHeightGain;
+uniform float rowSlides[128];
 uniform vec2 lens, terrainScale, detailScale, rowEffect, fogDepth, focus;
 uniform vec3 eye, forward, right, up, lineShape;
-uniform vec4 valley;
 out vec3 world, normal;
 out vec4 viewAndVisibility;
+out float across;
 out float blur;
 
-float sampleBand(int x, int z) {
-    int column = clamp(x,0,127);
-    float height = texelFetch(heights, ivec2(column, (newest + clamp(z,0,127) - 127) & 127), 0).r;
-    if (z < 127) return height;
-    // The new row starts with its neighbour's shape, including the vertices beyond the clip.
-    float previous = texelFetch(heights, ivec2(column, (newest - 1) & 127), 0).r;
-    return mix(previous, height, smoothstep(0., 1., progress));
+int rowSlot(int z) {
+    return (newest + clamp(z,0,127) - 127) & 127;
 }
-float band(int x, int z) {
-    float edge = abs(float(clamp(x, 0, 127)) / 64. - 1. - valley.y);
-    float slope = smoothstep(0., 1., (edge - valley.z) * valley.w);
-    return sampleBand(x,z) * audioHeightGain + valley.x * slope;
+
+float slideAt(int z) {
+    float slide = rowSlides[rowSlot(z)];
+    if (z < 127) return slide;
+    return mix(rowSlides[rowSlot(126)], slide, smoothstep(0., 1., progress));
+}
+
+// Keep the horizontal offset and its derivative together when subdividing a bend.
+vec2 rowPath(int z) {
+    return vec2(slideAt(z), .5 * (slideAt(z+1) - slideAt(z-1)));
+}
+
+// Red/green hold the spring surface and the undamped scan target. The last two
+// channels carry the matching valley profile, which stays put during audio fades.
+vec2 band(int x, int z) {
+    int column = clamp(x,0,127);
+    vec4 pair = texelFetch(heights, ivec2(column, rowSlot(z)), 0);
+    if (z >= 127) {
+        // The new row starts with its neighbour's shape, including the vertices beyond the clip.
+        vec4 previous = texelFetch(heights, ivec2(column, (newest - 1) & 127), 0);
+        pair = mix(previous, pair, smoothstep(0., 1., progress));
+    }
+    return pair.rg * audioHeightGain + pair.ba;
 }
 
 // Both the roughness and the release time belong to the cell, including its four corners.
@@ -44,7 +59,7 @@ float stripeAt(float distanceToLine) {
     return 1. - smoothstep(0., max(.001, detailScale.y), distanceToLine);
 }
 
-vec2 lineGain(int z) {
+vec3 lineGain(int z) {
     float distanceToLine = abs(float(z) - progress - lineShape.x);
     float stripe = stripeAt(distanceToLine);
     if (detailScale.y < 3. && distanceToLine < detailScale.y + .75) {
@@ -53,31 +68,47 @@ vec2 lineGain(int z) {
         stripe = mix(filtered, stripe, smoothstep(2., 3., detailScale.y));
     }
     float height = terrainScale.x + lineShape.y * (stripe + lineShape.z) * cos(distanceToLine * rowEffect.x);
-    float releaseGain = height * (1. - .2 * stripe);
-    return vec2(releaseGain + .2 * stripe * terrainScale.x, releaseGain);
+    // The sweep pulls the mesh towards the target. Reflection uses the gain before that pull.
+    return vec3(height * (1. - .2 * stripe), .2 * stripe * terrainScale.x, height);
 }
 
-// Height and its two slopes in grid coordinates, using the original mesh's normal.
-vec3 gridPoint(int x, int z, vec3 gains) {
-    vec3 point = vec3(band(x,z) * gains.y,
-                .5 * (band(x+1,z) - band(x-1,z)) * gains.y,
-                .5 * (band(x,z+1) * gains.z - band(x,z-1) * gains.x));
+struct Surface {
+    vec3 point; // Height and Hermite derivatives in grid coordinates.
+    vec2 slopes; // Independent lighting slopes in native sample units.
+};
+
+Surface gridPoint(int x, int z, mat3 gains, vec2 path) {
+    vec2 centre = band(x,z), acrossStep = band(x+1,z) - band(x-1,z);
+    vec2 front = band(x,z+1), back = band(x,z-1);
+    vec3 point = vec3(dot(centre, gains[1].xy),
+                      .5 * dot(acrossStep, gains[1].xy),
+                      .5 * (dot(front, gains[2].xy) - dot(back, gains[0].xy)));
+    // The captured normal spans two rows at fixed X. Its longitudinal tangent
+    // steps back one row through the moving light, before horizontal scaling.
+    float along = front.x - back.x + path.y * acrossStep.x;
+    vec2 slopes = vec2(.5 * acrossStep.x * gains[1].z,
+                       along * gains[0].z + centre.x * (gains[1].z - gains[0].z));
     // Give the lens room where a ridge rises through it. Keep released tiles on their own flight paths.
-    vec2 fromEye = vec2((float(x)-64.-slide)*terrainScale.y, float(z)-progress) - eye.xz;
+    vec2 fromEye = vec2((float(x)-64.-path.x)*terrainScale.y, float(z)-progress) - eye.xz;
     float ceiling = eye.y - 3. + .18*dot(fromEye, fromEye);
     float excess = point.x-ceiling;
     if (excess > -1.) {
         float blend = clamp(.5+.5*excess, 0., 1.);
         point.x -= blend * (excess + 1. - blend);
-        point.yz = mix(point.yz, .36*fromEye*vec2(terrainScale.y,1.), blend);
+        vec2 ceilingSlope = .36 * fromEye;
+        slopes = mix(slopes, ceilingSlope, blend);
+        ceilingSlope.x *= terrainScale.y;
+        ceilingSlope.y -= path.y * ceilingSlope.x;
+        point.yz = mix(point.yz, ceilingSlope, blend);
     }
-    return point;
+    return Surface(point, slopes);
 }
 
 // Halfway along a cubic Hermite segment. Limit steep turns without flattening a rounded crest.
-vec3 midpoint(vec3 a, vec3 b, bool across) {
+Surface midpoint(Surface first, Surface second, bool horizontal) {
+    vec3 a = first.point, b = second.point;
     float delta = b.x - a.x;
-    vec2 tangents = across ? vec2(a.y, b.y) : vec2(a.z, b.z);
+    vec2 tangents = horizontal ? vec2(a.y, b.y) : vec2(a.z, b.z);
     vec2 slopes = clamp(tangents, min(0., 3.*delta), max(0., 3.*delta));
     if (tangents.x * tangents.y < 0.) {
         vec2 speed = abs(tangents);
@@ -88,31 +119,24 @@ vec3 midpoint(vec3 a, vec3 b, bool across) {
     }
     float h = .5*(a.x + b.x) + .125*(slopes.x - slopes.y);
     float slope = 1.5*delta - .25*(slopes.x + slopes.y);
-    return across ? vec3(h, slope, .5*(a.z + b.z)) : vec3(h, .5*(a.y + b.y), slope);
-}
-
-vec3 joinedRow(int x, int z, bool halfColumn, vec3 gains) {
-    vec3 a = gridPoint(x, z, gains);
-    if (!halfColumn) return a;
-    vec3 b = gridPoint(x+1, z, gains);
-    // The neighbouring loose tiles have straight edges.
-    if (z == joinedRows) return .5*(a + b);
-    return midpoint(a, b, true);
+    vec3 point = horizontal ? vec3(h, slope, .5*(a.z + b.z)) : vec3(h, .5*(a.y + b.y), slope);
+    return Surface(point, .5 * (first.slopes + second.slopes));
 }
 
 void main() {
-    vec2 grid;
-    vec3 point;
+    vec2 grid, path;
+    Surface surface;
     if (separateRows) {
         int cellX = gl_InstanceID % 127, cellZ = joinedRows + gl_InstanceID / 127;
         int x = cellX + gl_VertexID / 2;
         int z = cellZ + (gl_VertexID & 1);
         grid = vec2(x,z);
-        float release = joinedRows < 127 ? releaseHeight(cellX, cellZ) : 0.;
-        vec2 back = lineGain(z-1), centre = lineGain(z), front = lineGain(z+1);
-        point = gridPoint(x,z,vec3(back.x,centre.x,front.x));
-        point.x += release * centre.y;
-        point.z += .5 * release * (front.y - back.y);
+        float release = releaseHeight(cellX, cellZ);
+        vec3 back = lineGain(z-1), centre = lineGain(z), front = lineGain(z+1);
+        path = rowPath(z);
+        surface = gridPoint(x,z,mat3(back,centre,front),path);
+        surface.point.x += release * centre.x;
+        surface.slopes.y += release * (centre.z - back.z);
     } else {
         int width = smoothTerrain ? 255 : 128;
         int col = gl_VertexID % width, row = gl_VertexID / width;
@@ -125,16 +149,34 @@ void main() {
         int x = smoothTerrain ? col / 2 : col, z = row / 2;
         bool halfColumn = smoothTerrain && (col & 1) == 1;
         // The moving stripe has one gain per row, shared by every corner of the patch.
-        vec3 gains = vec3(lineGain(z-1).x, lineGain(z).x, lineGain(z+1).x);
-        point = joinedRow(x,z,halfColumn,gains);
+        mat3 gains = mat3(lineGain(z-1), lineGain(z), lineGain(z+1));
+        vec2 cornerPath = rowPath(z);
+        path = cornerPath;
+        Surface corner = gridPoint(x,z,gains,path);
+        surface = corner;
+        if (halfColumn) surface = midpoint(corner,gridPoint(x+1,z,gains,path),true);
         if ((row & 1) == 1) {
-            vec3 nextGains = vec3(gains.yz, lineGain(z+2).x);
-            point = midpoint(point, joinedRow(x,z+1,halfColumn,nextGains), false);
+            mat3 nextGains = mat3(gains[1], gains[2], lineGain(z+2));
+            vec2 nextPath = rowPath(z+1);
+            Surface next = gridPoint(x,z+1,nextGains,nextPath);
+            if (halfColumn) next = midpoint(next,gridPoint(x+1,z+1,nextGains,nextPath),true);
+            path = .5 * (path + nextPath);
+            surface = midpoint(surface,next,false);
+        }
+        // A newly joined tile must start as the same two triangles as its loose copy.
+        // Grow the extra vertices out of their corners over one row of travel.
+        if (z >= joinedRows-1) {
+            float blend = smoothstep(1.,2.,min(rowEffect.y,127.) + progress - float(z));
+            grid = mix(vec2(x,z),grid,blend);
+            path = mix(cornerPath,path,blend);
+            surface.point = mix(corner.point,surface.point,blend);
+            surface.slopes = mix(corner.slopes,surface.slopes,blend);
         }
     }
     float dx = max(.05, terrainScale.y);
-    world = vec3((grid.x-64.-slide) * dx, point.x, grid.y-progress);
-    normal = normalize(vec3(-point.y/dx, 1., -point.z));
+    across = (grid.x - 63.5) / 127.;
+    world = vec3((grid.x-64.-path.x) * dx, surface.point.x, grid.y-progress);
+    normal = normalize(vec3(-surface.slopes.x, 1., -surface.slopes.y));
     vec3 delta = world-eye;
     float distanceToEye = length(delta);
     viewAndVisibility.xyz = -delta / max(.001, distanceToEye);

@@ -49,8 +49,46 @@ public final class CanyonSpectrumCheck {
         checkBetweenCaptures(analyzer);
         checkRecoveredBandPeaks(analyzer);
         checkCaptureRates(analyzer);
+        checkTrebleConversion(analyzer);
+        checkImpulseTiming(analyzer);
         checkPlaybackLevel(analyzer);
+        checkPlaybackPcm();
         checkMicrophonePcm(analyzer);
+    }
+
+    private static void checkTrebleConversion(CanyonSpectrum analyzer) {
+        float[] converted = new float[MusicBands.SNAPSHOT_SIZE], reference = converted.clone();
+        // Cubic interpolation put the 16,830 Hz ridge in band 61 instead of 56.
+        for (int hz : new int[]{6000, 10000, 12000, 14000, 16000, 16830, 18000, 19000, 20000}) {
+            analyzer.analyze(tone(48_000, hz, 1024), 48_000, reference, true);
+            analyzer.analyze(tone(44_100, hz, 1024), 44_100, converted, true);
+            int band = peak(reference, 0);
+            assert peak(converted, 0) == band : "Wrong treble ridge at " + hz;
+            assert Math.abs(converted[band] - reference[band]) < .01f : "Treble loss at " + hz;
+            for (int edge = 0; edge <= 64; edge++) {
+                if (Math.abs(edge - band) <= 2) continue;
+                assert converted[edge == 64 ? 127 : edge] < .1f : "False ridge at " + hz + " in band " + edge;
+            }
+        }
+    }
+
+    private static void checkImpulseTiming(CanyonSpectrum analyzer) {
+        short[] pcm = new short[1024];
+        float[] out = new float[128];
+        // The window peaks 255 output samples before the newest sample.
+        int center = pcm.length - 1 - Math.round(255 * 44_100 / 48_000f);
+        int loudest = -1;
+        float level = 0;
+        for (int i = center - 25; i <= center + 25; i++) {
+            pcm[i] = 30000;
+            analyzer.analyze(pcm, 44_100, out, false, 1);
+            pcm[i] = 0;
+            if (out[10] > level) {
+                level = out[10];
+                loudest = i;
+            }
+        }
+        assert loudest == center : "44.1 kHz impulse shifted by " + (loudest - center) + " samples";
     }
 
     private static void checkMicrophonePcm(CanyonSpectrum analyzer) {
@@ -115,13 +153,20 @@ public final class CanyonSpectrumCheck {
             int samples = 1024;
             analyzer.analyze(tone(rate, 6000, samples), rate, signal, true);
             assert Math.abs(peak(signal, 0) - 36) <= 1 && signal[36] > 1 : "Missing 6 kHz tone at " + rate;
-            int interval = CanyonSpectrum.captureIntervalMs(samples, rate);
-            assert interval <= 16 && interval * rate < samples * 1000 : "Capture interval leaves a gap at " + rate;
+            for (int size : new int[]{128, 256, 512, 1024}) {
+                int interval = CanyonSpectrum.captureIntervalMs(size, rate);
+                assert interval >= 1 && interval <= 16;
+                if (size * 1000 <= rate) assert interval == 1 : "Sub-ms buffer needs the minimum delay";
+                else assert interval * rate < size * 1000 : "Capture gap at " + rate + " Hz, " + size + " samples";
+            }
             if (rate < 88_200) continue;
             // Without the low-pass filter, 42 kHz becomes a false 6 kHz tone at 48 kHz.
             analyzer.analyze(tone(rate, 42000, samples), rate, alias, true);
             assert alias[36] < .15f : "Ultrasonic alias at " + rate + ": " + alias[36];
         }
+        assert CanyonSpectrum.captureIntervalMs(128, 48_000) == 2;
+        assert CanyonSpectrum.captureIntervalMs(512, 48_000) == 9;
+        assert CanyonSpectrum.captureIntervalMs(1024, 48_000) == 16;
     }
 
     private static void checkPlaybackLevel(CanyonSpectrum analyzer) {
@@ -168,6 +213,26 @@ public final class CanyonSpectrumCheck {
         Arrays.fill(soft, (byte) 128);
         analyzer.analyzePlayback(soft, 48_000, boosted, 3_048, 12);
         for (float value : boosted) assert value == 0 : "Boosted silence should stay silent";
+    }
+
+    private static void checkPlaybackPcm() {
+        CanyonSpectrum visualizer = new CanyonSpectrum(), pcm = new CanyonSpectrum();
+        float[] android = new float[MusicBands.SNAPSHOT_SIZE], desktop = android.clone();
+        byte[] source = tone(48_000, 187.5, 512);
+        short[] samples = new short[source.length];
+        long now = 0;
+        for (int divisor : new int[]{1, 4, 4, 1, 48, 96}) {
+            byte[] wave = source.clone();
+            for (int i = 0; i < wave.length; i++) {
+                int value = ((source[i] & 255) - 128) / divisor;
+                wave[i] = (byte) (value + 128);
+                samples[i] = (short) (value << 8);
+            }
+            now += 16;
+            visualizer.analyzePlayback(wave, 48_000, android, now, 0);
+            pcm.analyzePlayback(samples, 48_000, desktop, now, 0);
+            assert Arrays.equals(android, desktop) : "PCM16 gain or detector mismatch";
+        }
     }
 
     private static byte[] tone(int rate, double hz, int count) {

@@ -1,9 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package org.lgxmb.wallpaper;
 
-/** Each connection gives its two bar indices and the groups owning those bars. */
+import java.nio.FloatBuffer;
+
+/** Each connection gives the first bar of each endpoint group, followed by both group IDs. */
 final class ModularRoutes {
     static final int[] FIRST_BAR = {0, 149, 257, 386, 495, 644};
+
+    // Three RGBA texels per bar. Store the nearest fully played endpoint in
+    // the spare Z channel so every bar in an entering group travels together.
+    static void prepareGroups(FloatBuffer rows) {
+        float[] nearest = new float[128];
+        for (int layer = 0; layer < FIRST_BAR.length-1; layer++) {
+            int first = FIRST_BAR[layer]*12, end = FIRST_BAR[layer+1]*12;
+            java.util.Arrays.fill(nearest, Float.POSITIVE_INFINITY);
+            for (int i=first; i<end; i+=12) {
+                int group = (int)rows.get(i+7);
+                float offset = rows.get(i+8);
+                int side = offset > 0 ? 2 : 3;
+                float cap = Math.max(rows.get(i+side), rows.get(i+side+2));
+                nearest[group] = Math.min(nearest[group], Math.abs(rows.get(i)+offset)-cap);
+            }
+            for (int i=first; i<end; i+=12) rows.put(i+10, nearest[(int)rows.get(i+7)]);
+        }
+    }
+
     static final short[][] CONNECTIONS = {
         { // korg_K1
             1,40,45,12, 15,82,1,27, 0,16,4,2, 30,19,6,24, 24,20,7,25, 28,113,3,48,
@@ -61,4 +82,27 @@ final class ModularRoutes {
             628,591,38,42, 579,591,31,42,
         },
     };
+
+    // The admission sequence indexes eligible groups in ascending group order,
+    // independently of the order of the connection table.
+    static final int[][] GROUPS = new int[CONNECTIONS.length][];
+    static {
+        for (int layer = 0; layer < GROUPS.length; layer++) {
+            boolean[] used = new boolean[128];
+            int[] groups = new int[128];
+            int count = 0;
+            short[] links = CONNECTIONS[layer];
+            for (int i = 0; i < links.length; i += 4) {
+                for (int end = 2; end < 4; end++) {
+                    int group = links[i+end];
+                    if (!used[group]) groups[count++] = group;
+                    used[group] = true;
+                }
+            }
+            // B1 bars 211–213 have no cable in the preset.
+            if (layer == MusicBands.B) groups[count++] = 21;
+            java.util.Arrays.sort(groups, 0, count);
+            GROUPS[layer] = java.util.Arrays.copyOf(groups, count);
+        }
+    }
 }

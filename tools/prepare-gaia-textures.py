@@ -75,6 +75,57 @@ def blend_andes_clouds(base, source_directory):
     return Image.composite(observation.point(lambda v: round(v * .69)), base, weight)
 
 
+def blend_date_line_clouds(base):
+    # The tropical Pacific composite cuts through cloud banks at 180 degrees.
+    # Extend each edge by one degree, then crossfade the overlapping fronts.
+    width, height = base.size
+    degree = round(width / 360)
+    span = 4 * degree
+    extended = (span + degree, height)
+    west = base.crop((width - span, 0, width, height)).resize(extended)
+    east = base.crop((0, 0, span, height)).resize(extended)
+    fade = Image.new("L", (extended[0], 1), 255)
+    for x in range(2 * degree):
+        t = (x + .5) / (2 * degree)
+        fade.putpixel((x, 0), round(255 * t * t * (3 - 2 * t)))
+    strip = Image.new("L", (2 * span, height))
+    strip.paste(west)
+    strip.paste(east, (span - degree, 0), fade.resize(extended))
+
+    # Feather only the affected latitudes before generating the mip chain.
+    mask = Image.new("L", (1, height))
+    equator = height // 2
+    mask.paste(255, (0, equator - 2 * degree, 1, equator + 19 * degree))
+    mask = mask.filter(ImageFilter.GaussianBlur(degree)).resize((span, height))
+    result = base.copy()
+    result.paste(strip.crop((0, 0, span, height)), (width - span, 0), mask)
+    result.paste(strip.crop((span, 0, 2 * span, height)), (0, 0), mask)
+    return result
+
+
+def mipmaps(image, *, floating=False):
+    yield image
+    if floating:
+        image = image.convert("F")
+    while image.width > 1:
+        size = (image.width // 2, max(1, image.height // 2))
+        image = image.resize(size, Image.Resampling.BOX)
+        if floating:
+            # Round only the exported copy. Repeated 8-bit BOX rounding makes
+            # sparse lights progressively brighter in the lower resolutions.
+            samples = memoryview(image.tobytes()).cast("f")
+            yield Image.frombytes("L", size, bytes(map(round, samples)))
+        else:
+            yield image
+
+
+def city_mipmaps(streets):
+    # Average the compact cores' radiance separately from the street network.
+    cores = streets.point([round(255 * (value / 255) ** 3) for value in range(256)])
+    for red, green in zip(mipmaps(streets, floating=True), mipmaps(cores, floating=True)):
+        yield Image.merge("RGB", (red, green, green))
+
+
 def encode(encoder, output, scratch, name, image):
     width, height = image.size
     levels = width.bit_length()
@@ -82,13 +133,13 @@ def encode(encoder, output, scratch, name, image):
     data = bytearray(b"\xabKTX 11\xbb\r\n\x1a\n")
     data += struct.pack("<13I", 0x04030201, 0, 1, 0, 0x9274, 0x1907,
                         width, height, 0, 0, 1, levels, 0)
-    for _ in range(levels):
-        image.convert("RGB").save(scratch / "level.png")
+    chain = city_mipmaps(image) if name == "cities" else mipmaps(image)
+    for mip in chain:
+        mip.convert("RGB").save(scratch / "level.png")
         subprocess.run([encoder, scratch / "level.png", "--encodeNoHeader", "-o", scratch / "level.etc"], check=True)
         level = (scratch / "level.etc").read_bytes()
-        assert len(level) == ((image.width + 3) // 4) * ((image.height + 3) // 4) * 8
+        assert len(level) == ((mip.width + 3) // 4) * ((mip.height + 3) // 4) * 8
         data += struct.pack("<I", len(level)) + level
-        image = image.resize((max(1, image.width // 2), max(1, image.height // 2)), Image.Resampling.BOX)
     (output / (name + ".ktx")).write_bytes(data)
 
 
@@ -104,10 +155,6 @@ if __name__ == "__main__":
             image = nasa_map(name, source, width, options.source_dir)
             if name == "clouds":
                 image = blend_andes_clouds(image, options.source_dir)
-            if name == "cities":
-                # Average the compact cores' radiance through the mip chain as well
-                # as the wider street network, so distant towns retain their light.
-                cores = image.point([round(255 * (value / 255) ** 3) for value in range(256)])
-                image = Image.merge("RGB", (image, cores, cores))
+                image = blend_date_line_clouds(image)
             encode(options.etc1tool, output, Path(tmp), name, image)
         encode(options.etc1tool, output, Path(tmp), "water", water_map(4096, options.source_dir))

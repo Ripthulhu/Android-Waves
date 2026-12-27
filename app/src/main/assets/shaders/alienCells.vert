@@ -4,7 +4,7 @@ precision highp float;
 layout(location=0) in vec2 aSite;
 layout(location=1) in vec2 aEdgeA;
 layout(location=2) in vec2 aEdgeB;
-layout(location=3) in float aIndex;
+layout(location=3) in vec4 aIndex; // site, current ink, previous ink, transition
 uniform vec2 uSize;
 uniform vec3 uLight;
 uniform vec4 uPalette[21], uSpread, uHeight, uCentre, uDotRadii;
@@ -43,17 +43,32 @@ float mark(vec2 p, int i, float coverage) {
 }
 
 void main() {
+    vec2 landscape = vec2(max(uSize.x,uSize.y), min(uSize.x,uSize.y));
+    float scale = uSize.x >= uSize.y ? uSize.y / 1080. : max(landscape.x / 1920., landscape.y / 1080.);
+    if (gl_VertexID >= 6) {
+        int k = gl_VertexID - 6;
+        float radius = uDotRadii[gl_InstanceID % 4];
+        vOffset = (2.*vec2(k % 2, k / 2)-1.) * (radius + 1./scale);
+        vCanvas = aSite + vOffset;
+        vSiteDot = vec2(radius, 0.);
+        vColour = uPalette[18].rgb * uLight.y;
+        // The slow layer uses .05 alpha, truncated to a byte by the disk worker.
+        vStroke = vec2(-1., floor(255.*.05*(1.-float(gl_InstanceID)/250.))/255.);
+        vec2 clip = vCanvas * (2. * scale) / landscape;
+        if (uSize.y > uSize.x) clip = vec2(-clip.y, clip.x);
+        gl_Position = vec4(clip,0.,1.);
+        return;
+    }
     int corner = gl_VertexID % 3;
     vOffset = corner == 0 ? vec2(0.) : corner == 1 ? aEdgeA : aEdgeB;
     vCanvas = aSite + vOffset;
     vEdgeA = aEdgeA;
     vEdgeB = aEdgeB;
     vec2 a = aSite+aEdgeA, b = aSite+aEdgeB;
-    vec2 outer = max(abs(aSite), max(abs(a), abs(b)));
-    float ground = 1.-clamp(max(outer.x-1200.,outer.y-800.)/10.,0.,1.);
-    vColour = mix(uPalette[0].rgb * uLight.x, uPalette[1].rgb * uLight.y, ground);
-    int group = int(aIndex) % 4;
-    vSiteDot = vec2(uDotRadii[group], 1.-aIndex/250.);
+    // The ground covers every cell, even when a corner extends outside the canvas.
+    vColour = uPalette[1].rgb * uLight.y;
+    int group = int(aIndex.x) % 4;
+    vSiteDot = vec2(uDotRadii[group], 1.-aIndex.x/250.);
     vec2 mid = (aSite+a+b)*.333;
     int i = band(mid.x);
     vec4 area = bounds(i);
@@ -63,8 +78,6 @@ void main() {
     vBarycentric = vec3(0.);
     vBarycentric[corner] = 1.;
     vStroke = vec2(0.);
-    vec2 landscape = vec2(max(uSize.x,uSize.y), min(uSize.x,uSize.y));
-    float scale = uSize.x >= uSize.y ? uSize.y / 1080. : max(landscape.x / 1920., landscape.y / 1080.);
     if (gl_VertexID >= 3) {
         float coverage = mask(mid,i,area);
         float weight = corners.x*corners.y*corners.z;
@@ -74,15 +87,21 @@ void main() {
         }
         if (weight < 1.) {
             vec3 dist = vec3(distance(aSite,centre), distance(a,centre), distance(b,centre));
-            int tip = dist.x >= max(dist.y,dist.z) ? 0 : dist.y >= dist.z ? 1 : 2;
-            if (corner == tip) {
-                vec2 opposite = .5*(aEdgeA+aEdgeB-vOffset);
-                vOffset = mix(vOffset, opposite, (1.-weight)*(1.-weight));
-                vCanvas = aSite+vOffset;
-            }
+            // Share the pull near a tie so the retracting tip cannot jump across the cell.
+            float farthest = max(dist.x,max(dist.y,dist.z));
+            vec3 pull = smoothstep(farthest-32., farthest, dist);
+            pull /= pull.x+pull.y+pull.z;
+            // Moving each corner towards its opposite midpoint by t*pull removes
+            // t - .75*t*t*pairSum of the area. Keep the original area at every tie.
+            float pairSum = dot(pull,pull.yzx);
+            float removed = (1.-weight)*(1.-weight);
+            float t = 2.*removed / (1.+sqrt(max(0.,1.-3.*pairSum*removed)));
+            vec2 opposite = .5*(aEdgeA+aEdgeB-vOffset);
+            vOffset = mix(vOffset, opposite, t*pull[corner]);
+            vCanvas = aSite+vOffset;
         }
-        // Key the ink to the site. Neighbours entering another cell can change its triangle count.
-        vec4 cell = uPalette[2 + 4*i + group];
+        int base = 2 + 4*i;
+        vec4 cell = mix(uPalette[base + int(aIndex.z)], uPalette[base + int(aIndex.y)], aIndex.w);
         vColour = mix(vColour, cell.rgb*uLight.y, cell.a*coverage);
         vStroke = vec2(scale, uPalette[20].a*coverage);
     }

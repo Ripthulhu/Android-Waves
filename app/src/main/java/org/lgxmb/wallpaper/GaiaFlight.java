@@ -6,6 +6,8 @@ import java.util.Random;
 /** Camera and shot clock shared by both wallpaper surfaces and the screensaver. */
 final class GaiaFlight {
     private static final double TAP_FADE_SECONDS = .65;
+    private static final double AUTO_FADE_WINDOW = 2; // Shot clock units, including the dark hold.
+    private static final double AUTO_DARK_HOLD = .4;
     // The rate converts elapsed seconds into units on the shot's camera clock.
     record Shot(float duration, float rate, float sunYaw, float sunPitch, boolean followSun, float[][] poses) {}
 
@@ -28,9 +30,31 @@ final class GaiaFlight {
 
     Shot shot() { return GaiaPaths.SHOTS[shotIndex()]; }
 
+    static void projection(float verticalDegrees, float aspect, float[] aperture) {
+        float reference = (float) Math.tan(Math.toRadians(verticalDegrees) * .5);
+        float vertical = reference * Math.max(1, .70f / aspect);
+        aperture[0] = vertical * aspect;
+        aperture[1] = vertical;
+        // Every crop narrower than the original shot can lose the limb, including 4:3.
+        aperture[2] = reference * (16f / 9);
+    }
+
     void nextAngle() {
-        // Keep flying the current path until it fades out, including on repeated taps.
-        tappedEnd = Math.min(tappedEnd, phase + TAP_FADE_SECONDS * shot().rate);
+        // A running fade-out will already switch to the next angle in darkness.
+        if (Double.isFinite(tappedEnd) || shot().duration - phase < AUTO_FADE_WINDOW) return;
+        // During fade-in, queue one full-length fade-out after the shot reaches full light.
+        double tapLength = TAP_FADE_SECONDS * shot().rate;
+        double start = phase;
+        if (hasCut) start = Math.max(start, tappedStart ? tapLength : AUTO_FADE_WINDOW);
+        tappedEnd = start + tapLength;
+    }
+
+    // Desktop commands are queued individually. A new cut must not reverse
+    // an incoming shot's brightness while it is still fading in.
+    boolean tryQueuedAngle() {
+        if (Double.isFinite(tappedEnd) || visibility() < 1) return false;
+        nextAngle();
+        return Double.isFinite(tappedEnd);
     }
 
     void advance(double elapsed) {
@@ -66,7 +90,8 @@ final class GaiaFlight {
         double tapLength = TAP_FADE_SECONDS * shot().rate;
         double tapFade = (tappedEnd - phase) / tapLength;
         if (tappedStart) tapFade = Math.min(tapFade, phase / tapLength);
-        float x = (float) Math.max(0, Math.min(1, Math.min((distance - .4) / 1.6, tapFade)));
+        double autoFade = (distance - AUTO_DARK_HOLD) / (AUTO_FADE_WINDOW - AUTO_DARK_HOLD);
+        float x = (float) Math.max(0, Math.min(1, Math.min(autoFade, tapFade)));
         return x * x * (3 - 2 * x);
     }
 

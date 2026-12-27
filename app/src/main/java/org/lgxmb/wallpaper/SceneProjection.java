@@ -10,6 +10,20 @@ final class SceneProjection {
         return NATIVE_ASPECT * height / width;
     }
 
+    // On the 128 grid the longest diagonal across a shoulder spans .078 in
+    // clip space. Above a pixel of chord error, warp the finished sheet so
+    // grazing triangles can't fold over one another. Keep the phone path exact.
+    static float waveSampleFit(int width, int height) {
+        float extra = width - NATIVE_ASPECT * height;
+        return extra * .078f * .078f > 4 ? Math.max(0, 1 - scaleX(width, height)) : 0;
+    }
+
+    // Blur kernels are calibrated on the 16:9 camera. A wider desktop adds
+    // columns to each filter instead of reducing its vertical sampling density.
+    static int filterExtent(int width, int height) {
+        return Math.min(Math.max(width, height), Math.round(NATIVE_ASPECT * height));
+    }
+
     static float particleSpread(int width, int height) {
         // No change in landscape. Tall portrait doubles post-birth Y travel,
         // while the birth point and the dimensions of every sparkle stay put.

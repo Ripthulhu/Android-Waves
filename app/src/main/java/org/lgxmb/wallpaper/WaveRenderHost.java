@@ -161,10 +161,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private boolean systemColoursChanged;
     private volatile boolean visible, surfaceAvailable, destroyed;
     private volatile int surfaceGeneration;
-    private final Object scrollLock = new Object();
-    private boolean hasOffsets;
-    private float scrollX = .5f, scrollY = .5f, scrollXStep, scrollYStep;
+    private final WaveScene.LauncherOffsets offsets = new WaveScene.LauncherOffsets();
     private Surface surface;
+    private boolean wallpaperAttached;
     private int width, height;
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
@@ -176,6 +175,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private WaveRenderer.Output output;
     private boolean failed, retriedContext, sizeChanged, settingsChanged = true;
     private boolean framePosted;
+    // Keep the displayed gains and fade clock through surface and EGL replacements.
+    private final ScreensaverFade screensaverFade = new ScreensaverFade();
     private boolean screensaver, screensaverChanged = true;
     private Runnable screensaverRendered;
 
@@ -234,11 +235,6 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         displayManager.registerDisplayListener(displayListener, handler);
         int[] colours = resolveSystemColours();
         handler.post(() -> {
-            if (role == WaveScene.Host.WALLPAPER) synchronized (scene) {
-                scene.wallpaperAttached(this, () -> handler.post(() -> {
-                    if (canDrawSurface()) drawFrame(0, false);
-                }));
-            }
             choreographer = Choreographer.getInstance();
             updateSystemColours(colours);
             updateDisplay();
@@ -331,16 +327,15 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     void setOffsets(float x, float y, float xStep, float yStep) {
-        synchronized (scrollLock) {
-            if (!hasOffsets) {
-                hasOffsets = true;
+        // WallpaperService supplies no event time. Capture receipt on the same
+        // uptime clock as Choreographer, independent of the sensor clock.
+        long timeNs = System.nanoTime();
+        synchronized (offsets) {
+            if (!offsets.hasOffsets()) {
                 // The launcher's initial page can arrive after the single frozen frame.
                 handler.post(() -> { if (powerSaving) scheduleFrame(); });
             }
-            scrollX = x;
-            scrollY = y;
-            scrollXStep = xStep;
-            scrollYStep = yStep;
+            offsets.add(timeNs, x, y, xStep, yStep);
         }
     }
 
@@ -389,8 +384,26 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             width = w;
             height = h;
             sizeChanged = true;
+            setWallpaperAttached(surface != null && w > 0 && h > 0);
             scheduleFrame();
         });
+    }
+
+    // A wallpaper engine can outlive its surface. Only a sized surface can submit a handoff frame.
+    private void setWallpaperAttached(boolean attached) {
+        if (role != WaveScene.Host.WALLPAPER || wallpaperAttached == attached) return;
+        wallpaperAttached = attached;
+        Runnable handoff;
+        synchronized (scene) {
+            if (attached) {
+                scene.wallpaperAttached(this, () -> handler.post(() -> {
+                    if (canDrawSurface()) drawFrame(0, false);
+                }));
+                return;
+            }
+            handoff = scene.wallpaperDetached(this);
+        }
+        if (handoff != null) handoff.run();
     }
 
     @Override public void surfaceRedrawNeeded(SurfaceHolder holder) {
@@ -447,9 +460,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         CountDownLatch released = new CountDownLatch(1);
         boolean posted = handler.post(() -> {
             try {
-                if (closeThread && role == WaveScene.Host.WALLPAPER) synchronized (scene) {
-                    scene.wallpaperDetached(this);
-                }
+                setWallpaperAttached(false);
                 stopFrames(!destroyed && !powerSaving);
                 updateSurfaceFrameRate();
                 releaseEgl();
@@ -508,7 +519,9 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     private void stopFrames(boolean keepShizuku) {
         stopAnimation(keepShizuku);
         screensaverRendered = null;
-        synchronized (scene) { scene.deactivate(this); }
+        Runnable handoff;
+        synchronized (scene) { handoff = scene.deactivate(this); }
+        if (handoff != null) handoff.run();
     }
 
     private void stopAnimation(boolean keepShizuku) {
@@ -654,7 +667,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                         int outgoing = scene.visibleSpectrumMode();
                         int mode = selected;
                         if (microphone != null) {
-                            waitingForCanyonAudio = readRoomAudio(selected, outgoing);
+                            waitingForCanyonAudio = readRoomAudio(selected, outgoing, frameTimeNs);
                         } else {
                             boolean explicit = canyonPreview || role == WaveScene.Host.FULLSCREEN;
                             // Cycling through Gaia or Purple Wave must not change which players count as active.
@@ -665,7 +678,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                             canyonAudio.listenFor(audioMode, settings.shizukuAudio, settings.audioResponseBoost);
                             mode = explicit ? selected : playing;
                             if (WallpaperSettings.usesSpectrum(mode) || outgoing != WallpaperSettings.MUSIC_OFF) {
-                                waitingForCanyonAudio = !canyonAudio.snapshot(scene.frameStamp(), spectrum)
+                                waitingForCanyonAudio = !canyonAudio.snapshot(scene.frameStamp(), frameTimeNs, spectrum)
                                         && audioMode == WallpaperSettings.MUSIC_CANYON;
                             }
                         }
@@ -682,7 +695,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                     backdropOnly = synchronousRedraw && renderer == null && !music;
                     configureWindow(music);
                     if (renderer == null) {
-                        renderer = new WaveRenderer(ownerContext, scene, output, !tenBitWindow, disabledVisualizers);
+                        renderer = new WaveRenderer(ownerContext, scene, output, !tenBitWindow,
+                                disabledVisualizers, screensaverFade);
                         sizeChanged = settingsChanged = true;
                         systemColoursChanged = screensaverChanged = true;
                     }
@@ -751,13 +765,14 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
         return canyonPreview ? WallpaperSettings.MUSIC_CANYON : settings.musicVisualizer;
     }
 
-    private boolean readRoomAudio(int selected, int outgoing) {
+    private boolean readRoomAudio(int selected, int outgoing, long frameTimeNs) {
         int audioMode = MusicPlayback.spectrumMode(selected, outgoing, true);
         synchronized (microphone) {
             // A pause can arrive between checking scene ownership and starting capture.
             if (canRender() && !powerSaving && WallpaperSettings.usesSpectrum(audioMode)) {
                 microphone.start(settings.audioResponseBoost);
-                return !microphone.snapshot(scene.frameStamp(), spectrum) && audioMode == WallpaperSettings.MUSIC_CANYON;
+                return !microphone.snapshot(scene.frameStamp(), frameTimeNs, spectrum)
+                        && audioMode == WallpaperSettings.MUSIC_CANYON;
             }
             microphone.stop();
             Arrays.fill(spectrum, 0);
@@ -779,15 +794,15 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             renderer.surfaceChanged(width, height);
             sizeChanged = false;
         }
+        if (owner) scene.configure(settings);
         if ((owner || (powerSaving && visible))
                 && (role == WaveScene.Host.WALLPAPER || role == WaveScene.Host.PREVIEW)) {
-            synchronized (scrollLock) {
-                if (hasOffsets) scene.setOffsets(this, scrollX, scrollY, scrollXStep, scrollYStep);
-            }
+            synchronized (offsets) { offsets.apply(scene, this, frameTimeNs); }
         }
         long previousFrame = scene.frameStamp();
         if (owner) {
-            scene.configure(settings);
+            // Room music can select a different visualizer from the saved one.
+            if (scene.visualizer == WallpaperSettings.MUSIC_FIBRE) renderer.warmFibreMotion();
             long sensorTimeNs = 0;
             boolean waveInput = motionInput == MotionInput.WAVE;
             if (waveInput || scene.musicWeights[WallpaperSettings.MUSIC_CANYON] > 0
@@ -800,6 +815,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                     scene.setPhoneMotion(this, phoneMotion.tiltX(), phoneMotion.tiltY(), phoneMotion.shake());
                 }
             }
+            renderer.syncSceneInputs();
             scene.advance(this, frameTimeNs, samplingPad ? padSamples : null, sensorTimeNs, spectrum,
                     microphone != null ? microphone.history() : canyonAudio.history());
         } else if (animate) {
@@ -855,7 +871,11 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private void startMotionSamples() {
-        if (settings.extraWaveMotion) phoneMotion.start(motionRotation, SystemClock.elapsedRealtimeNanos());
+        if (settings.extraWaveMotion) {
+            synchronized (scene) {
+                scene.startPhoneMotion(this, phoneMotion, motionRotation, SystemClock.elapsedRealtimeNanos());
+            }
+        }
         if (samplingPad) startPadSamples();
     }
 

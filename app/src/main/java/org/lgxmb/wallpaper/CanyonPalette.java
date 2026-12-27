@@ -9,7 +9,7 @@ import static android.opengl.GLES30.*;
 
 /** The Canyon presets specify a reflection curve for each colour channel. */
 final class CanyonPalette {
-    private static final int WIDTH = 512;
+    static final int WIDTH = 512;
     private final int[] texture = new int[1];
     private final FloatBuffer pixels = ByteBuffer.allocateDirect(WIDTH * 4 * Float.BYTES)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -38,7 +38,7 @@ final class CanyonPalette {
         System.arraycopy(preset, edge, grazingRgb, 0, 3);
         pixels.clear();
         for (int x = 0; x < WIDTH; x++) {
-            double grazing = 1. - x / (WIDTH - 1.);
+            double grazing = grazingAt(x);
             for (int channel = 0; channel < 3; channel++) {
                 pixels.put(reflection(preset, channel, grazing));
             }
@@ -46,6 +46,13 @@ final class CanyonPalette {
         }
         pixels.flip();
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, WIDTH, 1, GL_RGBA, GL_FLOAT, pixels);
+    }
+
+    // Low exponents bend sharply at normal incidence. Pack more samples there
+    // and take the fourth root in canyonTerrain.frag to recover the texel index.
+    static double grazingAt(int x) {
+        double t = 1. - x / (WIDTH - 1.);
+        return t * t * t * t;
     }
 
     static float reflection(float[] preset, int channel, double grazing) {

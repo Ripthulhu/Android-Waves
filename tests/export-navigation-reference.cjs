@@ -46,13 +46,20 @@ for (const test of particleCases) {
   particles.interaction = new Core.Interaction(particles, Birth);
   const baseline = particles.params.brownian, rotation = particles.params.rotation.slice();
   const events = new Map(test.events);
+  // Match the simulation fixtures. The JS emitter skips a sheet revision
+  // it has already sampled, so advance() cannot emit a second time.
+  particles.emitter.revision = wave.revision;
+  const ticks = Math.round(test.seconds * 60);
   for (let frame = 0; frame < test.frames; frame++) {
     if (frame === test.reset || frame === test.disable) {
       particles.params.brownian = baseline; particles.params.rotation.set(rotation);
       particles.interaction = frame === test.disable ? null : new Core.Interaction(particles, Birth);
     }
     if (events.has(frame) && particles.interaction) particles.interaction.direction(events.get(frame));
-    wave.advance(test.seconds); particles.advance(test.seconds, true);
+    if (ticks > 1) particles.advance((ticks - 1) / 60, true);
+    wave.advance(test.seconds);
+    particles.emitter.emit(ticks);
+    particles.advance(1 / 60, true);
   }
   test.count = particles.count;
   test.instances = Array.from(particles.render.subarray(0, particles.count * 8));

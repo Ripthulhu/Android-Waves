@@ -29,6 +29,9 @@ public final class MusicEnvelopeCheck {
         }
         assert rising.pulse(false, true, 2, 1, 2) == 0;
         assert edges.pulse(false, false, 2, 1, 2) == 1;
+        checkCrossings();
+        checkFibreRelease();
+        checkRetriggerAndPreview();
         for (int hz : new int[]{30, 60, 120}) {
             MusicEnvelope envelope = new MusicEnvelope();
             float value = 0;
@@ -36,6 +39,56 @@ public final class MusicEnvelopeCheck {
             assert Math.abs(value - .5f) < 2e-6f;
             assert envelope.advance(0, 12, 60, 12) == 0;
         }
+    }
+
+    private static void checkCrossings() {
+        float below = Math.nextDown(.95f), above = Math.nextUp(.95f);
+        for (int edge : new int[]{MusicEnvelope.RISING, MusicEnvelope.FALLING, MusicEnvelope.EITHER}) {
+            MusicEnvelope rule = new MusicEnvelope();
+            for (float sample : new float[]{below, .95f, above, .95f, below})
+                assert rule.trigger(sample, edge, 1, 1, 1) == 0 : "Touching the threshold fired " + edge;
+            assert rule.trigger(above, edge, 1, 1, 1) == (edge == MusicEnvelope.FALLING ? 0 : 1);
+            assert rule.trigger(above, edge, 1, 1, 1) == 0 : "Repeated high";
+            assert rule.trigger(below, edge, 1, 1, 1) == (edge == MusicEnvelope.RISING ? 0 : 1);
+            assert rule.trigger(below, edge, 1, 1, 1) == 0 : "Repeated low";
+        }
+        MusicEnvelope alien = new MusicEnvelope();
+        assert alien.trigger(.475f / .5f, true, 1, 0, 0) == 0;
+        assert alien.trigger(1, true, 1, 0, 0) == 0;
+        assert alien.trigger(0, true, 1, 0, 0) == 0;
+        assert alien.trigger(1, true, 1, 0, 0) == 1;
+        assert alien.trigger(1, true, 1, 0, 0) == 0;
+    }
+
+    private static void checkFibreRelease() {
+        // B7 maps 0..0.03 onto 0..1. BACK is present in the record but bypassed for triggers.
+        MusicEnvelope rule = new MusicEnvelope();
+        assert rule.trigger(.020f / .030f, false, 92.107895f, 21.659996f, 29.040007f, MusicEnvelope.BACK) == 0;
+        for (int tick = 1; tick <= 150; tick++) {
+            float value = rule.trigger(1, false, 92.107895f, 21.659996f, 29.040007f, MusicEnvelope.BACK);
+            if (tick == 1) assert Math.abs(value - .000351053f) < 1e-8f;
+            if (tick == 46) assert Math.abs(value - .499121606f) < 1e-6f;
+            if (tick >= 93 && tick <= 114) assert value == 1 : tick;
+            // Guest 114538_509, rule 0x3429b380, first step down from full.
+            if (tick == 115) assert Math.abs(value - .996524274f) < 1e-7f : value;
+            if (tick >= 144) assert value == 0 : tick;
+        }
+    }
+
+    private static void checkRetriggerAndPreview() {
+        MusicEnvelope rule = new MusicEnvelope(), preview = new MusicEnvelope();
+        // A falling edge during hold renews it. Previewing that edge must leave the live rule intact.
+        float[] input = {1, 1, 1, 0, 0, 0, 0, 0, 0};
+        float[] expected = {.5f, 1, 1, 1, 1, 1, 1, .5f, 0};
+        for (int i = 0; i < input.length; i++) {
+            float before = rule.value();
+            assert preview.copyFrom(rule).trigger(input[i], false, 2, 4, 2, MusicEnvelope.BOTH) == expected[i] : i;
+            assert rule.value() == before;
+            assert rule.trigger(input[i], false, 2, 4, 2) == expected[i] : i;
+        }
+        assert rule.trigger(1, MusicEnvelope.FALLING, 1, 0, 0) == 0;
+        assert preview.copyFrom(rule).trigger(0, MusicEnvelope.FALLING, 1, 0, 0, MusicEnvelope.BOTH) == 1;
+        assert rule.value() == 0;
     }
 
     private static void checkRelease(int mode, int attack, int[] samples, float[] expected) {

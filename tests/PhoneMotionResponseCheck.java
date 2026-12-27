@@ -28,6 +28,46 @@ public final class PhoneMotionResponseCheck {
         for (float value : wave.controls) assert Float.isFinite(value) && Math.abs(value) < 100;
         for (int i = 0; i < particles.instanceCount * 8; i++) assert Float.isFinite(particles.instances[i]);
     }
+    private static void restartWhileStill(JSONObject reference, boolean rotate) throws Exception {
+        WaveScene scene = new WaveScene();
+        Object owner = new Object();
+        PhoneMotion sensor = new PhoneMotion();
+        scene.initialize(reference);
+        scene.particles.limit = 0;
+        scene.activate(owner, WaveScene.Host.WALLPAPER);
+        scene.phoneMotion.configure(true, 1);
+        long now = 1_000_000_000L;
+        scene.advance(owner, now);
+        scene.setPhoneMotion(owner, 1, 0, 0);
+        for (int i = 0; i < 80; i++) scene.advance(owner, now += 100_000_000L);
+        near(scene.phoneMotion.speed(), 1, 0);
+        scene.startPhoneMotion(new Object(), new PhoneMotion(), 0, now);
+        scene.setPhoneMotion(owner, 1, 0, 0);
+        scene.advance(owner, now += 16_666_667L);
+        near(scene.phoneMotion.speed(), 1, 0);
+        if (!rotate) {
+            scene.setVisualizer(owner, WallpaperSettings.MUSIC_GAIA);
+            for (int i = 0; i < 100; i++) scene.advance(owner, now += 100_000_000L);
+            scene.setVisualizer(owner, WallpaperSettings.MUSIC_OFF);
+            scene.advance(owner, now += 16_666_667L);
+        }
+        scene.startPhoneMotion(owner, sensor, rotate ? 1 : 0, now);
+        sensor.rotationVector(0, -.258819f, 0, .965926f, now);
+        for (int i = 0; i < 10; i++) {
+            sensor.sample(now += 16_666_667L);
+            scene.setPhoneMotion(owner, sensor.tiltX(), sensor.tiltY(), sensor.shake());
+            scene.advance(owner, now);
+            near(scene.phoneMotion.waveX, 0, 0);
+            near(scene.phoneMotion.waveY, 0, 0);
+            near(scene.phoneMotion.speed(), 1, 0);
+        }
+        sensor.rotationVector(0, 0, 0, 1, now += 16_666_667L);
+        sensor.sample(now);
+        scene.setPhoneMotion(owner, sensor.tiltX(), sensor.tiltY(), sensor.shake());
+        scene.advance(owner, now);
+        assert scene.phoneMotion.speed() > 1 : "New motion must still reach the waves";
+    }
+
     public static void main(String[] args) throws Exception {
         // outputs/ps3-shake-response-review-2026-09-19.md: newest sensor
         // difference 1/512, retained rshake output 0.014646874740719795.
@@ -96,6 +136,8 @@ public final class PhoneMotionResponseCheck {
         }
 
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
+        restartWhileStill(reference, true);
+        restartWhileStill(reference, false);
         WaveSimulation plain = new WaveSimulation(reference), wave = new WaveSimulation(reference);
         ParticleSimulation plainParticles = new ParticleSimulation(reference, plain);
         ParticleSimulation particles = new ParticleSimulation(reference, wave);
@@ -112,23 +154,35 @@ public final class PhoneMotionResponseCheck {
 
         float[] band = new float[2];
         int alignedBirths = 0;
+        var records = ParticleSimulation.class.getDeclaredField("state");
+        records.setAccessible(true);
+        double[] state = (double[]) records.get(particles);
+        var step = ParticleSimulation.class.getDeclaredField("dt");
+        step.setAccessible(true);
+        double dtY = ((double[]) step.get(particles))[1];
         double deformationRange = 0;
         for (int frame = 0; frame < 1800; frame++) {
             // Deliberately stronger and more abrupt than filtered default phone input.
             wave.setPhoneMotion(frame % 120 < 60 ? 1 : -1, frame % 90 < 45 ? 1 : -1, 1);
-            wave.advance(1f / 60); particles.advance(1f / 60);
+            particles.advanceWithWave(1, 1, null, 0, 16_666_667, 0);
             finite(wave, particles);
             SceneProjection.waveBand(wave.controls, .2f, 2404, band);
             for (int i = 0; i < wave.controls.length; i += 4) {
                 float y = (wave.controls[i + 1] / wave.controls[i + 3] + 1.2f) * .5f;
                 if (y >= 0 && y <= 1) assert y >= band[0] && y <= band[1] : "Motion clipped by wave band";
             }
-            for (int i = 0; i < particles.instanceCount; i++) {
-                if (particles.instances[i * 8 + 3] == 0) {
-                    near(particles.instances[i * 8 + 1], particles.birthHeights[i], 0);
+            int drawn = 0;
+            for (int at = 0; at < state.length; at += 12) {
+                if (state[at + 3] == -666) continue;
+                int i = drawn++;
+                if (state[at + 3] == state[at + 7]) {
+                    // First draw follows the integration step, even under abrupt motion.
+                    float firstY = (float) (particles.birthHeights[i] + state[at + 5] * dtY);
+                    near(particles.instances[i * 8 + 1], firstY, 0);
                     alignedBirths++;
                 }
             }
+            assert drawn == particles.instanceCount;
             if (frame == 119) {
                 for (int i = 0; i < 120; i++) plain.advance(1f / 60);
                 double low = Double.POSITIVE_INFINITY, high = Double.NEGATIVE_INFINITY;

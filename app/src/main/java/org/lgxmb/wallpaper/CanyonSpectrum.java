@@ -3,11 +3,11 @@ package org.lgxmb.wallpaper;
 
 import java.util.Arrays;
 
-/** Stock music analyzer for mono playback and microphone samples. */
+/** Stock music analyzer for playback and microphone samples. */
 final class CanyonSpectrum {
     private static final int N = 512;
     private static final int MIN_CAPTURE_SIZE = 128; // Android Visualizer's minimum, in source samples.
-    private static final int RESAMPLE_PHASES = 32;
+    private static final int DOWNSAMPLE_PHASES = 32;
     private final float[] window = new float[N], kernel = new float[17];
     private final float[] real = new float[N], imaginary = new float[N];
     private final float[] cos = new float[N / 2], sin = new float[N / 2];
@@ -53,7 +53,10 @@ final class CanyonSpectrum {
     }
 
     static int captureIntervalMs(int samples, int rate) {
-        // Keep the 60 Hz update on normal routes and leave headroom on shorter captures.
+        // An already active effect may expose less than 4 ms of audio. Use the
+        // longest whole-ms delay that still overlaps it, down to the reader's 1 ms minimum.
+        if (1000 * samples <= 4 * rate) return Math.max(1, (1000 * samples - 1) / rate);
+        // Keep the 60 Hz update on normal routes and leave headroom where possible.
         return Math.max(4, Math.min(16, 1000 * samples / rate - 1));
     }
 
@@ -78,28 +81,80 @@ final class CanyonSpectrum {
 
     void analyzePlayback(byte[] input, int rate, float[] output, long timeMs, int boostDb) {
         ensurePlaybackBuffer(input.length);
-        int low = 255, high = 0;
-        for (int i = 0; i < input.length; i++) {
-            int value = input[i] & 255;
-            playbackPcm[i] = (short) ((value - 128) << 8);
+        for (int i = 0; i < input.length; i++) playbackPcm[i] = (short) (((input[i] & 255) - 128) << 8);
+        analyzePlayback(playbackPcm, rate, output, timeMs, boostDb);
+    }
+
+    void analyzePlayback(short[] input, int rate, float[] output, long timeMs, int boostDb) {
+        int low = Short.MAX_VALUE, high = Short.MIN_VALUE;
+        for (short value : input) {
             low = Math.min(low, value);
             high = Math.max(high, value);
         }
         // Some output effects still return attenuated samples. Normalize usable signal and
-        // hold recent peaks through short dips to preserve the shape of the beat.
-        int span = high - low;
+        // hold recent peaks through short dips. Measure in Android Visualizer units while
+        // retaining all PCM16 precision in the FFT.
+        float span = (high - low) / 256f;
         if (span <= 2) {
             Arrays.fill(output, 0);
             return;
         }
-        int peak = Math.max(128 - low, high - 128);
+        // Samples that span only a few codes carry mostly quantization error.
+        float gain = playbackGain(Math.max(-low, high) / 256f, Math.max(1, (span - 2) * .5f), timeMs, boostDb);
+        analyze(input, rate, output, true, gain);
+    }
+
+    /** One 48 kHz loopback window. Only [start, end) contains real samples. */
+    void analyzePlayback48k(float[] left, float[] right, int start, int end, float[] output, long timeMs, int boostDb) {
+        if (right != null && Arrays.equals(left, right)) right = null;
+        // Exclude startup and end padding from the DC and PCM16 dither checks.
+        // Gate independently but use a shared gain so stereo panning survives.
+        float peak = 0, span = 0;
+        boolean leftActive = false, rightActive = false;
+        for (int channel = 0; channel < (right == null ? 1 : 2); channel++) {
+            float[] input = channel == 0 ? left : right;
+            float low = Float.POSITIVE_INFINITY, high = Float.NEGATIVE_INFINITY;
+            for (int i = start; i < end; i++) {
+                low = Math.min(low, input[i]);
+                high = Math.max(high, input[i]);
+            }
+            float range = (high - low) * 32768;
+            if (!(range > 4) || !Float.isFinite(range)) continue;
+            if (channel == 0) leftActive = true;
+            else rightActive = true;
+            peak = Math.max(peak, Math.max(-low, high));
+            span = Math.max(span, range);
+        }
+        if (!leftActive) Arrays.fill(output, 0);
+        if (!leftActive && !rightActive) return;
+        float gain = playbackGain(peak * 128, Math.min(2048, (span - 4) * 256), timeMs, boostDb);
+        if (leftActive) measureChannel(left, gain, output);
+        if (right == null) return;
+        if (!rightActive) {
+            Arrays.fill(output, 64, 128, 0);
+            return;
+        }
+        // Canyon reads staggered edges from opposite channels. The add-on
+        // detectors take the stronger band after the FFT to avoid cancellation.
+        measureChannel(right, gain, earlier);
+        System.arraycopy(earlier, 64, output, 64, 64);
+        for (int i = MusicBands.CANYON_LEVELS; i < output.length; i++)
+            output[i] = Math.max(output[i], earlier[i]);
+    }
+
+    private void measureChannel(float[] input, float gain, float[] output) {
+        for (int i = 0; i < N; i++) real[reverse[i]] = input[i] * window[i];
+        fft(gain);
+        measure(output, false);
+    }
+
+    private float playbackGain(float peak, float limit, long timeMs, int boostDb) {
         float previous = playbackPeak * (float) Math.exp(-(timeMs - playbackTimeMs) / 350.0);
         playbackPeak = Math.max(peak, previous);
         playbackTimeMs = timeMs;
-        // Samples that span only a few codes carry mostly quantization error.
-        float gain = Math.min(126 / playbackPeak, Math.max(1, (span - 2) * .5f));
+        float gain = Math.min(126 / playbackPeak, limit);
         if (boostDb != 0) gain *= (float) Math.pow(10, boostDb / 20.0);
-        analyze(playbackPcm, rate, output, true, gain);
+        return gain;
     }
 
     void analyze(short[] input, int rate, float[] output, boolean recoverPeaks, float gain) {
@@ -108,7 +163,11 @@ final class CanyonSpectrum {
             return;
         }
         double step = rate / 48_000.0;
-        if (rate > 48_000 && rate != filterRate) prepareLowPass(rate, step);
+        if (rate > 48_000 && rate != filterRate) {
+            // Limit the input to the analyzer's passband before discarding samples.
+            lowPass = makeLowPass(DOWNSAMPLE_PHASES, (int) Math.ceil(12 * step), 22_000.0 / rate);
+            filterRate = rate;
+        }
         boolean hasAddonBands = output.length >= MusicBands.SNAPSHOT_SIZE;
         int earlierEnd = Math.max((int) Math.ceil(1 + (N - 1) * step), input.length - rate / 125);
         boolean useEarlier = recoverPeaks && earlierEnd < input.length;
@@ -119,6 +178,10 @@ final class CanyonSpectrum {
             if (hasAddonBands) MusicBands.measure(magnitude, earlier);
         }
         transform(input, input.length, step, gain);
+        measure(output, useEarlier);
+    }
+
+    private void measure(float[] output, boolean useEarlier) {
         measureEdges(levels);
         // The log scale is monotonic. Convert only the louder of the two measurements.
         for (int i = 0; i < levels.length; i++) {
@@ -128,7 +191,7 @@ final class CanyonSpectrum {
         // Adjacent bands share a boundary. The renderer expects all lower edges, then all upper edges.
         System.arraycopy(levels, 0, output, 0, 64);
         System.arraycopy(levels, 1, output, 64, 64);
-        if (!hasAddonBands) return;
+        if (output.length < MusicBands.SNAPSHOT_SIZE) return;
         MusicBands.measure(magnitude, output);
         if (useEarlier) {
             for (int i = MusicBands.CANYON_LEVELS; i < MusicBands.SNAPSHOT_SIZE; i++) {
@@ -144,11 +207,17 @@ final class CanyonSpectrum {
         double start = Math.max(0, end - 1 - (count - 1) * step);
         if (count < N) Arrays.fill(real, 0);
         for (int i = 0; i < count; i++) {
-            float sample = step == 1 ? input[end - count + i]
-                    : resample(input, end, Math.min(end - 1, start + i * step), step);
+            float sample;
+            if (step == 1) sample = input[end - count + i];
+            else if (step == 44_100 / 48_000.0) sample = CdFilter.sample(input, end, count - 1 - i);
+            else sample = resample(input, end, Math.min(end - 1, start + i * step), step);
             int position = padding + i;
             real[reverse[position]] = sample * window[position] / 32768;
         }
+        fft(gain);
+    }
+
+    private void fft(float gain) {
         Arrays.fill(imaginary, 0);
         for (int span = 2; span <= N; span *= 2) {
             int half = span / 2, stride = N / span;
@@ -176,9 +245,28 @@ final class CanyonSpectrum {
             magnitude[i] = (float) Math.sqrt(real[i] * real[i] + imaginary[i] * imaginary[i]) * scale;
     }
 
+    // 44.1 -> 48 kHz advances by 147/160 of a source sample. Cache the exact
+    // phases on first use so switching routes never rebuilds this filter.
+    private static final class CdFilter {
+        private static final int PHASES = 160;
+        private static final float[][] TAPS = makeLowPass(PHASES, 24, .5);
+
+        static float sample(short[] input, int end, int samplesBack) {
+            // Count back from the newest sample, including on short captures.
+            int distance = samplesBack * 147;
+            int index = end - 1 - distance / PHASES;
+            int phase = distance % PHASES;
+            if (phase == 0) return input[index];
+            return filteredSample(input, end, index - 1, TAPS[PHASES - phase]);
+        }
+    }
+
     private float resample(short[] input, int end, double at, double step) {
         int index = (int) at;
-        if (step > 1) return filteredSample(input, end, index, at - index);
+        if (step > 1) {
+            int phase = (int) (DOWNSAMPLE_PHASES * (at - index));
+            return filteredSample(input, end, index, lowPass[phase]);
+        }
         int b = input[index];
         float sample = b;
         if (at != index) {
@@ -191,14 +279,11 @@ final class CanyonSpectrum {
         return sample;
     }
 
-    private void prepareLowPass(int rate, double step) {
-        // Limit the input to the 48 kHz analyzer's passband before discarding samples.
-        int radius = (int) Math.ceil(12 * step);
-        double cutoff = 22_000.0 / rate;
-        lowPass = new float[RESAMPLE_PHASES][2 * radius + 1];
-        for (int phase = 0; phase < RESAMPLE_PHASES; phase++) {
-            float[] taps = lowPass[phase];
-            double fraction = (double) phase / RESAMPLE_PHASES;
+    private static float[][] makeLowPass(int phases, int radius, double cutoff) {
+        float[][] filter = new float[phases][2 * radius + 1];
+        for (int phase = 0; phase < phases; phase++) {
+            float[] taps = filter[phase];
+            double fraction = (double) phase / phases;
             double sum = 0;
             for (int i = 0; i < taps.length; i++) {
                 double x = i - radius - fraction;
@@ -209,11 +294,10 @@ final class CanyonSpectrum {
             }
             for (int i = 0; i < taps.length; i++) taps[i] /= (float) sum;
         }
-        filterRate = rate;
+        return filter;
     }
 
-    private float filteredSample(short[] input, int end, int index, double fraction) {
-        float[] taps = lowPass[(int) (RESAMPLE_PHASES * fraction)];
+    private static float filteredSample(short[] input, int end, int index, float[] taps) {
         int start = index - taps.length / 2;
         float sample = 0;
         if (start >= 0 && start + taps.length <= end) {

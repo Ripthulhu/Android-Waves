@@ -342,10 +342,11 @@ public final class VisualizerVariantsTest {
         WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
         PatternRenderer modular = PatternRenderer.modular(renderer, app.getAssets());
         WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
-        scene.modularMotion = new ModularMotion();
+        MusicBands silence = new MusicBands();
         try {
             for (int variant : new int[]{1, 5, 0}) {
                 select(renderer, scene, WallpaperSettings.MUSIC_MODULAR, variant);
+                scene.modularMotion = new ModularMotion();
                 scene.modularMotion.layers[4].opacity = 1;
                 modular.draw(scene, 1, 1, SHORT, output);
                 byte[] bars = pixels(LONG, SHORT);
@@ -365,13 +366,28 @@ public final class VisualizerVariantsTest {
                     // Simulate glare or another scene overwriting the shared output.
                     glClearColor(0, 1, 0, 1);
                     glClear(GL_COLOR_BUFFER_BIT);
-                    scene.modularMotion.frame = frames[i];
+                    // Store every intervening pose and decay, including the tick
+                    // skipped by the last draw. Only the first tick paints a bar.
+                    while (scene.modularMotion.frame < frames[i]) {
+                        scene.modularMotion.advance(1.0 / 60, silence);
+                        scene.modularMotion.layers[4].opacity = 0;
+                    }
                     modular.draw(scene, gains[i], gains[i], SHORT, output);
                     float expected = base + ((bars[channel] & 255) - base) * (float) Math.pow(keep, frames[i]);
                     assertEquals("Preset " + variant + " at tick " + frames[i], expected * gains[i],
                             pixels(LONG, SHORT)[channel] & 255, 2);
                 }
-                scene.modularMotion.frame = 0;
+
+                // At 30 Hz a bar can appear and disappear between two draws.
+                // Its trail should still contribute exactly one tick later.
+                scene.modularMotion = new ModularMotion();
+                scene.modularMotion.layers[4].opacity = 0;
+                modular.draw(scene, 1, 1, SHORT, output);
+                scene.modularMotion.advance(2.0 / 60, silence);
+                scene.modularMotion.layers[4].opacity = 0;
+                modular.draw(scene, 1, 1, SHORT, output);
+                assertEquals("Preset " + variant + " missed an intermediate bar",
+                        base + ((bars[channel] & 255) - base) * keep, pixels(LONG, SHORT)[channel] & 255, 2);
             }
         } finally {
             modular.release();
@@ -416,6 +432,58 @@ public final class VisualizerVariantsTest {
                 glare.add(scene, output, profile, profile.level(), profile.threshold(), 1f, AddonGlare.Source.GAIA);
                 for (byte value : pixels(LONG, SHORT)) assertEquals(0, value);
             }
+        } finally {
+            WaveRenderer.dispose(output);
+            WaveRenderer.dispose(scene);
+            glare.release();
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaStarsUseMaximumAfterGlareAndStayBehindEarth() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        WaveRenderer.Program copy = renderer.program(app.getAssets(), "fullscreenVertex.vert", "sceneBlend.frag");
+        AddonGlare glare = new AddonGlare(renderer, app.getAssets(), copy, GL_RGBA16F);
+        WaveRenderer.Target scene = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
+        try {
+            WaveRenderer.Program compose = glare.gaiaCompose;
+            compose.use();
+            compose.f3("uEyeDirection", 0, 0, 1);
+            compose.f3("uForward", 0, 0, -1);
+            compose.f3("uCameraUp", 0, 1, 0);
+            compose.f3("uProjection", .48f, .27f, .48f);
+            compose.f3("uStarLight", .000302f, 2.1493f, .217f);
+            AddonGlare.Profile shot = GaiaGlare.SHOTS[7]; // 2a admits even faint colours into glare.
+            byte[][] frames = new byte[4][];
+            for (int pass = 0; pass < frames.length; pass++) {
+                compose.use();
+                compose.f("uDistance", pass == 3 ? 9f : 6f);
+                compose.f("uStarGain", pass == 1 ? 0f : 1f);
+                scene.bind();
+                if (pass == 1 || pass == 2) glClearColor(.03f, .004f, .015f, 0);
+                else glClearColor(0, 0, 0, 0);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glare.add(scene, output, shot, shot.level(), shot.threshold(), 1f, AddonGlare.Source.GAIA);
+                frames[pass] = pixels(LONG, SHORT);
+            }
+            int revealed = 0, visible = 0;
+            for (int y = 0; y < SHORT; y++) for (int x = 0; x < LONG; x++) {
+                double r = .54 / SHORT * Math.hypot(x + .5 - LONG / 2, y + .5 - SHORT / 2);
+                boolean solid = 6 * r / Math.hypot(1, r) < .96;
+                for (int c = 0; c < 3; c++) {
+                    int i = 4 * (y * LONG + x) + c;
+                    int star = frames[0][i] & 255, haze = frames[1][i] & 255;
+                    assertEquals(Math.max(star, haze), frames[2][i] & 255, 1);
+                    if (star > haze) visible++;
+                    if (solid) {
+                        assertEquals(0, star);
+                        if ((frames[3][i] & 255) > 1) revealed++;
+                    }
+                }
+            }
+            assertTrue("The sky should remain visible above faint glare", visible > 10);
+            assertTrue("Stars should emerge as Earth recedes", revealed > 10);
         } finally {
             WaveRenderer.dispose(output);
             WaveRenderer.dispose(scene);
@@ -872,6 +940,18 @@ public final class VisualizerVariantsTest {
             glDrawArrays(GL_TRIANGLES, 0, 3);
             assertTrue("Twilight must retain mapped terrain",
                     differentPixels(twilight, pixels(LONG, SHORT)) > LONG * SHORT / 4);
+            // Pull back until the sky is visible. Varying the stars must leave the entire
+            // input to the glare chain unchanged, including the solar share in alpha.
+            glUniform1f(glGetUniformLocation(p, "uDistance"), 12);
+            glUniform3f(glGetUniformLocation(p, "uStarLight"), .000302f, 2.1493f, .217f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            byte[] withoutStars = pixels(LONG, SHORT);
+            glUniform2f(glGetUniformLocation(p, "uGain"), 1, 1);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            assertArrayEquals(withoutStars, pixels(LONG, SHORT));
+            glUniform2f(glGetUniformLocation(p, "uGain"), 1, 0);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            assertTrue("Disabling Earth bypasses glare but keeps the stars", channelRange(pixels(LONG, SHORT)) > 2);
         } finally {
             WaveRenderer.dispose(target);
             if (gaia != null) gaia.release();

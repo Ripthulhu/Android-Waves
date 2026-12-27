@@ -9,15 +9,16 @@ final class CanyonCamera {
         double yaw = p[CanyonPresets.YAW], pitch = p[CanyonPresets.PITCH];
         float sy = (float) Math.sin(yaw), cy = (float) Math.cos(yaw);
         float sp = (float) Math.sin(pitch), cp = (float) Math.cos(pitch);
-        eye[0] = p[0] + cy * 2f * tiltX;
+        // The stock X projection is forward cross up. Move and steer in that same screen direction.
+        right[0] = -cy;
+        right[1] = 0;
+        right[2] = sy;
+        eye[0] = p[0] + right[0] * 2f * tiltX;
         eye[1] = p[1] + 2f * tiltY;
-        eye[2] = p[2] - sy * 2f * tiltX;
+        eye[2] = p[2] + right[2] * 2f * tiltX;
         forward[0] = sy * cp;
         forward[1] = sp;
         forward[2] = cy * cp;
-        right[0] = cy;
-        right[1] = 0;
-        right[2] = -sy;
         up[0] = -sy * sp;
         up[1] = cp;
         up[2] = -cy * sp;

@@ -36,10 +36,17 @@ final class CanyonFlight {
         if (t > 0 && t < 1) {
             float weight = t * t * (3 - 2 * t);
             for (int i = 0; i < mixed.length; i++) mixed[i] = a[i] + (b[i] - a[i]) * weight;
-            // Take the short turn even when the headings straddle -π and π.
-            int yaw = CanyonPresets.YAW;
-            double turn = Math.IEEEremainder((double) b[yaw] - a[yaw], 2 * Math.PI);
-            mixed[yaw] = (float) (a[yaw] + turn * weight);
+            // Voyage 03→04 and 10→01 reverse direction too close to the eye.
+            // Keep the short arc for those turns, Volvic sky views and manual retargets.
+            boolean reversal = group == CanyonPresets.VOYAGE && (from == 2 || from == 9);
+            if (manualDuration == 0 && group != CanyonPresets.VOLVIC && !reversal) {
+                CanyonPresets.aim(mixed);
+            } else {
+                int yaw = CanyonPresets.YAW;
+                double turn = Math.IEEEremainder((double) b[yaw] - a[yaw], 2 * Math.PI);
+                mixed[yaw] = (float) (a[yaw] + turn * weight);
+                blendSkyPitch(a, b, weight);
+            }
             // Near-flat reflections brighten too quickly at one end of a linear exponent blend.
             for (int c = 0; c < 3; c++) {
                 int exponent = 8 + c, flat = CanyonPresets.GRAZING_RGB + c;
@@ -54,6 +61,21 @@ final class CanyonFlight {
             current = mixed;
         }
         return current;
+    }
+
+    private void blendSkyPitch(float[] a, float[] b, float weight) {
+        // TIME AHEAD (44) sets the first row that can lift off. In some Voyage/Volvic
+        // blends the entire mesh is still on the ground halfway through the turn.
+        int lastRow = CanyonTerrain.SIZE - 1, pitch = CanyonPresets.PITCH;
+        if (a[44] + b[44] < 2 * lastRow) return;
+        float[] sky = a[44] < b[44] ? a : b;
+        if (sky[44] >= lastRow || sky[pitch] <= Math.toRadians(.5 * sky[7])) return;
+
+        // Ease up once the tiles start rising. The reverse flight follows the same arc.
+        float groundPitch = sky == a ? b[pitch] : a[pitch];
+        float rise = sky == a ? 1 - weight : weight;
+        rise *= rise;
+        mixed[pitch] = groundPitch + (sky[pitch] - groundPitch) * rise * rise;
     }
 
     boolean moving() { return current == mixed; }

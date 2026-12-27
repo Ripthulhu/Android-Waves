@@ -17,10 +17,13 @@ public final class WaveSimulation {
     private final double[] transitionLattice = new double[2156], latticeRows = new double[4 * 44];
     private final double[] weights = new double[12], delta = new double[4];
     private final double[] origin, scale, extent, inverse = new double[4];
-    private final double homeStep, homeExtentX, homeScaleY, homeScaleZ;
-    private final double[] homeMatrix;
-    private double step;
-    private final double rest, tension, perturbation, damping, endY, endZ, start;
+    private final double homeStep, homeExtentX;
+    private final double[] dayMatrix;
+    private static final float DAY_ANGLE = 18.1208f;
+    private float homeAngle = DAY_ANGLE;
+    private double homeScaleY, homeScaleZ, homeTaper, homePerturbation;
+    private double step, start, perturbation;
+    private final double rest, tension, damping, endY, endZ;
     // Effective job matrix captured while the 3.01 music player was drawing Lines.
     private static final float[] MUSIC_MATRIX = {
         1.1162897f, .04228941f, .14341103f, .14338236f,
@@ -31,8 +34,12 @@ public final class WaveSimulation {
     float musicBlend;
     private boolean presetChanged;
     private final int program;
+    private final double seedFraction;
+    private double[] displayLattice;
+    private float[] displayControls;
+    private int displayRevision = -1;
     private double clock, smoothedClock, fraction;
-    private int counter, ticks, transitionTicks;
+    private int counter, ticks, transitionTicks = -1;
     private float motionTiltX, motionTiltY, motionShake;
 
     // Double intermediates with explicit float boundaries mirror Math.fround in
@@ -54,10 +61,14 @@ public final class WaveSimulation {
         double delta = f(f((b & 1023) * Math.pow(2, -13)) * f((a & 0x7ffff) * Math.pow(2, -19)));
         return value((b & 0xff800000) | (bits(f(base - delta)) & 0x007fffff));
     }
-    static double noise(int counter) {
+    // Same unsigned fraction as jumpSeed in allseeing.vert, before rounding to signed noise.
+    static float noiseFraction(int counter) {
         int n = counter ^ (counter << 13);
         int h = (n * (n * n * 15731 + 789221) + 1376312589) & 0x7fffffff;
-        return f(1 - f(h) * Math.pow(2, -30));
+        return h * 0x1p-31f;
+    }
+    static double noise(int counter) {
+        return 1f - 2f * noiseFraction(counter);
     }
     static double[] array(JSONArray input, int length) throws JSONException {
         if (input.length() != length) throw new JSONException("Unexpected reference array size");
@@ -78,18 +89,19 @@ public final class WaveSimulation {
         velocity = array(seed.getJSONArray("velocity"), 1444);
         previous = seed.has("previous") ? array(seed.getJSONArray("previous"), 1444) : p.clone();
         matrix = array(seed.getJSONArray("matrix"), 16);
-        homeMatrix = matrix.clone();
+        dayMatrix = matrix.clone();
         clock = f(seed.optDouble("clock", 0));
         smoothedClock = f(seed.optDouble("smoothedClock", 0));
-        fraction = f(seed.optDouble("fraction", 0));
+        seedFraction = fraction = f(seed.optDouble("fraction", 0));
         counter = (int) seed.optLong("counter", 0);
         program = seed.optInt("program", settings.getInt("FFD SHADER"));
         homeStep = step = f(settings.getDouble("TIMESTEP"));
         if (program < 0 || program > 3 || !(step > 0)) throw new JSONException("Invalid wave program or step");
         rest = f(settings.getDouble("LENGTH")); tension = f(settings.getDouble("TENSION"));
-        perturbation = f(settings.getDouble("PERTURBATION")); damping = f(settings.getDouble("DAMPING"));
+        homePerturbation = perturbation = f(settings.getDouble("PERTURBATION"));
+        damping = f(settings.getDouble("DAMPING"));
         endY = f(settings.getDouble("END Y")); endZ = f(settings.getDouble("END Z"));
-        start = f(settings.getDouble("FFD PARAM 1"));
+        homeTaper = start = f(settings.getDouble("FFD PARAM 1"));
         origin = vector(settings, "FFD OFFSET"); scale = vector(settings, "FFD SCALE2");
         extent = vector(settings, "FFD SCALE1");
         homeExtentX = extent[0];
@@ -98,19 +110,63 @@ public final class WaveSimulation {
         for (int k = 0; k < 4; k++) inverse[k] = reciprocal(extent[k]);
         interpolate();
         if (seed.has("lattice")) System.arraycopy(array(seed.getJSONArray("lattice"), 2156), 0, lattice, 0, 2156);
-        else generateLattice();
-        deform();
+        else generateLattice(lattice, 0);
+        deform(lattice, controls);
+        revision++;
     }
+
+    void setHomeProfile(float scaleY, float scaleZ, float taper, float angle, float noiseGain) {
+        if (scaleY == homeScaleY && scaleZ == homeScaleZ && taper == homeTaper
+                && angle == homeAngle && noiseGain == homePerturbation) return;
+        homeScaleY = scaleY;
+        homeScaleZ = scaleZ;
+        homeTaper = taper;
+        homeAngle = angle;
+        homePerturbation = noiseGain;
+        if (musicBlend == 1) return;
+        applyGeometry();
+        // A clock change can arrive on a paused redraw. Reuse the current
+        // lattice and exact sub-tick phase, including the captured seed frame.
+        refreshControls(false);
+    }
+
     void setMusicBlend(float blend) {
         if (blend == musicBlend) return;
         musicBlend = blend;
         step = mix(homeStep, 3.72102f, blend);
         extent[0] = mix(homeExtentX, 5.13725f, blend);
         inverse[0] = reciprocal(extent[0]);
-        scale[1] = mix(homeScaleY, .99579f, blend);
-        scale[2] = mix(homeScaleZ, 3.41782f, blend);
-        for (int i = 0; i < matrix.length; i++) matrix[i] = mix(homeMatrix[i], MUSIC_MATRIX[i], blend);
+        applyGeometry();
         presetChanged = true;
+    }
+
+    private void applyGeometry() {
+        scale[1] = mix(homeScaleY, .99579f, musicBlend);
+        scale[2] = mix(homeScaleZ, 3.41782f, musicBlend);
+        start = mix(homeTaper, -1.33509f, musicBlend);
+        perturbation = mix(homePerturbation, .0998587f, musicBlend);
+        System.arraycopy(dayMatrix, 0, matrix, 0, matrix.length);
+        if (homeAngle != DAY_ANGLE && musicBlend != 1) rotateHome();
+        if (musicBlend != 0) {
+            for (int i = 0; i < matrix.length; i++) matrix[i] = mix(matrix[i], MUSIC_MATRIX[i], musicBlend);
+        }
+    }
+
+    private void rotateHome() {
+        // LINE1 keeps the same model axis and translation at all four times.
+        // Apply its change in angle to the captured rows before the Purple fade.
+        double x = -.994157, y = .0867576, z = .065364;
+        double length = Math.sqrt(x*x + y*y + z*z);
+        x /= length; y /= length; z /= length;
+        double angle = Math.toRadians(homeAngle - DAY_ANGLE);
+        double c = Math.cos(angle), s = Math.sin(angle);
+        for (int k = 0; k < 4; k++) {
+            double a = dayMatrix[k], b = dayMatrix[4+k], d = dayMatrix[8+k];
+            double dot = (1-c) * (x*a + y*b + z*d);
+            matrix[k] = f(c*a + s*(z*b - y*d) + x*dot);
+            matrix[4+k] = f(c*b + s*(x*d - z*a) + y*dot);
+            matrix[8+k] = f(c*d + s*(y*a - x*b) + z*dot);
+        }
     }
 
     private static double mix(double home, float music, float amount) {
@@ -128,12 +184,21 @@ public final class WaveSimulation {
             velocity[a+k] = f(velocity[a+k] + impulse); velocity[b+k] = f(velocity[b+k] - impulse);
         }
     }
-    private void tick() {
+    private void tick(boolean firstInFrame) {
         double dt = f(step * f(0.0001));
         System.arraycopy(p, 0, previous, 0, p.length);
-        clock = f(clock + dt);
-        if (transitionTicks > 0) transitionTicks--;
-        if (clock > 10) { clock = 0; System.arraycopy(lattice, 0, transitionLattice, 0, lattice.length); transitionTicks = 60; }
+        double nextClock = f(clock + dt);
+        if (nextClock > 10) {
+            // A batched update normally skips intermediate lattices. The fade
+            // needs the last tick before wrap, even if it was never drawn.
+            if (!firstInFrame) generateLattice(lattice, 0);
+            System.arraycopy(lattice, 0, transitionLattice, 0, lattice.length);
+            transitionTicks = 60;
+            clock = 0;
+        } else {
+            clock = nextClock;
+            if (transitionTicks >= 0) transitionTicks--;
+        }
         // Android motion adaptation: gently excite the existing spring sheet.
         // Zero motion takes the original arithmetic path unchanged.
         double noiseGain = motionShake > 0 ? f(perturbation * f(1 + .5 * motionShake)) : perturbation;
@@ -170,8 +235,9 @@ public final class WaveSimulation {
             output[i+1] = f(output[i+1]*factor); output[i+2] = f(output[i+2]*factor);
         }
     }
-    private void generateLattice() {
-        double time = Math.max(0, f(f(clock-f(step*f(0.0001)))*10));
+    private void generateLattice(double[] lattice, double offset) {
+        double dt = f(step*f(0.0001));
+        double time = Math.max(0, f(f(clock-dt+offset*dt)*10));
         // Program 1 varies across X/Z, programs 0 and 3 across X/Y, and program 2 only across X.
         int rowCount = program == 2 ? 1 : 4;
         for (int row = 0; row < rowCount; row++) {
@@ -195,12 +261,13 @@ public final class WaveSimulation {
             int row = Math.min(rowCount - 1, Math.max(0, (program == 1 ? z : y) - 1));
             System.arraycopy(latticeRows, row * 44, lattice, (z * 7 + y) * 44, 44);
         }
-        if (transitionTicks > 0) {
-            double blend = 1-transitionTicks/60.0; blend = blend*blend*(3-2*blend);
+        if (transitionTicks > offset) {
+            double blend = Math.max(0, 1-(transitionTicks-offset)/60.0);
+            blend = blend*blend*(3-2*blend);
             for (int i = 0; i < lattice.length; i++) lattice[i] = f(transitionLattice[i]+(lattice[i]-transitionLattice[i])*blend);
         }
     }
-    private void deform() {
+    private void deform(double[] lattice, float[] controls) {
         double sixth = 0.1666666567325592, third = 0.6666666269302368, half = 0.4999999701976776;
         for (int i = 0; i < p.length; i += 4) {
             double nx=(output[i]-origin[0])*inverse[0], ny=(output[i+1]-origin[1])*inverse[1];
@@ -221,7 +288,6 @@ public final class WaveSimulation {
             dx=(nx+dx)*scale[0]; dy=(ny+dy)*scale[1]; dz=(nz+dz)*scale[2]; dw=(nw+dw)*scale[3];
             for (int k=0;k<4;k++) controls[i+k]=(float)(dx*matrix[k]+dy*matrix[4+k]+dz*matrix[8+k]+dw*matrix[12+k]);
         }
-        revision++;
     }
     /** Bounded Android adaptation; these are not recovered PS3 sensor bindings. */
     public void setPhoneMotion(float tiltX, float tiltY, float shake) {
@@ -234,14 +300,61 @@ public final class WaveSimulation {
     /** Advance simulation time, not wall time; callers must exclude hidden intervals. */
     public int advance(float seconds) {
         if (!Float.isFinite(seconds) || seconds<0 || seconds>1) throw new IllegalArgumentException("Wave interval outside 0..1 seconds");
-        fraction=f(fraction+f(f(seconds)*60)); int before=ticks;
-        while (fraction>1) { tick(); fraction=f(fraction-1); }
-        interpolate();
-        if (ticks != before || presetChanged) generateLattice();
-        presetChanged = false;
-        deform();
+        fraction = f(fraction + f(f(seconds) * 60));
+        return advanceFrame();
+    }
+
+    // The emitter splits a draw at exact 60 Hz boundaries. Keep those partial
+    // ticks in double precision and discard rounding residue at the seed phase.
+    int advanceTicks(double elapsedTicks) {
+        if (!(elapsedTicks >= 0 && elapsedTicks <= 60)) throw new IllegalArgumentException("Wave interval outside 0..60 ticks");
+        fraction += elapsedTicks;
+        double boundary = seedFraction + Math.rint(fraction - seedFraction);
+        if (Math.abs(fraction - boundary) < 1e-9) fraction = boundary;
+        return advanceFrame();
+    }
+
+    private int advanceFrame() {
+        int before = ticks;
+        while (fraction > 1) {
+            tick(ticks == before);
+            // Subtracting one from a positive float above one is exact.
+            fraction -= 1;
+        }
+        refreshControls(ticks != before);
         return ticks-before;
     }
+
+    private void refreshControls(boolean ticked) {
+        interpolate();
+        if (ticked || presetChanged) generateLattice(lattice, 0);
+        presetChanged = false;
+        deform(lattice, controls);
+        revision++;
+    }
+
+    /** The spring sheet is already interpolated. Sample its deformation at the
+     * same instant without altering the 60 Hz controls used by the emitter. */
+    float[] presentationControls() {
+        // The captured frame starts partway through a tick. Its phase recurs
+        // at every native frame, including every other draw on a 120 Hz screen.
+        double offset = fraction - seedFraction;
+        // Allow about four microseconds for float accumulation at fractional rates.
+        if (Math.abs(offset) < 2.5e-4) return controls;
+        // The first tick after clock wrap holds the previous lattice for the crossfade.
+        if (offset > 0 && f(clock + f(step*f(.0001))) > 10) return controls;
+        if (displayRevision != revision) {
+            if (displayControls == null) {
+                displayControls = new float[controls.length];
+                displayLattice = new double[lattice.length];
+            }
+            generateLattice(displayLattice, offset);
+            deform(displayLattice, displayControls);
+            displayRevision = revision;
+        }
+        return displayControls;
+    }
+
     public void meshPoint(int x,int y,double[] basis,float[] out) {
         x=((x%128)+128)%128; y=((y%128)+128)%128;
         int px=x>>3, lx=(x&7)*64, py=y>>3, ly=(y&7)*64;

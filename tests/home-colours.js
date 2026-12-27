@@ -57,7 +57,9 @@ function checkHomeColours(gl, program, target, shaders, months) {
     }
 
     const dimmed = checkHomeWaves(gl, program, target, shaders);
+    checkSparkleShape(gl, program, target, shaders);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, 64, 32);
 
     // Face both lights at the camera. At the sprite centre the body and glare have analytic colours.
     const center = shaders['fullscreenVertex.vert'].replace('void main()', `
@@ -96,6 +98,163 @@ function checkHomeColours(gl, program, target, shaders, months) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
     }
+}
+
+// Rasterize a head-on sprite with each production vertex program. A small
+// framebuffer samples the centre and both sides of the actual desktop viewport.
+function checkSparkleShape(gl, program, target, shaders) {
+    const saved = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const corners = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0, 1,0, 0,1, 1,1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 0, 0);
+    gl.vertexAttrib4f(1, 0,0,0,1);
+    const crop = target(64, 64, gl.RGBA8);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, crop.framebuffer);
+    const pixels = new Uint8Array(64 * 64 * 4);
+    const disc = `#version 300 es
+        precision highp float;
+        in vec2 vUV;
+        out vec4 colour;
+        void main() { colour = vec4(length(vUV - .5) < .45 ? 1. : 0.); }`;
+    for (const pass of ['particle', 'glare']) {
+        const v = program(shaders[pass + 'Vertex.vert'], disc);
+        gl.uniform4fv(v('uModelviewProjection'), [1.125,0,0,0, 0,2,0,0, 0,0,0,0, 0,0,-1,2]);
+        gl.uniform4fv(v('uModelview'), [1,0,0,0, 0,1,0,0, 0,0,1,-2, 0,0,0,1]);
+        // Zero specular exponent gives glare the same diameter at every angle.
+        gl.uniform4fv(v('uLightPack'), [0,4,1,8, 0,2,0,75, 2,-7,0,.04, 0,0,0,1]);
+        gl.uniform4f(v('uFocus'), 6,7,12,16);
+        gl.uniform4f(v('uFocusCurves'), 2.5,1.8,.925,0);
+        gl.uniform4f(v('uFrontFacingQuaternion'), 0,0,0,1);
+        gl.uniform4f(v('uNearControl'), 13,3.8,.72,0);
+        gl.uniform4f(v('uParticleSize'), .10,.10,.10,0);
+        gl.uniform4f(v('uGlare'), .2,1,1,4.44);
+        for (const [w,h] of [[1920,1080], [6720,2560]]) {
+            const fit = 1 - (16/9)*h/w;
+            gl.uniform1f(v('uWaveEdgeFit'), fit);
+            for (const x of [-.85, 0, .85]) {
+                const edge = Math.sign(x) * 2 * Math.max(0, Math.abs(x) - .5);
+                const cx = Math.round((1 + x * (1-fit) + edge * fit) * w / 2);
+                gl.viewport(32 - cx, 32 - h/2, w, h);
+                gl.vertexAttrib4f(0, x * 8.5 / 1.125, 0, -6.5, 1);
+                gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                gl.readPixels(0,0,64,64,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                const error = gl.getError();
+                if (error) throw Error(pass+' GL error '+error);
+                let width = 0, height = 0;
+                for (let i=0; i<64; i++) {
+                    if (pixels[4*(32*64+i)]) width++;
+                    if (pixels[4*(64*i+32)]) height++;
+                }
+                if (height < 6 || Math.abs(width-height)>1)
+                    throw Error(pass+' at '+cx+' on '+w+'×'+h+' measured '+width+'×'+height);
+            }
+        }
+    }
+    gl.bindVertexArray(saved);
+    gl.deleteBuffer(corners);
+    gl.deleteVertexArray(vao);
+    gl.deleteFramebuffer(crop.framebuffer);
+    gl.deleteTexture(crop.texture);
+}
+
+// A flat sheet and a white lookup make the production wave shaders' coverage
+// analytic. The grid spans x = ±1, y = ±.5 at z = .5, with w = 1.
+function checkWaveProjection(gl, program, target, shaders, material) {
+    const wave = program(shaders['waveVertex.vert'], shaders['waveFragment.frag']);
+    const frame = target(1280, 360, gl.RGBA16F);
+    const step = 16 / 127, points = [];
+    for (let y=0; y<19; y++) for (let x=0; x<19; x++)
+        points.push(x*step-1, (y*step-1)/2, .5, 1);
+    const controls = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, controls);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 19, 19, 0, gl.RGBA, gl.FLOAT, new Float32Array(points));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, material);
+    gl.uniform1i(wave('uWaveMaterial'), 1);
+    gl.activeTexture(gl.TEXTURE0);
+    const samples = [0,1,2,3,4,5,6,7];
+    gl.uniform4fv(wave('uBasis'), samples.flatMap(i => [1-i/8, i/8, 0, 0]));
+    gl.uniform4fv(wave('uDerivative'), samples.flatMap(() => [-1, 1, 0, 0]));
+    gl.uniform3f(wave('uMaterial'), 1, 0, .2/(step*step));
+    gl.uniform2f(wave('uSceneScale'), 1, 1);
+    gl.uniform1f(wave('uBrightness'), 1);
+    gl.uniform3f(wave('uWave'), 1, 1, 1);
+    const saved = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING), mesh = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh);
+    for (const grid of [64, 128]) {
+        const indices = [];
+        for (let row=0; row<grid-1; row++) {
+            for (let i=row*grid; i<(row+1)*grid; i++) indices.push(i, i+grid);
+            indices.push(0xffff);
+        }
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+        gl.uniform1i(wave('uGrid'), grid);
+        // Horizontal offsets from screen centre at source x = .5 and .9.
+        // On a double-width span x = .2 stays 64 px out, only the sides stretch.
+        for (const [w,fit,shoulder,edge] of [[640,0,160,288], [1280,.5,200,544]]) {
+            gl.viewport(0, 0, w, 360);
+            gl.uniform1f(wave('uWaveEdgeFit'), fit);
+            gl.uniform1f(wave('uPan'), 1/w); // Align samples with pixel centres.
+            gl.uniform1f(wave('uLift'), .2 + 1/360);
+            gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
+            gl.drawElements(gl.TRIANGLE_STRIP, indices.length, gl.UNSIGNED_SHORT, 0);
+            for (const [x,y,offset] of [[0,0,0], [.2,0,64], [.5,0,shoulder], [-.9,0,-edge],
+                                         [.9,0,edge], [0,-.45,0], [0,.45,0], [.9,.45,edge]]) {
+                const px = w/2 + offset, py = 216 + 180*y;
+                const taper = Math.min(1, 5*(1-Math.abs(x))) * Math.min(1, 5*(1-2*Math.abs(y)));
+                // The normal has length step²/2. Light is proportional to z / distance².
+                const expected = 3.4 * .2 * .5 * .5 * taper / (x*x+y*y+.25);
+                const rgba = new Float32Array(4);
+                gl.readPixels(px, py, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+                if (!rgba.every(c => Math.abs(c-expected) < .005))
+                    throw Error('Wave grid '+grid+' at '+[px,py]+' on '+w+'×360: '+rgba+' expected '+expected);
+            }
+        }
+    }
+    // Sample the original frame through the production projection. On the quarter-size
+    // landscape Pixel, source x = .5 is 158.75 px from centre after edge fitting.
+    const indexCount = gl.getBufferParameter(gl.ELEMENT_ARRAY_BUFFER, gl.BUFFER_SIZE) / Uint16Array.BYTES_PER_ELEMENT;
+    const left = [.847347,.846155,.846448], right = [.924870,.922603,.922933];
+    gl.uniform3fv(wave('uWave'), left);
+    gl.uniform3fv(wave('uWaveTintDelta'), right.map((c,i) => c-left[i]));
+    gl.uniform1f(wave('uBrightness'), .75);
+    for (const [w,h,x,offset,pan] of [[640,360,.8,256,0], [162,360,.2,64,10], [748,336,.5,159,0]]) {
+        const scale = 16/9*h/w;
+        gl.viewport(0, 0, w, h);
+        gl.uniform2f(wave('uSceneScale'), Math.max(1, scale), 1);
+        gl.uniform1f(wave('uWaveEdgeFit'), Math.max(0, 1-scale));
+        gl.uniform1f(wave('uPan'), (2*pan+1)/w);
+        gl.uniform1f(wave('uLift'), 1/h);
+        for (const music of [0,.5,1]) {
+            gl.uniform1f(wave('uMusicTint'), music);
+            gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
+            gl.drawElements(gl.TRIANGLE_STRIP, indexCount, gl.UNSIGNED_SHORT, 0);
+            for (const sign of [-1,0,1]) {
+                const rgba = new Float32Array(4), t = (1 + sign*x)/2;
+                gl.readPixels(w/2+pan+sign*offset, h/2, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+                const purple = [1-7*t/12, 5*(1-t)/6, 11/12-t/2];
+                // Divide by coverage to isolate tint from the sheet's varying lighting.
+                const homeGain = 3.4*(1-music), musicGain = 4*music;
+                const expected = left.map((l,i) => .75*(homeGain*(l*(1-t)+right[i]*t)
+                        + musicGain*purple[i])/(homeGain+musicGain));
+                if (!(rgba[3]>0) || !expected.every((c,i) => Math.abs(rgba[i]/rgba[3]-c)<.0015))
+                    throw Error('Wave tint '+[w,h,sign*x,music]+' returned '+rgba+', expected '+expected);
+            }
+        }
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, saved);
+    gl.deleteBuffer(mesh);
+    gl.deleteTexture(controls);
+    gl.deleteFramebuffer(frame.framebuffer);
+    gl.deleteTexture(frame.texture);
 }
 
 function checkHomeWaves(gl, program, target, shaders) {
@@ -140,6 +299,8 @@ function checkHomeWaves(gl, program, target, shaders) {
         previous = fold[0];
     }
     gl.disable(gl.SCISSOR_TEST);
+    checkWaveProjection(gl, program, target, shaders, material.texture);
+    gl.viewport(0, 0, width, height);
 
     // A low-resolution halo extends past the four-pixel ribbon but leaves the far background alone.
     const glow = target(16, 8, gl.RGBA16F);
@@ -193,6 +354,24 @@ function checkHomeWaves(gl, program, target, shaders) {
             throw Error('Zero screensaver wave brightness left a ribbon or halo: ' + dimmed);
         }
     }
+    const background = read(32, 16);
+    // Invert the actual widening shader on both shoulders without touching the backdrop.
+    const warp = program(fullscreen, shaders['compositeFragment.frag'].replace('void main() {',
+        'void main() {outColor=vec4(ribbonX(vUV.x),0.,0.,1.);} void unusedMain() {'));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.framebuffer);
+    for (const fit of [0,1-2560*16/9/6720,2/3]) {
+        gl.uniform1f(warp('uWaveSampleFit'), fit);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const row = new Float32Array(4*width);
+        gl.readPixels(0,16,width,1,gl.RGBA,gl.FLOAT,row);
+        for (let i=0; i<width; ++i) {
+            const x = 2*row[4*i]-1, shoulder = Math.min(.5,Math.max(0,Math.abs(x)-.25));
+            const edge = Math.sign(x)*2*(shoulder*shoulder + Math.max(Math.abs(x)-.75,0));
+            const dest = .5+.5*(x*(1-fit)+edge*fit);
+            if (Math.abs(dest-(i+.5)/width) > .001) throw Error('Wide wave shoulder at '+i+' fit '+fit);
+        }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, output.framebuffer);
     gl.activeTexture(gl.TEXTURE0);
-    return {framebuffer: output.framebuffer, background: read(32, 16)};
+    return {framebuffer: output.framebuffer, background};
 }

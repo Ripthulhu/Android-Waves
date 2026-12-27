@@ -38,11 +38,22 @@ public final class IconWindCheck {
         JSONObject ref = new JSONObject(Files.readString(Path.of(args[0])));
         ParticleSimulation idle = new ParticleSimulation(ref, new WaveSimulation(ref));
         ParticleSimulation scroll = new ParticleSimulation(ref, new WaveSimulation(ref));
+        ParticleSimulation reset = new ParticleSimulation(ref, new WaveSimulation(ref));
         scroll.setNavigationEnabled(true);
+        reset.setNavigationEnabled(true);
         scroll.navigate(2);
+        reset.navigate(2);
         for (int i = 0; i < 12; i++) {
             idle.advance(1f / 60);
             scroll.advance(1f / 60);
+            reset.advance(1f / 60);
+            // Up changes strength immediately but adds no Brownian motion or rotation.
+            if (i == 0) {
+                assert Arrays.equals(idle.instances, scroll.instances) : "Wind arrived on the impulse tick";
+                reset.resetNavigation();
+            }
+            if (i == 1) assert !Arrays.equals(idle.instances, scroll.instances) : "Wind missed the next tick";
+            assert Arrays.equals(idle.instances, reset.instances) : "Reset kept a queued wind impulse";
         }
         int affected = 0;
         assert idle.instanceCount == scroll.instanceCount;

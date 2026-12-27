@@ -5,6 +5,7 @@ precision highp int;
 uniform highp sampler2D uSource;
 uniform bool uHorizontal, uGaia, uBrushesOnly, uFixedPoint;
 uniform float uFootprint, uThreshold, uWhite;
+uniform vec3 uBrushBackground;
 out vec4 pixel;
 
 void main() {
@@ -12,32 +13,40 @@ void main() {
     float lo = float(uHorizontal ? dst.x : dst.y) * uFootprint;
     int extent = uHorizontal ? textureSize(uSource, 0).x : textureSize(uSource, 0).y;
     float hi = min(float(extent), lo + uFootprint);
-    vec3 sum = vec3(0.);
+    vec4 sum = vec4(0.);
     for (int i = int(lo); float(i) < hi; i++) {
         vec4 source = texelFetch(uSource, uHorizontal ? ivec2(i,dst.y) : ivec2(dst.x,i), 0);
-        vec3 light = source.rgb;
-        if (uHorizontal) {
-            if (uGaia) {
-                // Gaia supplies display-encoded radiance. Derive the glare mask before averaging.
-                float peak = max(light.r, max(light.g, light.b)) / uWhite;
-                float energy = peak * peak;
-                // Give the bright disc a tighter halo than the already diffuse atmospheric rim.
-                float glareGain = mix(5.5, 3.8, smoothstep(.31, .80, source.a));
-                light = mix(light * .25 * clamp(energy - uThreshold, 0., 1.),
-                            light * (glareGain / max(peak, 1.)), source.a);
-                if (uFixedPoint) {
-                    float seedPeak = max(light.r, max(light.g, light.b));
-                    light *= uWhite / max(seedPeak, uWhite);
-                }
-            } else {
-                float peak = max(light.r, max(light.g, light.b));
-                light *= uWhite / max(peak, uWhite);
-                light = max(light - uThreshold, 0.);
-                // The brush scene keeps its backdrop at zero coverage, even on bright presets.
-                if (uBrushesOnly) light *= source.a;
+        if (uHorizontal && uGaia) {
+            vec3 light = source.rgb;
+            // Gaia supplies display-encoded radiance. Derive the glare mask before averaging.
+            float peak = max(light.r, max(light.g, light.b)) / uWhite;
+            float energy = peak * peak;
+            // Give the bright disc a tighter halo than the already diffuse atmospheric rim.
+            float glareGain = mix(5.5, 3.8, smoothstep(.31, .80, source.a));
+            light = mix(light * .25 * clamp(energy - uThreshold, 0., 1.),
+                        light * (glareGain / max(peak, 1.)), source.a);
+            if (uFixedPoint) {
+                float seedPeak = max(light.r, max(light.g, light.b));
+                light *= uWhite / max(seedPeak, uWhite);
             }
+            source.rgb = light;
         }
-        sum += light * (min(float(i+1), hi) - max(float(i), lo));
+        sum += source * (min(float(i+1), hi) - max(float(i), lo));
     }
-    pixel = vec4(sum / uFootprint, 1.);
+    vec4 reduced = sum / uFootprint;
+    vec3 light = reduced.rgb;
+    if (uHorizontal && !uGaia) {
+        // The captured threshold draw writes 512 x 1080, before vertical reduction.
+        float peak = max(light.r, max(light.g, light.b));
+        light *= uWhite / max(peak, uWhite);
+        vec3 cutoff = vec3(uThreshold);
+        if (uBrushesOnly) {
+            // RGB already includes ink coverage. Exclude only the uncovered backdrop's
+            // excess over the cutoff so bright paper cannot flash with the music.
+            cutoff += (1. - reduced.a) * max(uBrushBackground - uThreshold, 0.);
+            if (reduced.a <= 0.) light = vec3(0.);
+        }
+        light = max(light - cutoff, 0.);
+    }
+    pixel = vec4(light, 1.);
 }

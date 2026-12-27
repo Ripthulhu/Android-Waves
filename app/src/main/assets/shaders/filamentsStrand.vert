@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 precision highp float;
 uniform vec2 uSize;
+uniform int uExtraSegments, uSubdivisions;
 uniform float uPhase;
 uniform float uStrandScale;
 uniform vec3 uAudio;
@@ -17,7 +18,9 @@ void main() {
     float outer = float(bank >> 1);
     float shortSide = min(uSize.x, uSize.y);
     float aspect = max(uSize.x, uSize.y) / shortSide;
-    float x = (float(gl_VertexID >> 1) / 64.0 - 1.0) * aspect;
+    // Continue the same sampling grid beyond the original frame on wider screens.
+    float index = float(gl_VertexID >> 1) / float(uSubdivisions) - float(uExtraSegments);
+    float x = (index / 64.0 - 1.0) * min(aspect, 16.0 / 9.0);
 
     // The strands part around a rounded diamond and rejoin on its far side.
     float dx = x - 0.11 * sin(t * 2.0);
@@ -31,6 +34,11 @@ void main() {
     float ripple = sin(4.1 * x + t * 5.0 + lane * 1.6 + float(bank) * 1.8);
     float y = spine + side * (0.018 + opening + lane * fan
               + outer * (0.085 + 0.16 * curl)) + (0.012 + 0.077 * uAudio.y) * ripple;
+
+    // Ease only the highest arches into the frame. Keep the slope continuous
+    // and let the tails continue offscreen in the original direction.
+    float excess = max(abs(y) - 0.80, 0.0);
+    y -= sign(y) * excess * excess / (0.28 + excess) * (1.0 - smoothstep(0.75, 1.75, abs(x)));
 
     vOffset = ((gl_VertexID & 1) == 0 ? -1.0 : 1.0) * (4.8 * uStrandScale + 1.5);
     y += vOffset * 2.0 / shortSide;

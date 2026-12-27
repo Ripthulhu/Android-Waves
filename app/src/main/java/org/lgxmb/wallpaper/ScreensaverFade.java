@@ -39,6 +39,12 @@ final class ScreensaverFade {
 
     boolean isFading() { return elapsedMillis < durationMillis; }
 
+    // Purple Wave filters the composite. Fade out glare from a brighter backdrop
+    // with the ribbon. Equal gains already dim the source and need no extra scaling.
+    float purpleGlareScale() {
+        return wave > 0 ? wave / Math.max(background, wave) : 0;
+    }
+
     void finish() {
         elapsedMillis = durationMillis;
         background = targetBackground; wave = targetWave; sparkles = targetSparkles;

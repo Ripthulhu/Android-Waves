@@ -15,6 +15,7 @@ final class PatternRenderer implements MusicEffect {
     private int stencilWidth, stencilHeight;
     private final WaveRenderer.Program fade, present;
     private WaveRenderer.Target history;
+    private ModularMotion owner;
     private long lastFrame = -1;
     private int lastVariant;
 
@@ -44,6 +45,7 @@ final class PatternRenderer implements MusicEffect {
             if (rows.length != bars*48) throw new IllegalStateException("Invalid Modular bar layout");
             ByteBuffer data = ByteBuffer.allocateDirect(rows.length).order(ByteOrder.LITTLE_ENDIAN);
             data.put(rows).flip();
+            ModularRoutes.prepareGroups(data.asFloatBuffer());
             glGenTextures(1, layout, 0);
             glBindTexture(GL_TEXTURE_2D, layout[0]);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -74,63 +76,38 @@ final class PatternRenderer implements MusicEffect {
         glDisable(GL_CULL_FACE);
         int variant = scene.musicVariant(mode);
         float[] ink = palettes[variant];
-        ModularMotion motion = mode == WallpaperSettings.MUSIC_MODULAR ? scene.modularMotion : null;
+        ModularMotion modular = mode == WallpaperSettings.MUSIC_MODULAR ? scene.modularMotion : null;
         if (light <= 0) {
             glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
             glClear(GL_COLOR_BUFFER_BIT);
             return;
         }
-        float alpha = motion == null ? 1 : motion.clearAlpha(variant);
-        if (alpha < .9999f) {
-            // Trails need continuous alpha, even on devices using an RGB10_A2 display target.
-            int format = target.format == GL_RGB10_A2 ? GL_RGBA8 : target.format;
-            if (history == null || history.width != target.width || history.height != target.height
-                    || history.format != format) {
-                discardHistory();
-                history = new WaveRenderer.Target(target.width, target.height, format);
-            }
-            history.bind();
-            if (lastFrame >= 0 && motion.frame >= lastFrame && lastVariant == variant) {
-                if (motion.frame == lastFrame) {
-                    presentHistory(target, ink, background, light);
-                    return;
-                }
-                alpha = 1 - (float) Math.pow(1 - alpha, motion.frame - lastFrame);
-            } else alpha = 1;
-            lastFrame = motion.frame;
-            lastVariant = variant;
-        } else {
-            if (history != null) discardHistory();
-            alpha = 1;
+        if (modular != null) {
+            drawModularFrame(modular, target, variant, ink, background, light);
+            return;
         }
-        if (alpha == 1) {
-            if (history != null) glClearColor(0,0,0,0);
-            else glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
-            glClear(GL_COLOR_BUFFER_BIT);
-        } else {
-            fade.use();
-            fade.f4("uBackground", 0,0,0,alpha);
-            glEnable(GL_BLEND);
-            glBlendEquation(GL_FUNC_ADD);
-            glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-        }
+        glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (mode == WallpaperSettings.MUSIC_MODULAR) return;
         program.use();
         program.f2("uSize", target.width, target.height);
-        program.f("uLight", history != null ? 1 : light);
-        program.f("uOpacity", history != null ? 1 : MusicEffect.foregroundOpacity(background, light));
+        program.f("uLight", light);
+        program.f("uOpacity", MusicEffect.foregroundOpacity(background, light));
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        if (mode == WallpaperSettings.MUSIC_MODULAR) {
-            if (scene.modularMotion != null) drawModular(scene.modularMotion, target, ink);
-        } else if (scene.patternMotion != null) {
-            MusicBands bands = scene.musicBands;
-            program.f("uTime", (float) scene.musicTime);
-            glUniform4fv(program.location("uHatPhase[0]"), 128, scene.patternMotion.hatPhase, 0);
-            program.f3("uAudio", bands.input(0,0), bands.input(3,3), bands.input(1,4));
+        if (scene.patternMotion != null) {
+            PatternMotion motion = scene.patternMotion;
+            motion.sampleOrbits(scene.musicTime);
+            program.f2("uOrbit", motion.ringAngle, motion.hatAngle);
+            glUniform4fv(program.location("uJumpPhase[0]"), motion.jumpPhase.length/4, motion.jumpPhase, 0);
+            glUniform4fv(program.location("uHatPhase[0]"), 128, motion.displayHats, 0);
+            program.f3("uAudio", motion.audio[0], motion.audio[1], motion.audio[2]);
+            program.f3("uKick", motion.audio[3], motion.audio[4], motion.audio[5]);
+            float snap = motion.dotSnap < .001f ? 0 : motion.dotSnap;
+            program.f3("uDotResponse", motion.dotScale, motion.dotTint, snap);
             glUniform4fv(program.location("uPalette[0]"), ink.length/4, ink, 0);
-            glUniform2fv(program.location("uTurn[0]"), 6, scene.patternMotion.turns, 0);
+            glUniform2fv(program.location("uTurn[0]"), 6, motion.displayTurns, 0);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, layout[0]);
             program.i("uShapes", 0);
@@ -139,39 +116,142 @@ final class PatternRenderer implements MusicEffect {
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 516);
             program.i("uMarks", 1);
             program.i("uShapePass", 0);
-            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 248+512);
-            if (scene.patternMotion.accentOpacity > 0) {
+            program.i("uFirstMark", 0);
+            if (snap > 0) {
+                // Only the inner S6 dots quantize individual vertices.
+                glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 39, 128);
+                program.i("uFirstMark", 128);
+            }
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (snap > 0 ? 120 : 248) + 512);
+            if (motion.accentOpacity > 0) {
                 program.i("uMarks", 2);
                 program.i("uShapePass", 1);
-                program.f2("uBassAccent", scene.patternMotion.accentTurn, scene.patternMotion.accentOpacity);
+                program.f2("uBassAccent", motion.accentTurn, motion.accentOpacity);
                 glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 256);
+            }
+            boolean balls = motion.ballOpacity > .0001f;
+            boolean snare = motion.snareOpacity > .0001f;
+            if (balls || snare) {
+                program.i("uShapePass", 0);
+                program.i("uBallVariant", variant);
+            }
+            if (balls) {
+                motion.sampleBalls(scene.musicTime, target.width, target.height);
+                program.i("uMarks", 3);
+                program.i("uFirstMark", 0);
+                program.f("uBallOpacity", motion.ballOpacity);
+                glUniform4fv(program.location("uBallXY[0]"), motion.ballCentres.length/4, motion.ballCentres, 0);
+                glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 72, (snare ? 1 : 2) * PatternMotion.BALLS);
+            }
+            // The snare loops sit between the two H5 outlines in the draw order.
+            if (snare) {
+                program.i("uMarks", 4);
+                program.f4("uSnare", motion.snareOrbit, motion.snareTurn, motion.snareWobble, motion.snareOpacity);
+                glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 2 * (7 * 24 + 1), 27);
+                if (balls) {
+                    program.i("uMarks", 3);
+                    program.i("uFirstMark", PatternMotion.BALLS);
+                    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 72, PatternMotion.BALLS);
+                }
             }
             glBindTexture(GL_TEXTURE_2D, 0);
         }
         glDisable(GL_BLEND);
-        if (history != null) presentHistory(target, ink, background, light);
     }
 
-    // Apply display gains after accumulating the bars so a brightness fade preserves their trails.
-    private void presentHistory(WaveRenderer.Target target, float[] ink, float background, float light) {
+    private void drawModularFrame(ModularMotion motion, WaveRenderer.Target target, int variant,
+                                  float[] ink, float background, float light) {
+        float clear = motion.clearAlpha(variant);
+        float opacity = MusicEffect.foregroundOpacity(background, light);
+        if (clear >= .9999f) {
+            if (history != null) discardHistory();
+            glClearColor(ink[0]*background, ink[1]*background, ink[2]*background, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            drawModular(motion.display(), target, ink, light, background*(1-opacity));
+        } else {
+            // Trails need continuous alpha even on an RGB10_A2 display.
+            int format = target.format == GL_RGB10_A2 ? GL_RGBA8 : target.format;
+            if (history != null && (history.width != target.width || history.height != target.height
+                    || history.format != format)) discardHistory();
+            boolean resume = owner == motion && lastVariant == variant && lastFrame <= motion.frame
+                    && motion.frame - lastFrame <= ModularMotion.MAX_TICKS;
+            long first = resume ? lastFrame + 1 : (motion.frame < ModularMotion.MAX_TICKS ? 0 : motion.frame);
+            boolean carry = resume && history != null;
+            if (history == null) history = new WaveRenderer.Target(target.width, target.height, format);
+            if (first <= motion.frame) history.bind();
+            // A 30 Hz draw spans two independent paints, each with its own pose and decay.
+            for (long tick = first; tick <= motion.frame; tick++) {
+                float decay = motion.clearAlpha(variant, tick);
+                if (decay >= .9999f) {
+                    // A non-trail tick would have discarded the history.
+                    carry = false;
+                    continue;
+                }
+                if (!carry) {
+                    glClearColor(0,0,0,0);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                } else {
+                    fade.use();
+                    fade.f4("uBackground", 0,0,0,decay);
+                    glEnable(GL_BLEND);
+                    glBlendEquation(GL_FUNC_ADD);
+                    glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                }
+                drawModular(motion.paint(tick), history, ink, 1, 0);
+                carry = true;
+            }
+            presentHistory(motion, target, ink, background, light, opacity, clear);
+        }
+        owner = motion;
+        lastFrame = motion.frame;
+        lastVariant = variant;
+        glDisable(GL_BLEND);
+    }
+
+    private void presentHistory(ModularMotion motion, WaveRenderer.Target target, float[] ink,
+                                float background, float light, float opacity, float clear) {
+        float fraction = motion.fraction;
+        float retained = fraction > 0 ? 1-clear : 1;
         target.bind();
         glDisable(GL_BLEND);
         present.use();
         present.f3("uBackground", ink[0]*background, ink[1]*background, ink[2]*background);
-        present.f2("uLight", light, MusicEffect.foregroundOpacity(background, light));
+        present.f2("uLight", light*retained, opacity*retained);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D,history.texture);
         glDrawArrays(GL_TRIANGLES,0,3);
         glBindTexture(GL_TEXTURE_2D,0);
+        // Composite all projected layers over a full tick of decay first. Mixing
+        // the two complete images once preserves the colour of overlapping bars.
+        if (fraction > 0) {
+            drawModular(motion.display(), target, ink, light, background*(1-opacity));
+            present.use();
+            present.f2("uLight", light, opacity);
+            glBindTexture(GL_TEXTURE_2D,history.texture);
+            glBlendColor(0,0,0,fraction);
+            glBlendFunc(GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_ALPHA);
+            glDrawArrays(GL_TRIANGLES,0,3);
+            glBindTexture(GL_TEXTURE_2D,0);
+        }
     }
 
     @Override public void discardHistory() {
         WaveRenderer.dispose(history);
         history = null;
+        owner = null;
         lastFrame = -1;
     }
 
-    private void drawModular(ModularMotion motion, WaveRenderer.Target target, float[] ink) {
+    private void drawModular(ModularMotion.Pose[] poses, WaveRenderer.Target target, float[] ink,
+                             float light, float lift) {
+        program.use();
+        program.f2("uSize", target.width, target.height);
+        program.f("uLight", 1);
+        program.f("uOpacity", 1);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, layout[0]);
         program.i("uLayout",0);
@@ -188,23 +268,27 @@ final class PatternRenderer implements MusicEffect {
         glClearStencil(0);
         glClear(GL_STENCIL_BUFFER_BIT);
         glStencilOp(GL_KEEP,GL_KEEP,GL_REPLACE);
-        for (int i=0; i<motion.layers.length; i++) {
-            ModularMotion.Layer layer = motion.layers[i];
-            if (layer.opacity <= 0) continue;
+        for (int i=0; i<poses.length; i++) {
+            ModularMotion.Pose pose = poses[i];
+            if (pose.opacity <= 0) continue;
             glStencilFunc(GL_GREATER,i+1,0xff);
             int offset = 4*(i+1);
-            glUniform4f(program.location("uInk"),ink[offset],ink[offset+1],ink[offset+2],layer.opacity);
-            glUniform4fv(program.location("uEntry[0]"),32,layer.entry,0);
-            glUniform3fv(program.location("uChannels"),1,layer.channels,0);
+            glUniform4f(program.location("uInk"), ink[offset]*light + ink[0]*lift,
+                    ink[offset+1]*light + ink[1]*lift, ink[offset+2]*light + ink[2]*lift, pose.opacity);
+            glUniform4fv(program.location("uEntry[0]"),32,pose.entry,0);
+            glUniform3fv(program.location("uChannels"),1,pose.channels,0);
+            program.i("uActive",pose.contactCount);
+            if (pose.contactCount > 0)
+                glUniform4fv(program.location("uContacts[0]"),pose.contactCount,pose.contacts,0);
             program.i("uMarks",1);
             int first = ModularRoutes.FIRST_BAR[i];
             program.i("uFirst",first);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,4,ModularRoutes.FIRST_BAR[i+1]-first);
-            if (layer.active == 0) continue;
-            glUniform2iv(program.location("uEnds[0]"),layer.active,layer.barEnds,0);
-            glUniform2fv(program.location("uTips[0]"),layer.active,layer.tips,0);
+            if (pose.active == 0) continue;
+            glUniform2iv(program.location("uEnds[0]"),pose.active,pose.barEnds,0);
+            glUniform2fv(program.location("uTips[0]"),pose.active,pose.tips,0);
             program.i("uMarks",0);
-            glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,128,layer.active);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP,0,128,pose.active);
         }
         glDisable(GL_STENCIL_TEST);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_RENDERBUFFER,0);

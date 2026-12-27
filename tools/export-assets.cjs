@@ -38,7 +38,7 @@ for (const name of fs.readdirSync(path.join(source, 'shaders'))) {
   if (name === 'particleVertex.vert' || name === 'glareVertex.vert') {
     for (const [before, after] of [
       ['layout(location=2) in vec2 aCorner;', 'layout(location=2) in vec2 aCorner;\n// Android portrait framing: widen travel after birth, preserving wave attachment.\nlayout(location=3) in float aBirthY;\nuniform float uPortraitSpread;\n#include "waveFrame.glsl"'],
-      ['  gl_Position=o0;', '  o0.y+=(aParticle.y-aBirthY)*uPortraitSpread*uModelviewProjection[1].y;\n  gl_Position=fitWaveFrame(o0);']
+      ['  gl_Position=o0;', '  o0.y+=(aParticle.y-aBirthY)*uPortraitSpread*uModelviewProjection[1].y;\n  gl_Position=fitSparkleFrame(o0,aParticle.xyz,uModelviewProjection[0],uModelviewProjection[3]);']
     ]) {
       if (shader.split(before).length !== 2) throw new Error('Particle portrait adaptation needs updating: ' + before);
       shader = shader.replace(before, after);

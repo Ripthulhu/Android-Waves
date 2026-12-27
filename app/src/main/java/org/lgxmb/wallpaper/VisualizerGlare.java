@@ -7,82 +7,83 @@ import static android.opengl.GLES30.*;
 
 /** Small glare pyramid shared by Home and Purple Wave. */
 final class VisualizerGlare {
-    private static final float[] WAVE_WEIGHTS = normalized(.191f, .292f, .447f, .683f, 1.044f, 1.595f);
+    private static final float PURPLE_POWER = .738001f;
 
-    private final WaveRenderer.Program down;
-    private WaveRenderer.Program sum, copy, blur;
+    private final WaveRenderer.Program down, sum, blur;
     private final WaveRenderer.Target[] levels = new WaveRenderer.Target[6];
     private final WaveRenderer.Target[] waveRows = new WaveRenderer.Target[6];
     private final float[] weights = new float[levels.length];
     private final int format;
-    private WaveRenderer.Target waveGlare, brightSeed;
+    private WaveRenderer.Target brightSeed;
     private int sourceWidth, sourceHeight;
+    private float power, musicMix, threshold;
 
     VisualizerGlare(WaveRenderer renderer, AssetManager assets, int format) throws Exception {
         this.format = format;
         down = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareDown.frag");
+        blur = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareBlur.frag");
+        sum = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareSum.frag");
+        sum.use();
+        glUniform1iv(sum.location("uLevels[0]"), 6, new int[]{0, 1, 2, 3, 4, 5}, 0);
     }
 
     void prepare(int width, int height) {
-        if (width == sourceWidth && height == sourceHeight && waveGlare != null) return;
-        if (width != sourceWidth || height != sourceHeight) {
-            release();
-            sourceWidth = width;
-            sourceHeight = height;
-        }
+        if (width == sourceWidth && height == sourceHeight && waveRows[waveRows.length - 1] != null) return;
+        release();
+        sourceWidth = width;
+        sourceHeight = height;
+        down.use();
+        down.f("uWaveEdgeFit", SceneProjection.waveSampleFit(width, height));
         // Fit the original glare widths to the orientation. A small display needs no upsampling here.
-        float scale = Math.min(1f, 512f / Math.max(width, height));
+        float scale = Math.min(1f, 512f / SceneProjection.filterExtent(width, height));
         int w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
         w = Math.max(1, w / 4);
         h = Math.max(1, h / 4);
-        waveGlare = new WaveRenderer.Target(w, h, format);
         for (int level = 0; level < levels.length; level++) {
             levels[level] = new WaveRenderer.Target(Math.max(1, w >> level), Math.max(1, h >> level), format);
+            waveRows[level] = new WaveRenderer.Target(levels[level].width, levels[level].height, format);
         }
     }
 
-    void prepareWave(WaveRenderer renderer, AssetManager assets, WaveRenderer.Program copy) throws Exception {
-        if (sum == null) {
-            blur = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareBlur.frag");
-            sum = renderer.program(assets, "fullscreenVertex.vert", "visualizerGlareSum.frag");
-            sum.use();
-            glUniform1iv(sum.location("uLevels[0]"), 6, new int[]{0, 1, 2, 3, 4, 5}, 0);
-            this.copy = copy;
-        }
-        for (int i = 0; i < waveRows.length; i++) {
-            if (waveRows[i] == null) {
-                WaveRenderer.Target target = levels[i];
-                waveRows[i] = new WaveRenderer.Target(target.width, target.height, format);
-            }
-        }
+    void profile(BackgroundClock clock, float musicMix) {
+        this.musicMix = musicMix;
+        power = clock.waveGlarePower + (PURPLE_POWER - clock.waveGlarePower) * musicMix;
+        threshold = clock.waveThreshold(musicMix);
     }
 
-    int homeTexture(WaveRenderer.Target wave, float amount, float[] band) {
+    int homeTexture(WaveRenderer.Target wave, int backdrop, int musicBackdrop, float scaleX, float pan,
+                    float backgroundGain, float[] band) {
         glDisable(GL_BLEND);
         down.use();
         down.f2("uKnee", .08f, .32f);
         down.i("uSparseWave", 1);
-        // The Home halo only needs the broad blur. Reuse scratch levels from the music scenes.
-        seed(wave, levels[0], band);
-        downsample(levels[0], levels[2]);
-        downsample(levels[2], levels[3]);
-        // Resolve the coarse halo in scratch space so the screen pass still needs one lookup.
-        levels[1].bind();
-        glBindTexture(GL_TEXTURE_2D, levels[3].texture);
-        down.f2("uBoxSize", 0, 0);
-        down.f("uGain", amount);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        return levels[1].texture;
+        // The same crop as the final composite. Sample the slowly varying backdrop once per seed.
+        float crop = 1 / Math.max(1, scaleX);
+        down.f4("uBackdropParams", crop, -.5f * pan * crop, musicMix, backgroundGain);
+        down.i("uBackdrop", 1);
+        down.i("uMusicBackdrop", 2);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, backdrop);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, musicBackdrop);
+        filter(wave, .07f * (1 - musicMix), band);
+        return waveRows[0].texture;
     }
 
-    void add(WaveRenderer.Target scene, float amount, float brightness, float[] band) {
+    void add(WaveRenderer.Target scene, WaveRenderer.Program copy, float amount, float brightness, float[] band) {
         if (amount <= 0 || brightness <= 0) return;
-        filter(scene, amount, brightness, band);
+        glDisable(GL_BLEND);
+        down.use();
+        down.f2("uKnee", threshold * brightness, brightness);
+        down.i("uSparseWave", 0);
+        down.i("uBackdrop", 0);
+        down.i("uMusicBackdrop", 0);
+        filter(scene, amount, band);
 
         scene.bind();
         copy.use();
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, waveGlare.texture);
+        glBindTexture(GL_TEXTURE_2D, waveRows[0].texture);
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
         glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
@@ -90,11 +91,8 @@ final class VisualizerGlare {
         glDisable(GL_BLEND);
     }
 
-    private void filter(WaveRenderer.Target source, float amount, float brightness, float[] band) {
-        glDisable(GL_BLEND);
-        down.use();
-        down.f2("uKnee", .38f * brightness, .68f * brightness);
-        down.i("uSparseWave", 0);
+    private void filter(WaveRenderer.Target source, float amount, float[] band) {
+        glActiveTexture(GL_TEXTURE0);
         seed(source, levels[0], band);
         for (int level = 1; level < levels.length; level++)
             downsample(levels[level - 1], levels[level]);
@@ -112,12 +110,13 @@ final class VisualizerGlare {
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
 
-        waveGlare.bind();
+        // All vertical passes have finished, so the finest scratch row can hold the resolve.
+        waveRows[0].bind();
         sum.use();
+        scaleWeights(power, amount, weights);
         for (int i = 0; i < levels.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, levels[i].texture);
-            weights[i] = WAVE_WEIGHTS[i] * amount;
         }
         glUniform1fv(sum.location("uWeight[0]"), weights.length, weights, 0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -139,7 +138,6 @@ final class VisualizerGlare {
         }
         glBindFramebuffer(GL_FRAMEBUFFER, filtered.framebuffer);
         glViewport(0, 0, width, height);
-        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, source.texture);
         down.f2("uWaveBand", band == null ? 0 : band[0], band == null ? 1 : band[1]);
         glUniform2i(down.location("uSeedSize"), width, height);
@@ -169,15 +167,19 @@ final class VisualizerGlare {
             WaveRenderer.dispose(waveRows[i]);
             waveRows[i] = null;
         }
-        WaveRenderer.dispose(waveGlare);
         WaveRenderer.dispose(brightSeed);
-        waveGlare = brightSeed = null;
+        brightSeed = null;
     }
 
-    private static float[] normalized(float... values) {
-        float total = 0;
-        for (float weight : values) total += weight;
-        for (int i = 0; i < values.length; i++) values[i] /= total;
-        return values;
+    // HDR.mnu GLARE SUM POW is the ratio from a fine level to the next coarser one.
+    static void scaleWeights(float power, float amount, float[] weights) {
+        float total = 0, weight = 1;
+        for (int i = 0; i < weights.length; i++) {
+            weights[i] = weight;
+            total += weight;
+            weight *= power;
+        }
+        float gain = amount / total;
+        for (int i = 0; i < weights.length; i++) weights[i] *= gain;
     }
 }

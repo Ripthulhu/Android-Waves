@@ -4,7 +4,7 @@ precision highp int;
 in vec2 vUV;
 uniform highp sampler2D terrainImage, previousFrame, focusMask;
 uniform highp sampler2D cone0, cone1, cone2, cone3;
-uniform float softness, retention, presetMinScale, skyReflection;
+uniform float softness, retention, presetMinScale, presetRetention;
 uniform int focusSamples;
 uniform bool nativeResolution;
 uniform bool toDisplay;
@@ -18,6 +18,21 @@ out vec4 pixel;
 float peakContrast(vec3 difference) {
     vec3 magnitude = abs(difference);
     return max(magnitude.r, max(magnitude.g, magnitude.b));
+}
+
+// Keep the 60 Hz grain variance. A stationary trail sums squared weights
+// 1/(1-r²), with the same grain tile repeated on sub-tick draws. A moving
+// trail also filters the grain. Averaging linear interpolation over tap phase
+// gives power (2 + cos(w))/3, hence variance 1/sqrt((1-r²)(1-r²/3)).
+float grainGain(vec2 drift) {
+    float tick = 1. - presetRetention;
+    if (retention == 0. || retention == presetRetention) return tick;
+    float r2 = retention * retention, p2 = presetRetention * presetRetention;
+    float ratio = (1. - r2) / (1. - p2);
+    float still = sqrt(ratio * tick * min(tick, 1. - retention));
+    float moving = tick * sqrt(sqrt(ratio * (3. - r2) / (3. - p2)));
+    vec2 shift = drift * vec2(textureSize(previousFrame, 0));
+    return mix(still, moving, smoothstep(0., 1., dot(shift, shift)));
 }
 
 vec3 defocused(float layer) {
@@ -44,6 +59,8 @@ void main() {
         }
     }
     float edgeWeight = mix(1., smoothstep(.55, .95, terrainCoverage), blurWeight);
+    float historySupport = 0.;
+    vec2 drift = vec2(0.);
     if (retention > 0.) {
         float skyDifference = peakContrast(sample0.rgb - skyColour);
         float sharpSupport = smoothstep(2. / 255., 8. / 255., skyDifference);
@@ -59,6 +76,7 @@ void main() {
         float historyWeight = retention * mix(sharpSupport, 1., blurWeight);
         if (historyWeight > 0. && (sharpSupport > 0. || softLimit > 0.)) {
             vec2 offset = feedbackTransform * (vUV - .5);
+            drift = offset - (vUV - .5);
             vec3 trail = texture(previousFrame, .5 + offset).rgb;
             if (presetMinScale < .5) {
                 vec3 local = texture(previousFrame, vUV).rgb;
@@ -75,22 +93,28 @@ void main() {
             // Newly uncovered terrain can still have sky in its history. Keep that echo from cutting a dark band.
             float oldCoverage = smoothstep(.08, .65, trailContrast / max(.00001, currentContrast));
             float trust = 1. - .8 * smoothstep(.06, .3, currentContrast) * (1. - oldCoverage);
-            body += trust * (retention * mix(sharpSupport, softSupport, blurWeight) * trailDelta
-                             - historyWeight * sceneDelta);
+            float support = mix(sharpSupport, softSupport, blurWeight);
+            historySupport = trust * support;
+            body += trust * (retention * support * trailDelta - historyWeight * sceneDelta);
         }
     }
-    float skyWeight = skyReflection * (1. - edgeWeight) * smoothstep(.3, .65, presetMinScale);
+    // Measure terrain before adding the sky reflection so clear sky stays clean.
+    float grainMask = smoothstep(0., 8. / 255., peakContrast(body - skyColour));
+    float skyWeight = .75 * presetRetention * (1. - edgeWeight) * smoothstep(.3, .65, presetMinScale);
     if (skyWeight > 0.) {
         // Current blurred reflections keep the sky moving without revealing the sharp history edge.
         vec2 uv = .5 + mat2(skyTransform) * (vUV - .5);
         vec2 mirror = 1. - abs(mod(uv, 2.) - 1.);
         vec3 reflection = texture(cone3, mirror).rgb - skyColour;
         float peak = peakContrast(reflection);
-        body = max(vec3(0.), body + reflection * (skyWeight / (1. + skyWeight * peak * (255. / 4.))));
+        float glow = skyWeight / (1. + skyWeight * peak * (255. / 4.));
+        // The capped glow also enters history. Replace the fraction that decayed
+        // since the last draw, relative to one 60 Hz tick. Clear sky keeps its full glow.
+        if (retention != presetRetention)
+            glow *= (1. - retention * historySupport) / (1. - presetRetention * historySupport);
+        body = max(vec3(0.), body + reflection * glow);
     }
-    // The lens composite adds signed RGB grain at 1/64. Fade it over the sky and bound it inside repeated trails.
-    float strength = grain.z * (1. - retention) * mix(blurWeight, 1., retention)
-                   * smoothstep(0., 8. / 255., peakContrast(body - skyColour)) / 64.;
+    float strength = grain.z * grainMask * mix(blurWeight, 1., presetRetention) * grainGain(drift) / 64.;
     if (strength > 0.) {
         uvec2 xy = uvec2(gl_FragCoord.xy + grain.xy) & 127u;
         uint hash = (xy.x + 128u * xy.y) * 747796405u + 2891336453u;

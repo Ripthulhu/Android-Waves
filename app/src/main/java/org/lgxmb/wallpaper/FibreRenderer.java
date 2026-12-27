@@ -14,28 +14,43 @@ import static android.opengl.GLES30.*;
 final class FibreRenderer implements MusicEffect {
     private static final FloatBuffer FIELD = buffer(FibreField.generate(92, 1)).asReadOnlyBuffer();
     private final WaveRenderer.Program strands;
-    private final float[][] backgrounds = new float[FibreMotion.VARIANTS][];
+    private final float[][] backgrounds;
     private final int[] fieldTexture = new int[1];
     private final int params, phase;
 
-    FibreRenderer(WaveRenderer renderer, AssetManager assets, WaveScene scene) throws Exception {
-        JSONObject bank = new JSONObject(new String(WaveRenderer.read(assets, "fibre.json"), StandardCharsets.UTF_8));
-        for (int i = 0; i < backgrounds.length; i++) backgrounds[i] = floats(bank.getJSONArray("background").getJSONArray(i));
-        // Preparation runs before the owner advances. A second surface adopts the same live state.
-        if (scene.fibreMotion == null) scene.fibreMotion = new FibreMotion();
-        if (scene.fibreMotion.layers == null) {
-            JSONArray records = bank.getJSONArray("layers");
-            FibreMotion.Layer[] layers = new FibreMotion.Layer[records.length()];
-            for (int i = 0; i < layers.length; i++) layers[i] = layer(records.getJSONObject(i));
-            scene.fibreMotion.configure(layers, scene.musicVariant(WallpaperSettings.MUSIC_FIBRE));
+    // Load the CPU rules before the first audio tick, independently of shader compilation.
+    static final class Bank {
+        final float[][] backgrounds = new float[FibreMotion.VARIANTS][];
+        final float[] seeds;
+
+        Bank(JSONObject bank, WaveScene scene) throws JSONException {
+            for (int i = 0; i < backgrounds.length; i++)
+                backgrounds[i] = floats(bank.getJSONArray("background").getJSONArray(i));
+            seeds = java.util.Arrays.copyOf(floats(bank.getJSONArray("seeds")), 200);
+            // A second surface adopts the same live state.
+            if (scene.fibreMotion == null) scene.fibreMotion = new FibreMotion();
+            if (scene.fibreMotion.layers == null) {
+                JSONArray records = bank.getJSONArray("layers");
+                FibreMotion.Layer[] layers = new FibreMotion.Layer[records.length()];
+                for (int i = 0; i < layers.length; i++) layers[i] = layer(records.getJSONObject(i));
+                scene.fibreMotion.configure(layers, scene.musicVariant(WallpaperSettings.MUSIC_FIBRE));
+            }
         }
-        float[] seeds = floats(bank.getJSONArray("seeds"));
+
+        static Bank load(AssetManager assets, WaveScene scene) throws Exception {
+            byte[] data = WaveRenderer.read(assets, "fibre.json");
+            return new Bank(new JSONObject(new String(data, StandardCharsets.UTF_8)), scene);
+        }
+    }
+
+    FibreRenderer(WaveRenderer renderer, AssetManager assets, Bank bank) throws Exception {
+        backgrounds = bank.backgrounds;
         strands = renderer.program(assets, "fibre.vert", "fibre.frag");
         params = strands.location("uParams[0]");
         phase = strands.location("uPhase");
 
         strands.use();
-        glUniform4fv(strands.location("uSeeds[0]"), 50, java.util.Arrays.copyOf(seeds, 200), 0);
+        glUniform4fv(strands.location("uSeeds[0]"), 50, bank.seeds, 0);
         glGenTextures(1, fieldTexture, 0);
         glBindTexture(GL_TEXTURE_2D, fieldTexture[0]);
         uploadField();
@@ -100,7 +115,6 @@ final class FibreRenderer implements MusicEffect {
         // Continue the original 127 intervals at their native spacing on either side of the PS3 frame.
         int extra = (int) Math.ceil(Math.max(0, target.width * 9.0 / (target.height * 16.0) - 1) * 63.5);
         strands.i("uExtraPoints", extra);
-        strands.f("uTime", (float) scene.musicTime);
         strands.f("uLight", light);
         strands.f("uOpacity", MusicEffect.foregroundOpacity(background, light));
         glEnable(GL_BLEND);
@@ -109,8 +123,10 @@ final class FibreRenderer implements MusicEffect {
         float step = (float) motion.fraction * .016f;
         for (int i = 0; i < motion.layers.length; i++) {
             FibreMotion.State state = motion.states[i];
-            float[] p = state.values;
+            float[] p = state.rendered;
             if (p[24] + p[25] + p[26] + p[27] == 0 && p[37] != 2) continue;
+            if (p[37] == 3)
+                strands.f2("uBend", motion.bendAngle(i, 0, scene.musicTime), motion.bendAngle(i, 1, scene.musicTime));
             glUniform4fv(params, FibreMotion.PARAMS / 4, p, 0);
             glUniform4f(phase, state.y + step * p[8], state.x + step * p[9],
                     state.tilt + step * p[10], state.tint + step * p[11]);

@@ -6,8 +6,9 @@ android_jar="${ANDROID_HOME:?Set ANDROID_HOME}/platforms/android-37.0/android.ja
 test -f "$android_jar"
 checks=.build/checks
 mkdir -p "$checks/classes"
-curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar \
-  -o "$checks/json.jar"
+json_path=org/json/json/20240303/json-20240303.jar
+curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$json_path" -o "$checks/json.jar" ||
+  curl -fsSL --retry 3 "https://maven-central.storage-download.googleapis.com/maven2/$json_path" -o "$checks/json.jar"
 echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $checks/json.jar" | sha256sum -c -
 node tests/export-simulation-reference.cjs "$upstream" "$checks/simulation.json"
 node tests/export-navigation-reference.cjs "$upstream" "$checks/navigation.json"
