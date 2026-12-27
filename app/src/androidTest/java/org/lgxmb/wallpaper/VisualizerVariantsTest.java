@@ -64,6 +64,8 @@ public final class VisualizerVariantsTest {
 
     @Test public void wideWavesShowTheStockCentreAndBothStockEdges() throws Exception {
         int stockWidth = 288, wideWidth = 352, height = 162;
+        // A zero frame delta doesn't stop the wall clock from changing the wave geometry.
+        prefs.edit().putInt(WallpaperSettings.TIME_MODE, 1).apply();
         WaveScene scene = new WaveScene();
         WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
         try {
@@ -139,10 +141,14 @@ public final class VisualizerVariantsTest {
 
     @Test public void movingTheWaveCannotRevealRowsOutsideTheStockFrame() throws Exception {
         int width = 320, height = 180;
+        prefs.edit().putInt(WallpaperSettings.TIME_MODE, 1).apply();
         WaveScene scene = new WaveScene();
         WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
         try {
             select(renderer, scene, WallpaperSettings.MUSIC_OFF, 0);
+            // Apply the lighting profile before placing the fold so it can't rebuild the controls.
+            renderer.surfaceChanged(width, height);
+            renderer.syncSceneInputs();
             float[] controls = scene.wave.controls, original = controls.clone();
             for (int direction : new int[]{-1, 1}) {
                 // Place a real fold across the source viewport boundary before moving the camera.
@@ -170,7 +176,8 @@ public final class VisualizerVariantsTest {
                         }
                     }
                 }
-                assertTrue("Stock wave translates vertically", energy > 255 && error < energy * .01);
+                assertTrue("Stock wave shift " + shift + ", error " + error + " over " + energy,
+                        energy > 255 && error < energy * .01);
             }
         } finally {
             renderer.release();
