@@ -17,7 +17,7 @@ final class VisualizerGlare {
     private final int format;
     private WaveRenderer.Target brightSeed, resolved;
     private int sourceWidth, sourceHeight;
-    private float power, musicMix, threshold;
+    private float power, homeGain, threshold;
     private float blurRed, blurGreen, blurBlue;
 
     VisualizerGlare(WaveRenderer renderer, AssetManager assets, int format) throws Exception {
@@ -53,8 +53,10 @@ final class VisualizerGlare {
         resolved = new WaveRenderer.Target(Math.min(width, 3 * w), Math.min(height, 3 * h), format);
     }
 
-    void profile(BackgroundClock clock, float musicMix) {
-        this.musicMix = musicMix;
+    void profile(BackgroundClock clock, float musicMix, boolean exactPalette) {
+        down.use();
+        WaveRenderer.setHomeTone(down, clock, exactPalette);
+        homeGain = clock.waveGlareLevel * clock.waveGlareLevel * (1 - musicMix);
         power = clock.waveGlarePower + (PURPLE_POWER - clock.waveGlarePower) * musicMix;
         threshold = clock.waveThreshold(musicMix);
         float red = clock.waveBlurRed(musicMix), green = clock.waveBlurGreen(musicMix);
@@ -72,22 +74,19 @@ final class VisualizerGlare {
         glUniform3fv(blur.location("uWeight[0]"), 8, taps, 0);
     }
 
-    int homeTexture(WaveRenderer.Target wave, int backdrop, int musicBackdrop, float scaleX, float pan,
+    int homeTexture(WaveRenderer.Target wave, int backdrop, float ribbon, float scaleX, float pan,
                     float backgroundGain, float[] band) {
         glDisable(GL_BLEND);
         down.use();
-        down.f2("uKnee", .08f, .32f);
-        down.i("uSparseWave", 1);
+        down.i("uHome", 1);
+        down.f("uRibbon", ribbon);
         // The same crop as the final composite. Sample the slowly varying backdrop once per seed.
         float crop = 1 / Math.max(1, scaleX);
-        down.f4("uBackdropParams", crop, -.5f * pan * crop, musicMix, backgroundGain);
+        down.f3("uBackdropParams", crop, -.5f * pan * crop, backgroundGain);
         down.i("uBackdrop", 1);
-        down.i("uMusicBackdrop", 2);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, backdrop);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, musicBackdrop);
-        filter(wave, .07f * (1 - musicMix), band);
+        filter(wave, homeGain, band);
         return resolved.texture;
     }
 
@@ -96,9 +95,8 @@ final class VisualizerGlare {
         glDisable(GL_BLEND);
         down.use();
         down.f2("uKnee", threshold * brightness, brightness);
-        down.i("uSparseWave", 0);
+        down.i("uHome", 0);
         down.i("uBackdrop", 0);
-        down.i("uMusicBackdrop", 0);
         filter(scene, amount, band);
 
         scene.bind();

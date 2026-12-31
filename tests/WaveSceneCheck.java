@@ -25,12 +25,14 @@ public final class WaveSceneCheck {
         coldWallpaper(reference);
         brightnessTransitions(reference);
         continuity(reference);
+        lightingDuringHandoff(reference);
         viewportAndMotion(reference);
         swipeWhileWavesAreHidden(reference);
         exitPresentation(reference);
         wallpaperHandoffTargets(reference);
         sparkleToggle(reference);
         shakeSpeed(reference);
+        controllerShake(reference);
         compareFrameRates(reference);
         navigationBetweenFrames(reference);
         gaiaFrameRates(reference);
@@ -254,6 +256,41 @@ public final class WaveSceneCheck {
         compare(scene, expectedWave, expectedParticles);
     }
 
+    private static void lightingDuringHandoff(JSONObject reference) throws Exception {
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        scene.configure(settings(Map.of()));
+        Object wallpaper = new Object(), dream = new Object();
+        BackgroundClock live = new BackgroundClock(), redraw = new BackgroundClock();
+        java.util.TimeZone utc = java.util.TimeZone.getTimeZone("UTC");
+        long dawn = 3 * 3_600_000L;
+        live.update(dawn, utc, 1, 0);
+        int seed = scene.wave.revision;
+        scene.syncHomeProfile(wallpaper, live);
+        check(scene.wave.revision > seed, "A hidden startup still needs its lighting profile");
+
+        scene.activate(wallpaper, WALLPAPER);
+        scene.activate(dream, DREAM);
+        scene.advance(dream, 0);
+        live.update(dawn + 1000, utc, 1, 0, true);
+        live.sampleProfile(500);
+        scene.syncHomeProfile(dream, live);
+        scene.advance(dream, FRAME / 2);
+        int halfTick = scene.wave.revision;
+        redraw.update(dawn + 1000, utc, 1, 0);
+        scene.syncHomeProfile(wallpaper, redraw);
+        check(scene.wave.revision == halfTick, "An overlapping redraw rebased the owner's emitter");
+        scene.deactivate(wallpaper);
+        scene.syncHomeProfile(wallpaper, redraw);
+        check(scene.wave.revision == halfTick, "A hidden redraw changed the live sheet");
+
+        scene.activate(wallpaper, WALLPAPER);
+        scene.deactivate(dream);
+        scene.pauseForBatterySaver();
+        scene.syncHomeProfile(wallpaper, redraw);
+        check(scene.wave.revision > halfTick, "A frozen owner must apply lighting without a tick");
+    }
+
     private static int ticks(WaveScene scene) throws Exception {
         java.lang.reflect.Field ticks = WaveSimulation.class.getDeclaredField("ticks");
         ticks.setAccessible(true);
@@ -303,7 +340,7 @@ public final class WaveSceneCheck {
         highPad.start(0, start);
         for (WaveScene scene : new WaveScene[]{fast, slow, highRefresh}) {
             scene.initialize(reference);
-            scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 2000)));
+            scene.configure(settings(Map.of(WallpaperSettings.PARTICLES, 2048)));
             scene.activate(host, WALLPAPER);
             scene.advance(host, start);
         }
@@ -515,6 +552,37 @@ public final class WaveSceneCheck {
             }
             check(cuts == 1 && flight.visibility() == 1, "Repeated taps during fade-out should make one cut");
         }
+    }
+
+    private static void controllerShake(JSONObject reference) throws Exception {
+        float[] shaken = shakeParticles(reference, 100, true, true);
+        check(!Arrays.equals(shaken, shakeParticles(reference, 100, false, false)),
+                "The controller must reach the sparkle worker");
+        check(Arrays.equals(shaken, shakeParticles(reference, 0, true, false)),
+                "A disabled phone's saved strength must not mute the controller");
+        check(Arrays.equals(shaken, shakeParticles(reference, 25, true, true)),
+                "The phone strength must not attenuate a connected controller");
+    }
+
+    private static float[] shakeParticles(JSONObject reference, int strength, boolean shake, boolean withPhone)
+            throws Exception {
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        scene.activate(scene, FULLSCREEN);
+        scene.configure(settings(Map.of(WallpaperSettings.PHONE_MOTION, withPhone,
+                WallpaperSettings.MOTION_STRENGTH, strength)));
+        ControllerSensors.Stream pad = new ControllerSensors.Stream(true);
+        PadSamples phone = withPhone ? new PadSamples() : null;
+        long time = 1_000_000_000L;
+        if (phone != null) phone.start(0, time);
+        scene.advance(scene, time);
+        for (int i = 0; i < 12; i++) {
+            time += FRAME;
+            if (phone != null) phone.acceleration(0, 0, 9.80665f, time);
+            pad.packet(android.hardware.Sensor.TYPE_ACCELEROMETER, shake && i == 4 ? 20 : 0, 9.80665f, 0, time);
+            scene.advance(scene, time, pad.samples(time, phone), time);
+        }
+        return scene.particles.instances;
     }
 
     private static void shakeSpeed(JSONObject reference) throws Exception {
@@ -1001,6 +1069,7 @@ public final class WaveSceneCheck {
 
         values.put(WallpaperSettings.PARTICLES, 2000);
         scene.configure(settings(values));
+        check(scene.particles.limit == 2048, "Restoring the old sparkle maximum must use all 2,048 slots");
         scene.advance(wallpaper, time += FRAME);
         check(!hasFreshBirth(scene.particles), "Resume must sample the current wave before creating new sparkles");
         boolean resumedBirths = false;

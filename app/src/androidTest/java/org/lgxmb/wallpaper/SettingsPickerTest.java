@@ -17,6 +17,60 @@ import java.util.Map;
 import org.junit.Test;
 
 public final class SettingsPickerTest {
+    @Test public void fullScreenCanRestoreOriginalFamilyAndVariationWhileSettingsArePaused() throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        SharedPreferences prefs = WallpaperSettings.preferences(context);
+        Map<String, ?> original = prefs.getAll();
+        int alien = WallpaperSettings.MUSIC_ALIEN_CONTACT;
+        String family = WallpaperSettings.MUSIC_VISUALIZER, variant = WallpaperSettings.variantKey(alien);
+        try {
+            assertTrue(prefs.edit().putInt(family, alien).putInt(variant, 0).commit());
+            Intent open = new Intent().setClassName(context, context.getPackageName() + ".WallpaperOptions")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            MainActivity activity = (MainActivity) instrumentation.startActivitySync(open);
+            try {
+                instrumentation.runOnMainSync(() -> row(activity, R.string.music_playback).performClick());
+                String name = activity.getResources().getStringArray(R.array.music_visualizers)[alien];
+                restoreWhilePaused(activity, R.string.music_visualizer, family, WallpaperSettings.MUSIC_CANYON, alien, name);
+                restoreWhilePaused(activity, R.string.music_variant, variant, 1, 0,
+                        activity.getString(R.string.music_variant_name, name, 1));
+            } finally {
+                instrumentation.runOnMainSync(activity::finish);
+            }
+        } finally {
+            SharedPreferences.Editor restore = prefs.edit();
+            for (String key : new String[]{family, variant}) {
+                if (original.containsKey(key)) restore.putInt(key, (int) original.get(key));
+                else restore.remove(key);
+            }
+            assertTrue(restore.commit());
+        }
+    }
+
+    private static void restoreWhilePaused(MainActivity activity, int title, String key, int selection,
+                                           int restored, String expected) throws Exception {
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        SharedPreferences prefs = WallpaperSettings.preferences(activity);
+        Field selector = MainActivity.class.getDeclaredField("selectorDialog");
+        selector.setAccessible(true);
+        instrumentation.runOnMainSync(() -> row(activity, title).performClick());
+        AlertDialog dialog = (AlertDialog) selector.get(activity);
+        instrumentation.runOnMainSync(() -> {
+            ListView choices = dialog.getListView();
+            View option = choices.getAdapter().getView(selection, null, choices);
+            assertTrue(choices.performItemClick(option, selection, selection));
+        });
+        instrumentation.waitForIdleSync();
+        assertEquals(selection, prefs.getInt(key, -1));
+        instrumentation.runOnMainSync(() -> {
+            instrumentation.callActivityOnPause(activity);
+            prefs.edit().putInt(key, restored).apply();
+            instrumentation.callActivityOnResume(activity);
+            assertTrue(row(activity, title).getContentDescription().toString().contains(expected));
+        });
+    }
+
     @Test public void resumedPickerAppliesSelectionAndRefreshesOtherSettings() throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();

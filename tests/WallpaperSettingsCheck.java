@@ -136,10 +136,15 @@ public final class WallpaperSettingsCheck {
         check(read(visualizer).canyonPreset == 3, "Clamp the preset to the selected group size");
         check(defaults.fps == 60 && defaults.resolutionPercent == 100 && defaults.mesh == 128,
                 "High resolution and 60 fps must be the defaults");
-        check(defaults.particleCount == 2000 && defaults.waveSpeedPercent == 100
+        check(defaults.particleCount == 2048 && defaults.waveSpeedPercent == 100
                 && defaults.wavePositionPercent == 40 && defaults.scrollStrengthPercent == 0
                 && defaults.panDistancePercent == 30 && defaults.brightnessPercent == 100,
                 "Unexpected motion or brightness defaults");
+        check(read(Map.of(WallpaperSettings.PARTICLES, 2000)).particleCount == 2048,
+                "The old sparkle maximum must upgrade to 2,048");
+        for (int count : new int[]{0, 500, 1000, 2048})
+            check(read(Map.of(WallpaperSettings.PARTICLES, count)).particleCount == count,
+                    "Sparkle selection changed on reload: " + count);
         check(defaults.colourMonth == WallpaperSettings.COLOUR_SYSTEM && defaults.timeMode == 0 && defaults.fxaa && defaults.panEnabled,
                 "System colour, clock, FXAA and scrolling must be enabled by default");
         check(defaults.navigationParticles, "Navigation particles must be enabled by default");
@@ -238,7 +243,7 @@ public final class WallpaperSettingsCheck {
         values.put("navigationParticles", "false");
         WallpaperSettings sanitized = read(values);
         check(sanitized.fps == 60 && sanitized.resolutionPercent == 100 && sanitized.mesh == 128
-                && sanitized.particleCount == 2000 && sanitized.fxaa && sanitized.panEnabled && sanitized.navigationParticles,
+                && sanitized.particleCount == 2048 && sanitized.fxaa && sanitized.panEnabled && sanitized.navigationParticles,
                 "Wrong stored types must use defaults without throwing");
         check(sanitized.waveSpeedPercent == 25 && sanitized.wavePositionPercent == 20
                 && sanitized.scrollStrengthPercent == 100 && sanitized.panDistancePercent == 0

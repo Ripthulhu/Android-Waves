@@ -8,12 +8,13 @@ in vec2 vUV;
 layout(location=0) out vec4 pixel;
 
 #include "displayColour.glsl"
+#include "homeLight.glsl"
 
 void main() {
     vec3 scene;
     if (uBackdropFrame.w > 0.) {
         vec2 uv = vUV + (vUV - .5) * uBackdropFrame.xy + vec2(uBackdropFrame.z, 0.);
-        scene = texture(uScene, uv).rgb * (uBackdropFrame.w - 1.);
+        scene = homeTone(texture(uScene, uv).rgb) * (uBackdropFrame.w - 1.);
     } else {
         scene = texture(uScene, vUV).rgb;
     }

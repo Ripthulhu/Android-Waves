@@ -809,7 +809,8 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                             int playing = playback.mode(selected, explicit ? WallpaperSettings.MUSIC_OFF : scene.visualizer,
                                     settings.shizukuAudio);
                             // Keep the outgoing layer reactive while the next scene loads and fades in.
-                            int audioMode = MusicPlayback.spectrumMode(playing, outgoing, playback.isPlaying(settings.shizukuAudio));
+                            int audioMode = MusicPlayback.spectrumMode(playing, outgoing,
+                                    playback.isPlaying(settings.shizukuAudio), canyonAudio.isListening());
                             canyonAudio.listenFor(audioMode, settings.shizukuAudio, settings.audioResponseBoost);
                             mode = explicit ? selected : playing;
                             if (WallpaperSettings.usesSpectrum(mode) || outgoing != WallpaperSettings.MUSIC_OFF) {
@@ -831,7 +832,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
                     configureWindow(music);
                     if (renderer == null) {
                         renderer = new WaveRenderer(ownerContext, scene, output, !tenBitWindow,
-                                disabledVisualizers, screensaverFade);
+                                disabledVisualizers, screensaverFade, this);
                         sizeChanged = settingsChanged = true;
                         systemColoursChanged = screensaverChanged = true;
                     }
@@ -908,7 +909,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
     }
 
     private boolean readRoomAudio(int selected, int outgoing, long frameTimeNs) {
-        int audioMode = MusicPlayback.spectrumMode(selected, outgoing, true);
+        int audioMode = MusicPlayback.spectrumMode(selected, outgoing);
         synchronized (microphone) {
             // A pause can arrive between checking scene ownership and starting capture.
             if (canRender() && !powerSaving && WallpaperSettings.usesSpectrum(audioMode)) {
@@ -982,6 +983,7 @@ final class WaveRenderHost implements SurfaceHolder.Callback2 {
             if (controller != null) stopController();
             stopAudio((!visible || !surfaceAvailable) && !destroyed && !powerSaving);
         }
+        renderer.trimInactiveVisualizers(microphone == null ? settings.musicVisualizer : roomVisualizer);
         renderer.drawFrame(animate ? timing.deltaSeconds(frameTimeNs) : 0,
                 owner && previousFrame != scene.frameStamp() ? scene.visualizerDelta : 0,
                 waitingForCanyonAudio ? null : spectrum);

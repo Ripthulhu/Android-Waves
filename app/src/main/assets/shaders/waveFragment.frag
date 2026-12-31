@@ -1,20 +1,20 @@
 #version 300 es
-// The Android compositor accepts linear coverage. The native shader writes
-// encoded light to an intermediate render target.
 precision mediump float;
 uniform highp sampler2D uWaveMaterial;
-uniform highp vec3 uWave, uWaveTintDelta;
-uniform float uMusicTint;
-uniform float uBrightness;
 in highp vec4 vLightParams;
 in mediump float vEdge;
 in highp float vSourceClipX;
 layout(location=0) out highp vec4 outColor;
 highp float waveLight(highp vec4 params) {
-  // The packed curves share a single level. Apply the interpolated edge
-  // taper before the original per-sheet limit at each sample.
   highp vec2 lut=textureLod(uWaveMaterial,params.zw,0.0).rg;
-  return clamp(dot(lut,params.xy)*vEdge,0.0,0.5);
+  return clamp(dot(lut,params.xy)*vEdge,0.0,1.0);
+}
+highp vec2 encodeLight(highp float light) {
+  // Evaluate the 4096-entry two-channel lookup at each subpixel before
+  // averaging. Keep the low bits separate across overlapping folds.
+  highp float v=min(floor(4096.0*light),4095.0)*(128.0/4095.0);
+  highp vec2 code=vec2(fract(v)*.25,min(floor(v)/64.0,1.0));
+  return floor(255.0*code)/255.0;
 }
 void main() {
   // Narrow highlights run across the sheet. Two Gauss samples along Y
@@ -28,22 +28,12 @@ void main() {
   if (abs(sourceX)>1.0) discard;
   // Both gradients follow the original 16:9 frame through pan, crop and edge fitting.
   highp float x=.5+.5*sourceX;
-  highp float light=0.5*(waveLight(vLightParams-offset)+waveLight(vLightParams+offset));
-  // The original 4096-step lookup packs light into 8-bit channels decoded
-  // with weights 1/2 and 1/32. Approximate the mean truncation loss at the
-  // first high-channel step (1/128), keeping black and peak unchanged.
+  highp float a=waveLight(vLightParams-offset), b=waveLight(vLightParams+offset);
+  highp vec2 encoded=.5*(encodeLight(a)+encodeLight(b));
+  // Preserve continuous coverage for FXAA and Purple's linear highlights.
+  // Weight the original horizontal coordinate so filtering respects the tint.
+  highp float light=.5*(min(a,.5)+min(b,.5));
   const highp float loss=1.0/255.0+1.0/4096.0+1.0/8160.0;
   light+=(light-0.5)*loss*smoothstep(3.0/512.0,5.0/512.0,light);
-  // Match the linear range of the ribbon lighting before the backdrop composite.
-  highp float coverage=3.4*light;
-  highp vec3 radiance=(uWave+uWaveTintDelta*x)*coverage;
-  if (uMusicTint>0.0) {
-    // Keep the light linear up to its measured encoding limit. The gain maps
-    // the ribbon into Android's linear scene, where bright folds feed bloom.
-    highp float musicLight=4.0*light;
-    vec3 tint=mix(vec3(1.0,5.0/6.0,11.0/12.0),vec3(5.0/12.0,0.0,5.0/12.0),x);
-    radiance=mix(radiance,tint*musicLight,uMusicTint);
-    coverage=mix(coverage,musicLight,uMusicTint);
-  }
-  outColor=vec4(radiance*uBrightness,coverage);
+  outColor=vec4(encoded,light*x,light);
 }

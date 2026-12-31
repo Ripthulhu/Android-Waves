@@ -235,6 +235,13 @@ public class MainActivity extends AppCompatActivity {
         refreshSettings();
     }
 
+    private SharedPreferences.Editor editSettings() {
+        // A row changed in place. Full screen or another picker can restore the
+        // original value before resume, making the old page snapshot misleading.
+        displayedPreferences = null;
+        return preferences.edit();
+    }
+
     private void refreshSettings() {
         // A picker writes back to its original row. Keep that row attached until dismissal.
         refreshAfterPicker = selectorDialog != null || colourDialog != null;
@@ -244,7 +251,8 @@ public class MainActivity extends AppCompatActivity {
                 && displayedAppTheme != AppCompatDelegate.getDefaultNightMode();
         boolean seasonChanged = page == Page.APPEARANCE
                 && displayedSeasonalColour != MonthlyPalette.seed(0, Calendar.getInstance());
-        if (themeChanged || seasonChanged || !preferences.getAll().equals(displayedPreferences)) {
+        if (themeChanged || seasonChanged || displayedPreferences == null
+                || !preferences.getAll().equals(displayedPreferences)) {
             showPage(page, scroll.getScrollY());
         } else if (page == Page.ADVANCED_AUDIO) {
             updateAdvancedAudioOptions();
@@ -553,7 +561,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout scene = group(content);
         LinearLayout choice = selector(scene, R.string.music_visualizer, 0, settings.musicVisualizer,
                 R.array.music_visualizers, WallpaperSettings.MUSIC_MODES, mode -> {
-                    preferences.edit().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode).apply();
+                    editSettings().putInt(WallpaperSettings.MUSIC_VISUALIZER, mode).apply();
                     updateMusicOptions();
                 });
         visualizerDescription = text(choice, 0, com.google.android.material.R.style.TextAppearance_Material3_BodySmall, 0);
@@ -691,7 +699,7 @@ public class MainActivity extends AppCompatActivity {
         selector(waves, R.string.wave_mesh, R.string.mesh_help,
                 WallpaperSettings.MESH, settings.mesh, R.array.mesh_sizes, new int[]{64, 128});
         selector(waves, R.string.sparkles, R.string.sparkles_help,
-                WallpaperSettings.PARTICLES, settings.particleCount, R.array.particle_counts, new int[]{0, 500, 1000, 2000});
+                WallpaperSettings.PARTICLES, settings.particleCount, R.array.particle_counts, WallpaperSettings.PARTICLE_COUNTS);
         toggle(waves, R.string.fxaa, R.string.fxaa_help, WallpaperSettings.FXAA, settings.fxaa);
     }
 
@@ -789,7 +797,7 @@ public class MainActivity extends AppCompatActivity {
                 values[i] = i;
             }
             selector(sceneOptions, R.string.music_variant, 0, settings.musicVariant(mode), labels, values,
-                    index -> preferences.edit().putInt(WallpaperSettings.variantKey(mode), index).apply());
+                    index -> editSettings().putInt(WallpaperSettings.variantKey(mode), index).apply());
         }
         boolean canyon = settings.musicVisualizer == WallpaperSettings.MUSIC_CANYON;
         if (canyon) action(setting(sceneOptions), R.string.canyon_browser,
@@ -913,7 +921,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void setShizukuAudio(boolean enabled) {
         pendingShizukuRequest = 0;
-        preferences.edit().putBoolean(WallpaperSettings.SHIZUKU_AUDIO, enabled).apply();
+        editSettings().putBoolean(WallpaperSettings.SHIZUKU_AUDIO, enabled).apply();
         updateAdvancedAudioOptions();
     }
 
@@ -1016,7 +1024,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout monthRow = selector(options, R.string.month, 0, month[0], months,
                 new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, value -> {
                     month[0] = value;
-                    preferences.edit().putInt(WallpaperSettings.COLOUR_MONTH, value)
+                    editSettings().putInt(WallpaperSettings.COLOUR_MONTH, value)
                             .putInt(WallpaperSettings.LAST_MONTH, value).apply();
                 });
         LinearLayout custom = column();
@@ -1045,7 +1053,7 @@ public class MainActivity extends AppCompatActivity {
         selector(parent, R.string.colour_mode, 0, selected, modes, getResources().getTextArray(R.array.colour_modes),
                 new int[]{0, WallpaperSettings.COLOUR_SYSTEM, -1, WallpaperSettings.COLOUR_CUSTOM},
                 mode -> {
-                    preferences.edit().putInt(WallpaperSettings.COLOUR_MONTH, mode == -1 ? month[0] : mode)
+                    editSettings().putInt(WallpaperSettings.COLOUR_MONTH, mode == -1 ? month[0] : mode)
                             .putInt(WallpaperSettings.LAST_MONTH, month[0]).apply();
                     show.accept(mode);
                 });
@@ -1067,7 +1075,7 @@ public class MainActivity extends AppCompatActivity {
 
     private LinearLayout selector(LinearLayout parent, int title, int help, String key, int selected, int labels, int[] values) {
         return selector(parent, title, help, selected, labels, values,
-                value -> preferences.edit().putInt(key, value).apply());
+                value -> editSettings().putInt(key, value).apply());
     }
 
     private LinearLayout selector(LinearLayout parent, int title, int help, int selected, int labels,
@@ -1160,7 +1168,7 @@ public class MainActivity extends AppCompatActivity {
         makeButton(row);
         IntConsumer apply = colour -> {
             current[0] = colour;
-            preferences.edit().putInt(key, colour).apply();
+            editSettings().putInt(key, colour).apply();
             swatch.setColor(colour);
             value.setText(hexColour(colour));
             describeSelector(row, title, 0, hexColour(colour));
@@ -1410,7 +1418,7 @@ public class MainActivity extends AppCompatActivity {
             if (!fromUser) return;
             if (brightness && WallpaperSettings.brightnessTouchChanges >= 0)
                 WallpaperSettings.brightnessTouchChanges++;
-            preferences.edit().putInt(key, amount).apply();
+            editSettings().putInt(key, amount).apply();
         });
         row.addView(slider, fullWidth());
         helper(row, help);
@@ -1431,7 +1439,7 @@ public class MainActivity extends AppCompatActivity {
         toggle.setChecked(selected);
         if (dependent != null) dependent.setVisibility(selected ? View.VISIBLE : View.GONE);
         toggle.setOnCheckedChangeListener((button, checked) -> {
-            preferences.edit().putBoolean(key, checked).apply();
+            editSettings().putBoolean(key, checked).apply();
             if (dependent != null) dependent.setVisibility(checked ? View.VISIBLE : View.GONE);
         });
         row.addView(toggle, fullWidth());

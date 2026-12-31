@@ -33,13 +33,7 @@ const particleCases = [
 ];
 for (const test of particleCases) {
   const wave = new Core.Wave(ref.wave, ref.settings);
-  const captured = ref.particles.length / 12, records = new Float32Array(4096 * 12);
-  records.set(ref.particles);
-  for (let i = captured; i < 4096; i++) {
-    records[i * 12 + 3] = Core.DEAD;
-    for (let k = 8; k < 12; k++) records[i * 12 + k] = ref.particles[(i % captured) * 12 + k];
-  }
-  const particles = new Core.Particles(records, new Core.Parameters(ref.particleParams));
+  const particles = new Core.Particles(ref.particles, new Core.Parameters(ref.particleParams));
   // Runtime host baseline excludes the captured worker's one-count sensor delta.
   particles.params.brownian = Math.fround(.22531099617481232);
   particles.emitter = new Core.Emitter(wave, particles, ref.basis, ref.viewProjection, Birth);

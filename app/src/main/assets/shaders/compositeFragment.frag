@@ -2,9 +2,10 @@
 // FXAA edge search adapted from three.js FXAAShader.js caddbf4cd84b62d7edf6b9fc937ca709afdfe915.
 // Copyright 2010-2025 three.js authors. MIT: licenses/THREE-FXAA-MIT.txt.
 // Native ES 3.00 and integration: lg-xmb contributors.
-// Keep the FXAA and colour math in mediump. Use highp for texture coordinates.
+// Keep FXAA in mediump. Use highp for texture coordinates and exposure.
 precision mediump float;
 precision mediump sampler2D;
+#include "homeLight.glsl"
 uniform sampler2D uScene;
 uniform sampler2D uBackdrop;
 uniform sampler2D uMusicBackdrop;
@@ -12,22 +13,29 @@ uniform highp sampler2D uHomeGlow;
 uniform bool uHomeGlowEnabled;
 uniform highp vec3 uBackdropCrop;
 uniform float uMusicMix;
-uniform sampler2D uAmbient;
-uniform bool uAmbientEnabled;
-uniform float uBackdropScale;
 uniform float uBrightness;
 uniform vec2 uIdleBrightness; // background, wave
 uniform highp vec2 uTexel;
 uniform float uSoftness;
 uniform bool uFilter;
+uniform bool uFixedWave;
 uniform bool uHdr;
 uniform vec3 uTuning;
 uniform highp vec2 uBand;
 uniform highp float uWaveSampleFit;
 in highp vec2 vUV;
 layout(location=0) out mediump vec4 outColor;
+float edgeLight(vec4 sheet) {
+  // On RGBA8 the packed Home light resolves faint folds lost in alpha.
+  // Keep the continuous signal on float targets and for Purple.
+  if(!uFixedWave) return sheet.a;
+  return mix(dot(sheet.rg,vec2(1./32.,.5)),sheet.a,uMusicMix);
+}
+float coverage(vec4 sheet) {
+  return min(edgeLight(sheet)*mix(3.4,4.0,uMusicMix),1.0);
+}
 float signalAt(highp vec2 uv) {
-  return min(texture(uScene,uv).a,1.0);
+  return coverage(texture(uScene,uv));
 }
 float stepSize(int i) {
   if(i==0) return 1.5;
@@ -46,11 +54,18 @@ highp float ribbonX(highp float u) {
   else src=(y+fit)/(a+2.0*fit);
   return .5+.5*sign(x)*src;
 }
+vec4 sheetSample(highp vec2 uv) {
+  // Match fixed-point accumulation before the softness taps mix adjacent
+  // folds. The independent Purple and AA signals retain their float range.
+  vec4 sheet=texture(uScene,uv);
+  sheet.rg=min(sheet.rg,1.);
+  return sheet;
+}
 vec4 ribbonSample(highp vec2 source, out highp vec2 uv) {
   uv=source;
-  vec4 center=texture(uScene,source);
+  vec4 center=sheetSample(source);
   if(!uFilter) return center;
-  float m=min(center.a,1.0);
+  float m=coverage(center);
   float n=signalAt(source+vec2(0.0,uTexel.y));
   float s=signalAt(source-vec2(0.0,uTexel.y));
   float e=signalAt(source+vec2(uTexel.x,0.0));
@@ -98,65 +113,47 @@ vec4 ribbonSample(highp vec2 source, out highp vec2 uv) {
   sub=smoothstep(0.0,1.0,clamp(sub,0.0,1.0));
   float blend=max(edgeBlend,sub*sub*uTuning.z);
   uv=source+normalStep*blend;
-  return texture(uScene,uv);
-}
-vec3 displayColour(vec3 rgb) {
-  return max(rgb,vec3(0.0))*uBrightness;
+  return sheetSample(uv);
 }
 void main() {
   highp vec2 backdropUV=vUV+(vUV-.5)*uBackdropCrop.xy+vec2(uBackdropCrop.z,0);
-  vec3 background;
-  if(uMusicMix==1.0) background=texture(uMusicBackdrop,backdropUV).rgb;
-  else {
-    background=texture(uBackdrop,backdropUV).rgb;
-    if(uMusicMix>0.0) background=mix(background,texture(uMusicBackdrop,backdropUV).rgb,uMusicMix);
-  }
-  bool extended=uBackdropScale>1.0;
-  vec2 ambient=vec2(1.0,0.0);
-  // Only over-range RGB controls need the undecorated cache representation.
-  // Ordinary palettes keep the one-read, already-decorated background path.
-  if(extended) {
-    background*=uBackdropScale;
-    ambient=texture(uAmbient,backdropUV).rg;
-  }
-  vec3 displayBackground=extended?clamp(background,0.0,1.0)*ambient.x+vec3(ambient.y):background;
   highp vec2 ribbonUV=vec2(ribbonX(vUV.x),vUV.y);
-  vec3 scene=uHomeGlowEnabled?texture(uHomeGlow,ribbonUV).rgb:vec3(0.0);
-  bool inBand=vUV.y>=uBand.x&&vUV.y<=uBand.y;
-  if(inBand) {
+  vec4 sheet=vec4(0.);
+  if(vUV.y>=uBand.x&&vUV.y<=uBand.y) {
     highp vec2 uv;
-    vec4 center=ribbonSample(ribbonUV,uv);
-    vec3 ribbon=center.rgb;
-    if(uSoftness>0.0&&center.a>0.0) {
+    sheet=ribbonSample(ribbonUV,uv);
+    if(uSoftness>0.0&&edgeLight(sheet)>0.0) {
       highp vec2 stepUV=uTexel*uSoftness;
-      vec3 neighbors=texture(uScene,uv+vec2(stepUV.x,0)).rgb+
-        texture(uScene,uv-vec2(stepUV.x,0)).rgb+texture(uScene,uv+vec2(0,stepUV.y)).rgb+
-        texture(uScene,uv-vec2(0,stepUV.y)).rgb;
-      ribbon=mix(ribbon,neighbors*0.25,clamp(uSoftness/3.0,0.0,0.65));
+      vec4 neighbors=sheetSample(uv+vec2(stepUV.x,0))+
+        sheetSample(uv-vec2(stepUV.x,0))+sheetSample(uv+vec2(0,stepUV.y))+
+        sheetSample(uv-vec2(0,stepUV.y));
+      sheet=mix(sheet,neighbors*0.25,clamp(uSoftness/3.0,0.0,0.65));
     }
-    scene+=ribbon;
   }
-  if((!extended||!inBand)&&all(equal(scene,vec3(0.0)))) {
-    outColor=vec4(displayColour(displayBackground*uIdleBrightness.x),1.0);
-    return;
+
+  // Expose the Home backdrop and its overlapping folds together. Crossfade
+  // finished colours so Purple never passes through Home's black cutoff.
+  highp vec3 base=vec3(0.), c=vec3(0.);
+  if(uMusicMix<1.) {
+    highp vec3 background=texture(uBackdrop,backdropUV).rgb;
+    base=homeTone(background);
+    c=any(greaterThan(sheet.rg,vec2(0.))) ? homeTone(background+homeRibbon(sheet)) : base;
   }
-  // Only wave-covered fragments need the cached transmission/halo. Recovering
-  // the undecorated base preserves the old tone-mapping order; darkening the
-  // background alone would make the wave and particles noticeably brighter.
-  if(!extended&&uAmbientEnabled) ambient=texture(uAmbient,backdropUV).rg;
-  vec3 base=extended?background:(background-vec3(ambient.y))/ambient.x;
-  vec3 c=base+scene;
-  // 0.9999 rounds to 1 in fp16; this representable knee keeps room nonzero.
-  float knee=min(0.9990234375,max(0.75,max(base.r,max(base.g,base.b))));
-  float peak=max(c.r,max(c.g,c.b));
+  if(uMusicMix>0.) {
+    vec3 purple=texture(uMusicBackdrop,backdropUV).rgb;
+    vec3 ribbon=vec3(1.,5./6.,11./12.)*sheet.a-vec3(7./12.,5./6.,.5)*sheet.b;
+    base=mix(base,purple,uMusicMix);
+    c=mix(c,purple+4.*uRibbon*ribbon,uMusicMix);
+  }
+  if(uHomeGlowEnabled) c+=texture(uHomeGlow,ribbonUV).rgb;
+  // Keep the hue-preserving SDR shoulder. HDR carries the full peak.
+  highp float knee=min(.9990234375,max(.75,max(base.r,max(base.g,base.b))));
+  highp float peak=max(c.r,max(c.g,c.b));
   if(!uHdr&&peak>knee) {
-    float room=1.0-knee;
-    c*=(knee+room*(1.0-exp(-(peak-knee)/room)))/max(peak,0.000001);
+    highp float room=1.-knee;
+    c*=(knee+room*(1.-exp(-(peak-knee)/room)))/peak;
   }
-  c=c*ambient.x+vec3(ambient.y);
-  // Separate the completed wave contribution from the decorated backdrop.
-  // Filtering and tone mapping stay unchanged; equal gains dim the original
-  // image exactly, and a zero wave gain leaves only the unoccluded backdrop.
-  c=c*uIdleBrightness.y+displayBackground*(uIdleBrightness.x-uIdleBrightness.y);
-  outColor=vec4(displayColour(c),1.0);
+  // Dim the finished wave independently of the unoccluded background.
+  c=c*uIdleBrightness.y+base*(uIdleBrightness.x-uIdleBrightness.y);
+  outColor=vec4(max(c,vec3(0.))*uBrightness,1.);
 }

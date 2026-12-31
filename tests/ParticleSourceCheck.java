@@ -25,12 +25,16 @@ public final class ParticleSourceCheck {
         // Desktop slot 1868 is the sole age-zero input. The original worker's
         // one-count accelerometer delta gives Brownian gain 0.239957869.
         ParticleSimulation particles = new ParticleSimulation(reference, new WaveSimulation(reference));
-        particles.limit = 2048;
+        assert particles.limit == 2048 && particles.instanceCount == 2025;
         particles.setPadSensors(0, 0, 0, 0, 1);
         particles.setPadSensors(0, 1f / 512, 0, 0, 1);
         particles.advanceWithWave(1, 1, null, 16_666_667, 16_666_667, 0);
         double[] state = (double[]) candidates("state").get(particles);
         assert particles.instanceCount == 2016;
+        // The entire post-worker stack from dead_indices.bin, including this tick's retirements.
+        int[] slots = (int[]) candidates("free").get(particles);
+        assert slots.length == 2048 && candidates("freeCount").getInt(particles) == 32;
+        assert Arrays.hashCode(Arrays.copyOf(slots, 32)) == 0x38f4518f : "Captured slot order changed";
         // Exact first surviving record and two lifetime scalars captured from
         // the worker. They differ from Java's default nearest float rounding.
         int[] first = {0xc116c344,0x3e27d654,0xc0136627,0x3f084d4d,0xbea5e1ad,0xbe795283,0x3f1f0c3d};
@@ -56,13 +60,13 @@ public final class ParticleSourceCheck {
     private static void birthHistory(JSONObject reference) throws Exception {
         WaveSimulation wave = new WaveSimulation(reference);
         ParticleSimulation particles = new ParticleSimulation(reference, wave);
-        particles.limit = ParticleSimulation.CAPACITY;
         Field count = candidates("previousCount"), freeCount = candidates("freeCount");
         Field counter = candidates("randomCounter"), trailX = candidates("trailX");
         Field trailY = candidates("trailY"), remaining = candidates("trailRemaining");
         var emit = ParticleSimulation.class.getDeclaredMethod("emit", int.class);
         emit.setAccessible(true);
         double[] state = (double[]) candidates("state").get(particles);
+        double[] recorded = state.clone();
         int[] free = (int[]) candidates("free").get(particles);
         int available = freeCount.getInt(particles);
         assert counter.getInt(particles) == 158514 && count.getInt(particles) == 0;
@@ -77,9 +81,9 @@ public final class ParticleSourceCheck {
             freeCount.setInt(particles, available);
             wave.advance(1f / 60);
             emit.invoke(particles, 1);
-            // Only temporary free slots were overwritten by these births.
+            // Replay births reuse slots from the original capture.
             for (int i = 0; i < 2048; i++) {
-                double age = state[i * 12 + 3], increment = state[i * 12 + 7];
+                double age = recorded[i * 12 + 3], increment = recorded[i * 12 + 7];
                 if (age < 0 || Math.round(age / increment) != tick) continue;
                 boolean found = false;
                 for (int j = freeCount.getInt(particles); j < available; j++)
@@ -161,10 +165,10 @@ public final class ParticleSourceCheck {
         subframes(reference, 144, 133, 0);
         subframes(reference, 60, 75, 1);
         subframes(reference, 30, 200, 0);
-        for (int limit : new int[]{500, 1000, 2000}) density(reference, limit);
+        for (int limit : new int[]{500, 1000}) density(reference, limit);
+        stockDensity(reference);
         WaveSimulation wave = new WaveSimulation(reference);
         ParticleSimulation particles = new ParticleSimulation(reference, wave);
-        particles.limit = ParticleSimulation.CAPACITY;
         Field countField = candidates("previousCount"), xyField = candidates("previousXY");
         double[] state = (double[]) candidates("state").get(particles);
         double[] dt = (double[]) candidates("dt").get(particles);
@@ -246,9 +250,27 @@ public final class ParticleSourceCheck {
         assert Arrays.equals(fixed.instances, smooth.instances) : "Subframes changed the next worker tick";
     }
 
+    private static void stockDensity(JSONObject reference) throws Exception {
+        // Leave one free slot. The trail fills it before the next batch arrives.
+        JSONObject fixture = new JSONObject(reference.toString());
+        JSONArray records = new JSONArray();
+        for (int i = 0; i < 2047; i++)
+            for (double component : new double[]{0, 0, -5, .5, 0, 0, 0, .001, 0, 0, 0, 1})
+                records.put(component);
+        fixture.put("particles", records);
+        for (int blend : new int[]{0, 1}) {
+            WaveSimulation wave = new WaveSimulation(fixture);
+            wave.setMusicBlend(blend);
+            ParticleSimulation particles = new ParticleSimulation(fixture, wave);
+            particles.advanceWithWave(2, 1, null, 0, 33_333_333, 0);
+            assert particles.instanceCount == 2048 : "Final sparkle slot unused";
+            particles.advanceWithWave(1, 1, null, 0, 16_666_667, 0);
+            assert particles.instanceCount == 2048 : "Batch exceeded stock density";
+        }
+    }
+
     private static void density(JSONObject reference, int limit) throws Exception {
         ParticleSimulation particles = new ParticleSimulation(reference, new WaveSimulation(reference));
-        particles.limit = ParticleSimulation.CAPACITY;
         particles.advanceWithWave(.5, 1, null, 0, 8_333_333, 0);
         float[] visible = Arrays.copyOf(particles.instances, limit * 8);
         float[] anchors = Arrays.copyOf(particles.birthHeights, limit);

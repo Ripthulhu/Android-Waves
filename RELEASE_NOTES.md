@@ -1,5 +1,5 @@
-# 1.0.3
+# 1.0.4
 
-- Added controller support in full screen and a Home screen shortcut.
-- Android 12 and newer can match system colours to the monthly Waves palette.
-- Smoother transitions, faster audio startup and refined lighting in Waves, Canyon and Gaia.
+- Smoother wave transitions and more accurate lighting and sparkles.
+- Fixed controller sensitivity and music playback detection.
+- Reduced memory use when switching visualizers.

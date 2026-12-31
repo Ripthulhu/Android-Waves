@@ -216,8 +216,6 @@ function checkWaveProjection(gl, program, target, shaders, material) {
     gl.uniform4fv(wave('uDerivative'), samples.flatMap(() => [-1, 1, 0, 0]));
     gl.uniform3f(wave('uMaterial'), 1, 0, .2/(step*step));
     gl.uniform2f(wave('uSceneScale'), 1, 1);
-    gl.uniform1f(wave('uBrightness'), 1);
-    gl.uniform3f(wave('uWave'), 1, 1, 1);
     const saved = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING), mesh = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh);
     for (const grid of [64, 128]) {
@@ -246,10 +244,11 @@ function checkWaveProjection(gl, program, target, shaders, material) {
                 const light = .2 * .5 * .5 * taper / (x*x+y*y+.25);
                 const lookup = Math.floor(light*4096) * (128/4095);
                 const low = Math.floor((lookup%1)*255/4), high = Math.floor(Math.floor(lookup)*255/64);
-                const expected = 3.4 * (low/32 + high/2) / 255;
+                const expected = (low/32 + high/2) / 255;
                 const rgba = new Float32Array(4);
                 gl.readPixels(px, py, 1, 1, gl.RGBA, gl.FLOAT, rgba);
-                if (!rgba.every(c => Math.abs(c-expected) < .005))
+                if (Math.abs(rgba[0]/32 + rgba[1]/2 - expected) > .0015 ||
+                        Math.abs(rgba[3]-expected) > .0015)
                     throw Error('Wave grid '+grid+' at '+[px,py]+' on '+w+'×360: '+rgba+' expected '+expected);
             }
         }
@@ -257,10 +256,6 @@ function checkWaveProjection(gl, program, target, shaders, material) {
     // Sample the original frame through the production projection. On the quarter-size
     // landscape Pixel, source x = .5 is 158.75 px from centre after edge fitting.
     const indexCount = gl.getBufferParameter(gl.ELEMENT_ARRAY_BUFFER, gl.BUFFER_SIZE) / Uint16Array.BYTES_PER_ELEMENT;
-    const left = [.847347,.846155,.846448], right = [.924870,.922603,.922933];
-    gl.uniform3fv(wave('uWave'), left);
-    gl.uniform3fv(wave('uWaveTintDelta'), right.map((c,i) => c-left[i]));
-    gl.uniform1f(wave('uBrightness'), .75);
     for (const [w,h,x,offset,pan] of [[640,360,.8,256,0], [162,360,.2,64,10], [748,336,.5,159,0]]) {
         const scale = 16/9*h/w;
         gl.viewport(0, 0, w, h);
@@ -268,21 +263,13 @@ function checkWaveProjection(gl, program, target, shaders, material) {
         gl.uniform1f(wave('uWaveEdgeFit'), Math.max(0, 1-scale));
         gl.uniform1f(wave('uPan'), (2*pan+1)/w);
         gl.uniform1f(wave('uLift'), 1/h);
-        for (const music of [0,.5,1]) {
-            gl.uniform1f(wave('uMusicTint'), music);
-            gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
-            gl.drawElements(gl.TRIANGLE_STRIP, indexCount, gl.UNSIGNED_SHORT, 0);
-            for (const sign of [-1,0,1]) {
-                const rgba = new Float32Array(4), t = (1 + sign*x)/2;
-                gl.readPixels(w/2+pan+sign*offset, h/2, 1, 1, gl.RGBA, gl.FLOAT, rgba);
-                const purple = [1-7*t/12, 5*(1-t)/6, 11/12-t/2];
-                // Divide by coverage to isolate tint from the sheet's varying lighting.
-                const homeGain = 3.4*(1-music), musicGain = 4*music;
-                const expected = left.map((l,i) => .75*(homeGain*(l*(1-t)+right[i]*t)
-                        + musicGain*purple[i])/(homeGain+musicGain));
-                if (!(rgba[3]>0) || !expected.every((c,i) => Math.abs(rgba[i]/rgba[3]-c)<.0015))
-                    throw Error('Wave tint '+[w,h,sign*x,music]+' returned '+rgba+', expected '+expected);
-            }
+        gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
+        gl.drawElements(gl.TRIANGLE_STRIP, indexCount, gl.UNSIGNED_SHORT, 0);
+        for (const sign of [-1,0,1]) {
+            const rgba = new Float32Array(4), t = (1 + sign*x)/2;
+            gl.readPixels(w/2+pan+sign*offset, h/2, 1, 1, gl.RGBA, gl.FLOAT, rgba);
+            if (!(rgba[3]>0) || Math.abs(rgba[2]/rgba[3]-t) > .0015)
+                throw Error('Wave tint coordinate '+[w,h,sign*x]+' returned '+rgba+', expected '+t);
         }
     }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, saved);
@@ -305,6 +292,8 @@ function checkHomeWaves(gl, program, target, shaders) {
     const wave = program(lightVertex, shaders['waveFragment.frag']);
     const width = 64, height = 32;
     const scene = target(width, height, gl.RGBA16F);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     const material = target(1, 1, gl.RGBA16F);
     gl.clearBufferfv(gl.COLOR, 0, [1, 1, 0, 1]);
     const read = (x, y) => {
@@ -312,16 +301,12 @@ function checkHomeWaves(gl, program, target, shaders) {
         gl.readPixels(x, y, 1, 1, gl.RGBA, gl.FLOAT, rgba);
         return rgba;
     };
-    function expectTint(label, rgb) {
-        const [r, g, b] = rgb;
-        if (!rgb.every(Number.isFinite) || Math.abs(g - .6 * r) > .002 || Math.abs(b - .3 * r) > .002) {
-            throw Error(label + ' changed the Home ribbon tint: ' + rgb);
-        }
+    function expectRGB(label, rgb, expected, tolerance=.002) {
+        if (!expected.every((c,i) => Math.abs(rgb[i]-c)<tolerance))
+            throw Error(label+' returned '+rgb+', expected '+expected);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, scene.framebuffer);
     gl.viewport(0, 0, width, height);
-    gl.uniform1f(wave('uBrightness'), 1);
-    gl.uniform3f(wave('uWave'), 1, .6, .3);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 14, width, 4);
     // Sample a quadratic highlight at its crest. The average over one
@@ -337,24 +322,29 @@ function checkHomeWaves(gl, program, target, shaders) {
     for (const span of [12, -12, 28, 96, 0]) {
         gl.uniform1f(wave('testSpan'), span);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
-        const coverage = read(32, 16)[3];
+        const coverage = 3.4*read(32, 16)[3];
         const expected = 3.4*.25*(Math.abs(span)>=28 ? 1 : 1-span*span/(12*64));
         if (!(Math.abs(coverage-expected)<.012))
             throw Error('Wave highlight span '+span+' returned '+coverage+', expected '+expected);
     }
     gl.bindTexture(gl.TEXTURE_2D, material.texture);
     gl.deleteTexture(ridge);
-    let previous = 0;
-    for (const light of [.085, .115, .145, .5]) {
+    for (const light of [.085, .115, .145, .75, .5]) {
         gl.uniform1f(wave('testLight'), light);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         const fold = read(32, 16);
-        expectTint('wave material', fold);
-        if (fold[0] <= previous + .015) {
-            throw Error('Home ribbon lost light variation at ' + light + ': ' + fold[0]);
-        }
-        previous = fold[0];
+        const v = Math.floor(4096*light)*128/4095;
+        const low = Math.floor((v%1)*255/4)/255;
+        const high = Math.min(1,Math.floor(Math.floor(v)*255/64)/255);
+        expectRGB('packed sheet '+light,fold,[low,high],.0006);
     }
+    // Two full sheets at the same pixel. Green must saturate before decoding,
+    // while the continuous signal used by Purple and FXAA remains independent.
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE,gl.ONE);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.disable(gl.BLEND);
+    expectRGB('overlapping sheets',read(32,16),[0,2,.5,1]);
     gl.disable(gl.SCISSOR_TEST);
     checkWaveProjection(gl, program, target, shaders, material.texture);
     gl.viewport(0, 0, width, height);
@@ -368,18 +358,19 @@ function checkHomeWaves(gl, program, target, shaders) {
     gl.clearBufferfv(gl.COLOR, 0, [.1, .06, .03, 1]);
     gl.disable(gl.SCISSOR_TEST);
     const backdrop = target(1, 1, gl.RGBA16F);
-    gl.clearBufferfv(gl.COLOR, 0, [.07, .042, .021, 1]);
+    gl.clearBufferfv(gl.COLOR, 0, [.5, .25, .125, 1]);
     const output = target(width, height, gl.RGBA16F);
     const composite = program(fullscreen, shaders['compositeFragment.frag']);
     for (const [unit, uniform, source] of [
-        [0, 'uScene', scene], [1, 'uBackdrop', backdrop], [4, 'uHomeGlow', glow],
+        [0, 'uScene', scene], [1, 'uBackdrop', backdrop], [3, 'uMusicBackdrop', backdrop], [4, 'uHomeGlow', glow],
     ]) {
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_2D, source.texture);
         gl.uniform1i(composite(uniform), unit);
     }
     gl.uniform1f(composite('uBrightness'), 1);
-    gl.uniform1f(composite('uBackdropScale'), 1);
+    gl.uniform1f(composite('uRibbon'), 1);
+    gl.uniform3f(composite('uHomeTone'),16*1.05/127,1/.899181**2,.738857);
     gl.uniform1f(composite('uSoftness'), 1.5);
     gl.uniform2f(composite('uTexel'), 1 / width, 1 / height);
     gl.uniform2f(composite('uBand'), .125, .875);
@@ -389,20 +380,94 @@ function checkHomeWaves(gl, program, target, shaders) {
     gl.uniform1i(composite('uHomeGlowEnabled'), 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const fold = read(32, 16), halo = read(32, 10), far = read(32, 5);
-    expectTint('Home ribbon composite', fold);
-    expectTint('Home ribbon glow', halo);
-    if (Math.abs(unlit[0] - .07) > .001 || fold[0] <= .9 || fold[0] > 1
-            || halo[0] <= unlit[0] + .02 || Math.abs(far[0] - unlit[0]) > .001) {
-        throw Error('Home ribbon lost its SDR highlights or local glow: ' + fold + ' / ' + halo + ' / ' + far);
-    }
+    // Daytime lookup sampled between texels, then additive bloom and the SDR shoulder.
+    expectRGB('day backdrop',unlit,[.498023,.206809,.067972]);
+    expectRGB('SDR overlap',fold,[.947115,.656894,.506166]);
+    expectRGB('local glow',halo,[.598023,.266809,.097972]);
+    expectRGB('distant backdrop',far,unlit);
 
     gl.uniform1i(composite('uHdr'), 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const hdrFold = read(32, 16);
-    expectTint('HDR ribbon composite', hdrFold);
-    if (hdrFold[0] <= 1) throw Error('Home ribbon lost its HDR highlight headroom: ' + hdrFold);
+    expectRGB('HDR overlap',hdrFold,[1.138334,.789518,.608359]);
+    gl.uniform1i(composite('uHomeGlowEnabled'), 0);
+    gl.uniform3f(composite('uHomeTone'),16*1.41/127,1/.999878**2,.699812);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    expectRGB('night backdrop',read(32,10),[.621791,.266471,.088822]);
+    const nightFold = read(32,16);
+    // The upper softness tap is half off this four-row sheet.
+    const energy = 4*(1-.5*.25*.5);
+    const purple = [.5+energy*17/24, .25+energy*5/12, .125+energy*2/3];
+    for (const music of [.5,1]) {
+        gl.uniform1f(composite('uMusicMix'),music);
+        gl.drawArrays(gl.TRIANGLES,0,3);
+        expectRGB('Home to Purple '+music,read(32,16),purple.map((c,i) =>
+            nightFold[i]*(1-music)+c*music),.004);
+    }
+    gl.uniform1f(composite('uMusicMix'),0);
+    gl.uniform3f(composite('uHomeTone'),0,1,.699812);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    expectRGB('system and custom colours',read(32,10),[.5,.25,.125]);
 
-    gl.uniform1i(composite('uHdr'), 0);
+    // At night a faint neutral sheet should lift red and green before blue.
+    // Use the fixed-point fallback, where the packed channels outresolve alpha.
+    gl.activeTexture(gl.TEXTURE0);
+    const fixed = target(width,height,gl.RGBA8);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.clearBufferfv(gl.COLOR,0,[0,20/255,5/255,10/255]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,backdrop.framebuffer);
+    gl.clearBufferfv(gl.COLOR,0,[.09,.055,.01,1]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,output.framebuffer);
+    gl.uniform3f(composite('uHomeTone'),16*1.41/127,1/.999878**2,.699812);
+    gl.uniform1i(composite('uHdr'),0);
+    gl.uniform1i(composite('uFixedWave'),1);
+    gl.uniform3f(composite('uTuning'),.0078125,.0833333,.75);
+    gl.uniform1i(composite('uFilter'),1);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    expectRGB('night cutoff',read(32,2),[10/255,0,0]);
+    expectRGB('night wave edge',read(32,16),[23/255,10/255,0]);
+
+    // Lookup entries 97 and 112 both round to alpha 6/255. Only packed
+    // Home light distinguishes this single-row crest from its neighbours.
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fixed.framebuffer);
+    gl.clearBufferfv(gl.COLOR,0,[2/255,11/255,0,6/255]);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0,16,width,1);
+    gl.clearBufferfv(gl.COLOR,0,[31/255,11/255,0,6/255]);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,backdrop.framebuffer);
+    gl.clearBufferfv(gl.COLOR,0,[0,0,0,1]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,output.framebuffer);
+    gl.uniform3f(composite('uHomeTone'),0,1,.699812);
+    gl.uniform1f(composite('uSoftness'),0);
+    const crest = fine => .847347*(fine/32+11/2)/255;
+    // FXAA smoothstep(2/3) squared, times the configured subpixel gain.
+    const shift = .75*(20/27)**2;
+    const filtered = crest(31-29*shift), purpleRed = 4*6/255;
+    for (const [fixedWave, filter, music, expected] of [
+        [1,1,0,filtered], [1,0,0,crest(31)], [0,1,0,crest(31)],
+        // Halfway to Purple the contrast has dropped below the AA threshold.
+        [1,1,.25,.75*filtered+.25*purpleRed], [1,1,.5,.5*(crest(31)+purpleRed)], [1,1,1,purpleRed]
+    ]) {
+        gl.uniform1i(composite('uFixedWave'),fixedWave);
+        gl.uniform1i(composite('uFilter'),filter);
+        gl.uniform1f(composite('uMusicMix'),music);
+        gl.drawArrays(gl.TRIANGLES,0,3);
+        expectRGB('crest AA '+[fixedWave,filter,music],read(32,16),[expected],.0004);
+    }
+    gl.uniform1i(composite('uFixedWave'),0);
+    gl.uniform1f(composite('uMusicMix'),0);
+    gl.uniform1f(composite('uSoftness'),1.5);
+    gl.bindTexture(gl.TEXTURE_2D,scene.texture);
+    gl.deleteTexture(fixed.texture);
+    gl.deleteFramebuffer(fixed.framebuffer);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,backdrop.framebuffer);
+    gl.clearBufferfv(gl.COLOR,0,[.5,.25,.125,1]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,output.framebuffer);
+
+    gl.uniform1i(composite('uHomeGlowEnabled'), 1);
+    gl.uniform3f(composite('uHomeTone'),16*1.05/127,1/.899181**2,.738857);
     gl.uniform2f(composite('uIdleBrightness'), .6, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     for (const y of [2, 10, 16]) {

@@ -80,7 +80,6 @@ public final class NavigationResponseCheck {
             JSONObject test = cases.getJSONObject(c);
             WaveSimulation wave = new WaveSimulation(reference);
             ParticleSimulation particles = new ParticleSimulation(reference, wave);
-            particles.limit = 4096;
             particles.setNavigationEnabled(true);
             float seconds = (float) test.getDouble("seconds");
             for (int frame = 0; frame < test.getInt("frames"); frame++) {

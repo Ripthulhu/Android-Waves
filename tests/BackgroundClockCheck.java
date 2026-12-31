@@ -12,6 +12,11 @@ public final class BackgroundClockCheck {
     private static void near(float actual, float expected, float tolerance) {
         if (!(Math.abs(actual - expected) <= tolerance)) throw new AssertionError(actual + " != " + expected);
     }
+    private static void lighting(BackgroundClock clock, float exposure, float white, float glareLevel) {
+        near(clock.waveExposure, exposure, 2e-7f);
+        near(clock.waveWhite, white, 2e-7f);
+        near(clock.waveGlareLevel, glareLevel, 2e-7f);
+    }
     private static void material(BackgroundClock clock, float fresnel, float brightness, float bias) {
         near(clock.waveFresnel(0), fresnel, .00002f);
         near(clock.waveBrightness(0), brightness, .00002f);
@@ -35,6 +40,7 @@ public final class BackgroundClockCheck {
         near(clock.particleOptics[0], .0464771f);
         near(clock.particleOptics[1], .201367f);
         material(clock, .638971f, .701917f, 1.86707f);
+        lighting(clock, 1.05f, .899181f, 1.10245f);
         assert clock.waveScaleY == 1.27579f && clock.waveScaleZ == 2.88782f;
         assert clock.waveTaper == -1.33509f && clock.wavePerturbation == .0998587f;
         assert clock.waveAngle == 18.1208f && clock.waveGlarePower == .557478f;
@@ -44,6 +50,7 @@ public final class BackgroundClockCheck {
         assert revision == clock.opticsRevision : "Stable optics need no new uniform upload";
         clock.update(time("2026-11-28T18:00:00Z"), UTC, 0, 0);
         material(clock, .501002f, 1.06f, 1.75802f);
+        lighting(clock, 1.2f, .999878f, 1.1f);
         assert clock.waveScaleY == 1.2f && clock.waveScaleZ == 3 && clock.waveTaper == -1.83395f;
         assert clock.waveAngle == 18.1208f && clock.waveGlarePower == .5f;
         // November's retained Home scene and September draw 1371 imply different
@@ -65,6 +72,7 @@ public final class BackgroundClockCheck {
         clock.update(time("2026-11-11T19:19:48Z"), UTC, 0, 2);
         near(clock.particleOptics[3], 4.09678f);
         material(clock, .52f, .9f, 1.75802f);
+        lighting(clock, 1.41f, .999878f, 1.33f);
         assert clock.waveAngle == 10 && clock.wavePerturbation == .1f;
         // Dawn has its own geometry and material. A quarter through either
         // four-hour ramp the smoothstep weight is 0.15625.
@@ -74,10 +82,14 @@ public final class BackgroundClockCheck {
         clock.update(time("2026-11-11T06:00:00Z"), UTC, 0, 0);
         near(clock.particleOptics[2], 12.0064f);
         material(clock, .463044f, 1.12108f, 1.86511f);
+        lighting(clock, 1.1f, .999878f, 1.5f);
         assert clock.waveScaleY == 1.27473f && clock.waveScaleZ == 2.88939f && clock.waveTaper == -1.34164f;
         clock.update(time("2026-11-11T08:00:00Z"), UTC, 0, 0);
         near(clock.waveBrightness(0), 1.12108f + (.701917f - 1.12108f) * .15625f, .00001f);
         near(clock.waveGlarePower, .5f + .057478f * .15625f, .00001f);
+        near(clock.waveExposure, 1.1f + (1.05f - 1.1f) * .15625f, 1e-6f);
+        near(clock.waveWhite, .999878f + (.899181f - .999878f) * .15625f, 1e-6f);
+        near(clock.waveGlareLevel, 1.5f + (1.10245f - 1.5f) * .15625f, 1e-6f);
 
         clock.update(time("2026-03-01T00:30:00Z"), TimeZone.getTimeZone("America/New_York"), 0, 0);
         assert clock.layers[0] == 1 : "Season follows the local date, not UTC";
@@ -146,5 +158,18 @@ public final class BackgroundClockCheck {
         assert !clock.sampleProfile(500) && clock.waveBrightness(0) == .701917f;
         clock.update(dusk + 9000, UTC, 0, 0);
         assert !clock.sampleProfile(100) : "Resume must display the new profile immediately";
+
+        // All three HDR.mnu values change on the dawn-to-day ramp. At 09:00
+        // they reach the midpoint, before the renderer squares white and glare.
+        long morning = time("2026-11-28T09:00:00Z");
+        clock.update(morning - 1000, UTC, 0, 0);
+        float exposure = clock.waveExposure, white = clock.waveWhite, glare = clock.waveGlareLevel;
+        clock.update(morning, UTC, 0, 0, true);
+        lighting(clock, exposure, white, glare);
+        clock.sampleProfile(250);
+        lighting(clock, exposure + .15625f * (1.075f - exposure),
+                white + .15625f * (.9495295f - white), glare + .15625f * (1.301225f - glare));
+        clock.sampleProfile(1000);
+        lighting(clock, 1.075f, .9495295f, 1.301225f);
     }
 }

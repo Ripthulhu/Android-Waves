@@ -292,8 +292,12 @@ final class AddonGlare {
         return scene;
     }
 
+    boolean hasTargets() { return width != 0; }
+
     void release() {
+        if (!hasTargets()) return;
         normal.release();
         rotated.release();
+        width = height = 0;
     }
 }

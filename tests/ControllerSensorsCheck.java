@@ -61,6 +61,7 @@ public final class ControllerSensorsCheck {
         assert replacement.samples(now + 1, null).sample(now + 1);
         assert replacement.samples(now, null).y < -.2f && replacement.samples(now, null).x == 1f / 512;
         simultaneous();
+        phoneStrength();
         System.out.println("Controller sensor checks passed");
     }
 
@@ -107,5 +108,26 @@ public final class ControllerSensorsCheck {
         assert pad.samples(t, null) == single;
         assert pad.samples(t, phone) != both;
         assert pad.samples(t + 500_000_001L, phone) == null;
+    }
+
+    private static void phoneStrength() {
+        long t = 1_000_000_000L, tick = 16_666_667L;
+        ControllerSensors.Stream pad = new ControllerSensors.Stream(true);
+        pad.packet(Sensor.TYPE_ACCELEROMETER, 0, G, 0, t);
+        PadSamples phone = new PadSamples();
+        phone.start(0, t);
+        phone.acceleration(0, 0, G, t);
+        assert phone.workerStrength(.25f) == .25f && pad.samples(t, null).workerStrength(.25f) == 1;
+        PadSamples both = pad.samples(t, phone);
+        assert both.workerStrength(.25f) == 1 && both.sample(t);
+        float x = both.x, yaw = (float) Math.PI / 2;
+        phone.acceleration(-G, 0, G, t += tick);
+        phone.gyro(yaw, t);
+        assert both.sample(t) && both.x == x + 113f/2048 && both.g == (1 + 123 * .25f)/512;
+        // Half a g on the controller wins over a full g on the phone at 25%.
+        phone.acceleration(0, 0, G, t += tick);
+        pad.packet(Sensor.TYPE_ACCELEROMETER, -.5f*G, G, 0, t);
+        pad.packet(Sensor.TYPE_GYROSCOPE, 0, -yaw, 0, t);
+        assert both.sample(t) && both.x == x + 113f/2048 + 56f/512 && both.g < 0;
     }
 }

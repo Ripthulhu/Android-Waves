@@ -23,7 +23,7 @@ public final class MusicPlaybackCheck {
         boolean media = MusicPlayback.isPlaybackMedia(USAGE_MEDIA, CONTENT_TYPE_MOVIE);
         for (int target : new int[]{WallpaperSettings.MUSIC_GAIA, WallpaperSettings.MUSIC_WAVE}) {
             assert MusicPlayback.playbackMode(target, canyon, media, 1000) == target;
-            assert MusicPlayback.spectrumMode(target, off, media) == off;
+            assert MusicPlayback.spectrumMode(target, off, media, false) == off;
         }
         for (int mode : WallpaperSettings.MUSIC_MODES) {
             assert MusicPlayback.needsPlayback(mode, false, off) == (mode != off);
@@ -33,11 +33,23 @@ public final class MusicPlaybackCheck {
                 for (int target : new int[]{off, WallpaperSettings.MUSIC_WAVE, WallpaperSettings.MUSIC_GAIA}) {
                     assert MusicPlayback.needsPlayback(target, true, mode);
                     assert MusicPlayback.needsPlayback(target, false, mode);
-                    assert MusicPlayback.spectrumMode(target, mode, true) == mode;
-                    assert MusicPlayback.spectrumMode(target, mode, false) == off;
-                    assert MusicPlayback.spectrumMode(target, off, true) == off;
+                    assert MusicPlayback.spectrumMode(target, mode) == mode; // Room mic during a fade.
+                    for (boolean capturing : new boolean[]{true, false}) {
+                        assert MusicPlayback.spectrumMode(target, mode, true, capturing) == mode;
+                        assert MusicPlayback.spectrumMode(target, mode, false, capturing) == off;
+                        assert MusicPlayback.spectrumMode(target, off, true, capturing) == off;
+                    }
                 }
-                assert MusicPlayback.spectrumMode(mode, off, true) == mode;
+                assert MusicPlayback.spectrumMode(mode, off) == mode;
+                assert MusicPlayback.spectrumMode(mode, off, true, false) == mode;
+                // Inherit the full-screen scene on a quiet Home screen, or bridge
+                // a gap in playback with the same reader until grace expires.
+                for (int quietMs : new int[]{0, 100, 249, 250}) {
+                    int retained = MusicPlayback.playbackMode(mode, mode, false, quietMs);
+                    assert MusicPlayback.spectrumMode(retained, mode, false, false) == off;
+                    assert MusicPlayback.spectrumMode(retained, mode, false, true) == (quietMs < 250 ? mode : off);
+                    assert MusicPlayback.spectrumMode(retained, mode, true, false) == mode;
+                }
             }
         }
         assert MusicPlayback.playbackMode(canyon, off, false, 0) == off;

@@ -13,12 +13,29 @@ final class PadSamples {
     float x, y, z, g;
     private final PadSamples controller;
     final PadSamples phone;
+    private final boolean phoneOnly;
+    private float phoneStrength = 1;
 
-    PadSamples() { this(null, null); }
+    PadSamples() { this(true); }
+
+    static PadSamples forController() { return new PadSamples(false); }
+
+    private PadSamples(boolean phoneOnly) {
+        this.phoneOnly = phoneOnly;
+        controller = phone = null;
+    }
 
     PadSamples(PadSamples controller, PadSamples phone) {
         this.controller = controller;
         this.phone = phone;
+        phoneOnly = false;
+    }
+
+    // Keep the original gain after shake detection for the phone alone. In a
+    // mixed stream scale only phone motion before choosing the stronger input.
+    float workerStrength(float phoneStrength) {
+        this.phoneStrength = phoneStrength;
+        return phoneOnly ? phoneStrength : 1;
     }
 
     void start(int rotation, long started) {
@@ -103,7 +120,9 @@ final class PadSamples {
                 cx = controller.x - cx; cy = controller.y - cy; cz = controller.z - cz;
             } else cx = cy = cz = 0;
             if (phoneLive && hadPhone) {
-                px = phone.x - px; py = phone.y - py; pz = phone.z - pz;
+                px = (phone.x - px) * phoneStrength;
+                py = (phone.y - py) * phoneStrength;
+                pz = (phone.z - pz) * phoneStrength;
             } else px = py = pz = 0;
             if (cx * cx + cy * cy + cz * cz >= px * px + py * py + pz * pz) {
                 x += cx; y += cy; z += cz;
@@ -115,7 +134,7 @@ final class PadSamples {
         // cancelling opposite turns smoothly instead of flipping between them.
         float zero = channel(0);
         float cg = padLive ? controller.g - zero : 0;
-        float pg = phoneLive ? phone.g - zero : 0;
+        float pg = phoneLive ? (phone.g - zero) * phoneStrength : 0;
         g = zero + Math.max(0, Math.max(cg, pg)) + Math.min(0, Math.min(cg, pg));
         return true;
     }

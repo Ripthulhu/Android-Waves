@@ -39,7 +39,6 @@ final class GaiaRenderer {
         if (extensions != null && extensions.contains("GL_EXT_texture_filter_anisotropic"))
             glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, maximum, 0);
         anisotropy = Math.min(4f, maximum[0]);
-        glGenTextures(maps.length, maps, 0);
     }
 
     boolean ready() { return nextMap == maps.length; }
@@ -56,6 +55,7 @@ final class GaiaRenderer {
         if (ready()) return;
         GaiaMaps available = inheritedFrame ? textures.join() : textures.getNow(null);
         if (available == null) return;
+        if (maps[0] == 0) glGenTextures(maps.length, maps, 0);
         long deadline = uploadBudgetNs > 0 ? System.nanoTime() + uploadBudgetNs : 0;
         do { uploadNext(available.maps[nextMap], deadline, stripBytes); } while (inheritedFrame && !ready());
     }
@@ -184,9 +184,16 @@ final class GaiaRenderer {
         cameraProgram.i("uFollowSun", shot.followSun() ? 1 : 0);
     }
 
-    void release() {
+    // Keep the linked program and file-backed levels. A cancelled strip upload must restart at mip zero.
+    void discardMaps() {
+        if (maps[0] == 0) return;
         glDeleteTextures(maps.length, maps, 0);
         java.util.Arrays.fill(maps, 0);
+        nextMap = levelIndex = row = 0;
+    }
+
+    void release() {
+        discardMaps();
         program = null;
     }
 }

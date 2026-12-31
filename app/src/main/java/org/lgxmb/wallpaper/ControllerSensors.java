@@ -97,7 +97,7 @@ final class ControllerSensors {
     // change the replacement's resting pose or inject an old shake.
     static final class Stream implements SensorEventListener {
         final PhoneMotion tilt = new PhoneMotion(true);
-        private final PadSamples pad = new PadSamples();
+        private final PadSamples pad = PadSamples.forController();
         private PadSamples combined;
         private final boolean sony;
         private boolean yUp;

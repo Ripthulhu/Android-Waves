@@ -195,5 +195,5 @@
     <string-array name="frame_rates"><item>30 fps</item><item>60 fps</item><item>Up to 120 fps</item></string-array>
     <string-array name="resolutions"><item>50%</item><item>75%</item><item>100%</item></string-array>
     <string-array name="mesh_sizes"><item>64 × 64</item><item>128 × 128</item></string-array>
-    <string-array name="particle_counts"><item>Off</item><item>500</item><item>1,000</item><item>2,000</item></string-array>
+    <string-array name="particle_counts"><item>Off</item><item>500</item><item>1,000</item><item>2,048</item></string-array>
 </resources>

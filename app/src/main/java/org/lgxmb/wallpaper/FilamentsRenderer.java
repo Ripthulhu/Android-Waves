@@ -36,6 +36,7 @@ final class FilamentsRenderer implements MusicEffect {
         backdrop.f2("uSize", destination.width, destination.height);
         backdrop.f("uLight", backgroundLight);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (strandLight <= 0) return;
 
         strands.use();
         strands.f2("uSize", destination.width, destination.height);

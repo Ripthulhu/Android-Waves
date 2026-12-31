@@ -16,16 +16,22 @@ import static org.lgxmb.wallpaper.WaveSimulation.bits;
 
 /** Recovered particle motion, sheet emitter and optional navigation response. */
 public final class ParticleSimulation {
-    public static final int CAPACITY = 4096;
+    public static final int CAPACITY = WallpaperSettings.MAX_PARTICLES;
+    // First 23 entries of the 3.01 worker's dead_indices.bin, before tick one
+    // retires nine more. Slot order determines which record gets each RNG draw.
+    private static final int[] CAPTURED_FREE = {
+        401, 622, 732, 1383, 1403, 123, 160, 362, 828, 1216, 1251, 107,
+        226, 1255, 1606, 1662, 1672, 111, 157, 398, 438, 604, 1683
+    };
     public final float[] instances = new float[CAPACITY * 8];
     // Render-only anchors: portrait presentation must not alter worker physics.
     public final float[] birthHeights = new float[CAPACITY];
     private final float[] birthY = new float[CAPACITY];
-    public int instanceCount, revision, limit = 2000;
+    public int instanceCount, revision, limit = CAPACITY;
     private int packedRevision = -1;
     private double packedFraction;
     private static final double DEAD = -666, AGE_LIMIT = (float)0.9999899864196777;
-    private final double[] state = new double[CAPACITY * 12];
+    private final double[] state;
     private final float[] nextSpin = new float[CAPACITY * 4];
     private boolean spinReady;
     private final double[] force, drag, minimum, maximum, pivot, rotation, extra, dt, inverse = new double[3];
@@ -61,10 +67,10 @@ public final class ParticleSimulation {
     public ParticleSimulation(JSONObject reference, WaveSimulation wave) throws JSONException {
         this.wave = wave;
         JSONArray records = reference.getJSONArray("particles");
-        if (records.length() == 0 || records.length()%12 != 0 || records.length() > state.length)
+        if (records.length() == 0 || records.length()%12 != 0 || records.length() > CAPACITY * 12)
             throw new JSONException("Invalid particle records");
         double[] seed = WaveSimulation.array(records, records.length());
-        System.arraycopy(seed,0,state,0,seed.length);
+        state = seed.length == CAPACITY * 12 ? seed : Arrays.copyOf(seed, CAPACITY * 12);
         int captured = seed.length/12;
         // Captured particles have no recovered birth history. Anchor them at
         // their initial positions, so the portrait mapping adds no initial jump.
@@ -74,6 +80,7 @@ public final class ParticleSimulation {
             System.arraycopy(seed,(i%captured)*12+8,state,i*12+8,4);
         }
         for (int i=0;i<CAPACITY;i++) if (state[i*12+3]==DEAD) free[freeCount++]=i;
+        restoreFreeOrder();
         JSONArray raw = reference.getJSONArray("particleParams");
         if (raw.length()!=2304) throw new JSONException("Invalid particle parameter block");
         byte[] bytes = new byte[raw.length()];
@@ -103,6 +110,11 @@ public final class ParticleSimulation {
         for (int r=0;r<4;r++) for (int q=0;q<4;q++) transposed[r*4+q]=view[q*4+r];
         toWorld=invert4(transposed);
         pack();
+    }
+    private void restoreFreeOrder() {
+        if (freeCount != CAPTURED_FREE.length) return;
+        for (int slot : CAPTURED_FREE) if (state[slot * 12 + 3] != DEAD) return;
+        System.arraycopy(CAPTURED_FREE, 0, free, 0, freeCount);
     }
     private static double[] read(ByteBuffer buffer,int offset,int count) {
         double[] values=new double[count];
@@ -487,7 +499,7 @@ public final class ParticleSimulation {
         double variance=madd(random(),0.282567,1);
         double launchSpeed=f(Math.max(f(0.15064),f(Math.sqrt(f(speed*f(wave.intro.launch*variance))))));
         double ageIncrement=f(Math.max(f(0.001),f(f(0.00285223)*madd(random(),0.493003,1))));
-        if (freeCount==0 || CAPACITY-freeCount>=Math.max(0,Math.min(CAPACITY,limit))) return;
+        if (freeCount==0 || CAPACITY-freeCount>=limit) return;
         int slot=free[--freeCount], at=slot*12;
         birthY[slot]=(float)sampled[1];
         Arrays.fill(state,at,at+8,0);

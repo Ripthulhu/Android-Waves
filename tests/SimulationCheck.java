@@ -16,9 +16,12 @@ public final class SimulationCheck {
             if (test.has("program")) ref.getJSONObject("wave").put("program",test.getInt("program"));
             if (test.has("clock")) ref.getJSONObject("wave").put("clock",test.getDouble("clock"));
             WaveSimulation wave=new WaveSimulation(ref);
-            ParticleSimulation particles=new ParticleSimulation(ref,wave);particles.limit=4096;
+            ParticleSimulation particles=new ParticleSimulation(ref,wave);
+            JSONObject checkpoints=test.optJSONObject("checkpoints");
             for (int i=0;i<test.getInt("frames");i++) {
                 float seconds=(float)test.getDouble("seconds");wave.advance(seconds);particles.advance(seconds);
+                if (checkpoints!=null && checkpoints.has(String.valueOf(i+1)))
+                    compare(wave.controls,wave.controls.length,checkpoints.getJSONArray(String.valueOf(i+1)),.000001,"wrap tick "+(i+1));
             }
             double error=compare(wave.controls,wave.controls.length,test.getJSONArray("controls"),0.000001,"wave");
             if (particles.instanceCount!=test.getInt("particleCount")) throw new AssertionError("Particle count differs in "+test.getString("name")+": "+particles.instanceCount+" != "+test.getInt("particleCount"));

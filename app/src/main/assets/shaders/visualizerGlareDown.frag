@@ -8,36 +8,47 @@ uniform ivec2 uSeedSize;
 uniform vec2 uBoxSize;
 uniform vec2 uKnee;
 uniform vec2 uWaveBand;
-uniform bool uSparseWave;
-uniform highp sampler2D uBackdrop, uMusicBackdrop;
-uniform vec4 uBackdropParams; // horizontal crop, pan offset, music mix, relative background brightness
+uniform bool uHome;
+uniform highp sampler2D uBackdrop;
+uniform vec3 uBackdropParams; // horizontal crop, pan offset, relative background brightness
 in vec2 vUV;
 out vec4 pixel;
 
-vec4 brightPart(vec4 colour) {
-    float peak = max(colour.r, max(colour.g, colour.b));
-    float opacity = clamp(colour.a, 0., 1.);
-    // Purple supplies straight composite colour. The bare Home ribbon is already premultiplied.
-    vec3 light = uSparseWave ? colour.rgb : colour.rgb * opacity;
-    // Purple's composite already carries HDR energy. Normalize its linear
-    // threshold ramp at diffuse white so highlights are not amplified twice.
-    float weight = uSparseWave ? smoothstep(uKnee.x, uKnee.y, peak)
-            : clamp((peak - uKnee.x) / (uKnee.y - uKnee.x), 0., 1.);
-    return vec4(light, opacity) * weight;
+#include "homeLight.glsl"
+
+vec3 homeSeed(vec3 light) {
+    vec3 rgb = homeTone(light);
+    float mask;
+    if (uHomeTone.x > 0.) {
+        // The glare table stores the larger of blue and max(red, green)
+        // at each corner. Both coordinates matter when they share a cell.
+        vec3 index = homeIndex(light);
+        float rg = max(index.r, index.g);
+        float top = max(rg, index.b), low = floor(top);
+        float blend = mix(fract(top), 1., max(0., min(rg, index.b) - low));
+        vec2 x = (low + vec2(0., 1.)) * uHomeTone.x;
+        vec2 y = x * (1. + x * uHomeTone.y) / (1. + x);
+        vec2 weight = (y - uHomeTone.z) * max(y, 1.);
+        mask = mix(weight.x, weight.y, blend);
+    } else {
+        float peak = max(rgb.r, max(rgb.g, rgb.b));
+        mask = (peak - uHomeTone.z) * max(peak, 1.);
+    }
+    return min(rgb, 1.) * clamp(mask, 0., 8.);
 }
 
-vec4 seedColour(vec4 light) {
-    if (uSparseWave && light.a > 0.) {
-        // Only the covered fraction of the background contributes to the Home seed.
-        float x = vUV.x - .5;
-        if (uWaveEdgeFit > 0.) x = mix(x, .5 * waveEdge(2. * x), uWaveEdgeFit);
-        vec2 uv = vec2(x * uBackdropParams.x + .5 + uBackdropParams.y, vUV.y);
-        vec3 base = textureLod(uBackdrop, uv, 0.).rgb;
-        if (uBackdropParams.z > 0.)
-            base = mix(base, textureLod(uMusicBackdrop, uv, 0.).rgb, uBackdropParams.z);
-        light.rgb += base * (light.a * uBackdropParams.w);
-    }
-    return vec4(light.rgb, 1.);
+vec3 brightPart(vec4 colour, vec3 base) {
+    if (uHome) return homeSeed(base + homeRibbon(colour));
+    // Purple already carries HDR energy. Normalize its threshold at diffuse white.
+    float peak = max(colour.r, max(colour.g, colour.b));
+    float weight = clamp((peak - uKnee.x) / (uKnee.y - uKnee.x), 0., 1.);
+    return colour.rgb * (clamp(colour.a, 0., 1.) * weight);
+}
+
+vec4 seedColour(vec3 light, vec3 backdropSeed) {
+    // The user's own palette should only receive the extra light from the wave.
+    if (uHome && uHomeTone.x == 0.) light = max(light - backdropSeed, 0.);
+    return vec4(light, 1.);
 }
 
 // Combine two adjoining texels in one bilinear sample, including their fractional edge coverage.
@@ -49,45 +60,67 @@ vec2 boxPair(float start, float lo, float hi) {
 
 void main() {
     if (uSeedSize.x > 0) {
-        // Home's bare ribbon target was cleared to black. Purple Wave already includes the backdrop.
+        vec3 base = vec3(0.), backdropSeed = vec3(0.);
+        float darkRoom = 0.;
+        if (uHome) {
+            // The background varies slowly. Read it once per reduction footprint.
+            float x = vUV.x - .5;
+            if (uWaveEdgeFit > 0.) x = mix(x, .5 * waveEdge(2. * x), uWaveEdgeFit);
+            vec2 uv = vec2(x * uBackdropParams.x + .5 + uBackdropParams.y, vUV.y);
+            base = textureLod(uBackdrop, uv, 0.).rgb * uBackdropParams.z;
+            // Bound even the upper corner of the tone table. A dark block
+            // cannot reach the threshold, even if all its light is one glint.
+            float limit = uHomeTone.x > 0. ? (uHomeTone.z / (uHomeTone.x * uHomeTone.y) - .5) / 8.
+                                          : uHomeTone.z;
+            darkRoom = limit - max(base.r, max(base.g, base.b));
+            if (darkRoom > .53125 * uRibbon) {
+                pixel = vec4(0., 0., 0., 1.);
+                return;
+            }
+            backdropSeed = homeSeed(base);
+        }
         float margin = 1. / float(uSeedSize.y);
         if (uWaveBand.y > 0. && (vUV.y < uWaveBand.x - margin || vUV.y > uWaveBand.y + margin)) {
-            pixel = vec4(uSparseWave ? vec3(0.) : brightPart(textureLod(uSource, vUV, 0.)).rgb, 1.);
+            pixel = uHome ? seedColour(backdropSeed, backdropSeed)
+                          : vec4(brightPart(textureLod(uSource, vUV, 0.), base), 1.);
             return;
         }
-        // Extract bright source texels before averaging, so even a moving one-pixel glint survives.
+        // Extract before averaging so even a moving one-pixel glint survives.
         ivec2 size = textureSize(uSource, 0), dst = ivec2(gl_FragCoord.xy);
+        vec3 sum = vec3(0.);
         if (all(equal(size, 4 * uSeedSize))) {
-            vec4 sum = vec4(0.);
             vec2 texel = 1. / vec2(size);
             for (int y = 0; y < 4; y += 2) {
                 for (int x = 0; x < 4; x += 2) {
                     ivec2 p = 4 * dst + ivec2(x,y);
-                    if (uSparseWave) {
-                        // The bare wave texture is mostly black. Its 2x2 sum bounds every highlight.
-                        vec3 avg = textureLod(uSource, (vec2(p) + 1.) * texel, 0.).rgb;
-                        if (4. * max(avg.r, max(avg.g, avg.b)) <= uKnee.x) continue;
+                    if (uHome) {
+                        vec2 avg = textureLod(uSource, (vec2(p) + 1.) * texel, 0.).rg;
+                        float bound = dot(avg, vec2(.125, 2.)) * uRibbon;
+                        if (bound <= darkRoom) continue;
+                        if (bound == 0.) {
+                            sum += 4. * backdropSeed;
+                            continue;
+                        }
                     }
-                    sum += brightPart(texelFetch(uSource,p,0))
-                         + brightPart(texelFetchOffset(uSource,p,0,ivec2(1,0)))
-                         + brightPart(texelFetchOffset(uSource,p,0,ivec2(0,1)))
-                         + brightPart(texelFetchOffset(uSource,p,0,ivec2(1,1)));
+                    sum += brightPart(texelFetch(uSource,p,0), base)
+                         + brightPart(texelFetchOffset(uSource,p,0,ivec2(1,0)), base)
+                         + brightPart(texelFetchOffset(uSource,p,0,ivec2(0,1)), base)
+                         + brightPart(texelFetchOffset(uSource,p,0,ivec2(1,1)), base);
                 }
             }
-            pixel = seedColour(sum * .0625);
+            pixel = seedColour(sum * .0625, backdropSeed);
             return;
         }
         vec2 footprint = vec2(size) / vec2(uSeedSize);
         vec2 lo = vec2(dst) * footprint, hi = min(lo + footprint, vec2(size));
-        vec4 sum = vec4(0.);
         for (int y = int(lo.y); float(y) < hi.y; y++) {
             float wy = min(float(y+1),hi.y) - max(float(y),lo.y);
             for (int x = int(lo.x); float(x) < hi.x; x++) {
                 float wx = min(float(x+1),hi.x) - max(float(x),lo.x);
-                sum += brightPart(texelFetch(uSource,ivec2(x,y),0)) * (wx * wy);
+                sum += brightPart(texelFetch(uSource,ivec2(x,y),0), base) * (wx * wy);
             }
         }
-        pixel = seedColour(sum / (footprint.x * footprint.y));
+        pixel = seedColour(sum / (footprint.x * footprint.y), backdropSeed);
         return;
     }
     if (uBoxSize.x > 0.) {

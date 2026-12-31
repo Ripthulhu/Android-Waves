@@ -83,6 +83,8 @@ final class CanyonAudio {
         return false;
     }
 
+    boolean isListening() { return capture != null; }
+
     MusicSnapshots history() { return capture != null ? capture.history : null; }
 
     private static final class Capture extends HandlerThread {

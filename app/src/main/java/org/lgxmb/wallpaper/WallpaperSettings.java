@@ -11,6 +11,8 @@ public final class WallpaperSettings {
     public static final String RESOLUTION = "resolutionPercent";
     public static final String MESH = "mesh";
     public static final String PARTICLES = "particleCount";
+    static final int MAX_PARTICLES = 2048;
+    static final int[] PARTICLE_COUNTS = {0, 500, 1000, MAX_PARTICLES};
     public static final String WAVE_SPEED = "waveSpeedPercent";
     public static final String WAVE_POSITION = "wavePositionPercent";
     public static final String SCROLL_STRENGTH = "scrollStrengthPercent";
@@ -79,7 +81,8 @@ public final class WallpaperSettings {
         fps = choice(values, FPS, 60, 30, 60, 120);
         resolutionPercent = choice(values, RESOLUTION, 100, 50, 75, 100);
         mesh = choice(values, MESH, 128, 64, 128);
-        particleCount = choice(values, PARTICLES, 2000, 0, 500, 1000, 2000);
+        // The former 2,000 maximum follows the new default without rewriting preferences.
+        particleCount = choice(values, PARTICLES, MAX_PARTICLES, PARTICLE_COUNTS);
         waveSpeedPercent = range(values, WAVE_SPEED, 100, 25, 200);
         wavePositionPercent = range(values, WAVE_POSITION, 40, 20, 80);
         scrollStrengthPercent = range(values, SCROLL_STRENGTH, 0, 0, 100);

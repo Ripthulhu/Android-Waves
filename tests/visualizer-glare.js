@@ -291,7 +291,8 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     // Red isolates each level, green measures the finest pair, blue measures total gain.
     const taps = Array.from({length: 6}, () => make(1,1,gl.RGBA16F));
     gl.uniform1iv(waveSum('uLevels[0]'), new Int32Array([0,1,2,3,4,5]));
-    for (const [power, gain, fine] of [[.5,.07,.76190476], [.65413396,.14,.62073934], [.738001,.18,.54309922]]) {
+    for (const [power, gain, fine] of [[.5,1.33**2,.76190476], [.557478,1.10245**2,.71054672],
+            [.65413396,.14,.62073934], [.738001,.18,.54309922]]) {
         const weights = taps.map((_,i) => gain * power**i * (1-power)/(1-power**6));
         gl.uniform1fv(waveSum('uWeight[0]'), Float32Array.from(weights));
         for (let point=0; point<taps.length; point++) {
@@ -303,7 +304,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             draw(mask,1,1);
             const rgba = new Float32Array(4);
             gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
-            if ([weights[point],gain*fine,gain].some((v,i) => Math.abs(rgba[i]-v) > .0002))
+            if ([weights[point],gain*fine,gain].some((v,i) => Math.abs(rgba[i]-v) > .001 * gain))
                 throw Error('Wave glare changed level '+point+' at power '+power+': '+rgba);
         }
     }
@@ -414,45 +415,62 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     }
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
-    // Purple has straight alpha. Home has premultiplied light and a separate, cropped backdrop.
-    const opacity = program(vertex, downShader);
-    gl.uniform1i(opacity('uBackdrop'),1);
-    gl.uniform1i(opacity('uMusicBackdrop'),2);
-    gl.uniform4f(opacity('uBackdropParams'),1,0,.25,.5);
-    gl.uniform2i(opacity('uSeedSize'),1,1);
-    gl.uniform2f(opacity('uKnee'),.08,.32);
-    for (const [unit, value] of [[1,.25],[2,.75]]) {
-        const base = make(1,1,gl.RGBA16F);
-        gl.bindFramebuffer(gl.FRAMEBUFFER,base.framebuffer);
-        gl.clearBufferfv(gl.COLOR,0,[value,0,0,1]);
-        bind(unit,base);
-        gl.activeTexture(gl.TEXTURE0);
-    }
+    // Daytime Home. At half backdrop gain the unlit (.5,.25,.125) is below threshold.
+    // Reference seeds interpolate the 128-entry tone table at 8L-.5 and the mask
+    // table at (8B-.5, 8*max(R,G)-.5), before any averaging of the source pixels.
+    const extract = program(vertex, downShader);
+    const day = [16*1.05/127, 1/.899181**2, .738857];
+    const crest = [.40098125,.31606890,.25518660];
+    const base = make(1,1,gl.RGBA16F);
+    gl.clearBufferfv(gl.COLOR,0,[1,.5,.25,1]);
+    bind(1,base);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(extract('uBackdrop'),1);
+    gl.uniform3f(extract('uBackdropParams'),1,0,.5);
+    gl.uniform3f(extract('uHomeTone'),...day);
+    gl.uniform2i(extract('uSeedSize'),1,1);
+    gl.uniform2f(extract('uKnee'),.260814,1);
     for (const size of [3,4]) {
         const source = make(size,size,gl.RGBA16F);
         bind(0,source);
-        for (const home of [0,1]) for (const alpha of [0,.5,1]) {
+        const onePixel = colour => {
             gl.bindFramebuffer(gl.FRAMEBUFFER,source.framebuffer);
             gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
             gl.enable(gl.SCISSOR_TEST);
             gl.scissor(1,1,1,1);
-            gl.clearBufferfv(gl.COLOR,0,[home ? alpha : 1,0,0,alpha]);
+            gl.clearBufferfv(gl.COLOR,0,colour);
             gl.disable(gl.SCISSOR_TEST);
-            gl.uniform1i(opacity('uSparseWave'),home);
             draw(mask,1,1);
             const rgba = new Float32Array(4);
             gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
-            const expected = alpha * (home ? 1 + .375*.5 : 1) / (size*size);
-            if (Math.abs(rgba[0]-expected) > .0002) throw Error('Wave glare applied coverage incorrectly: '+rgba);
+            return rgba.map(c => c*size*size);
+        };
+        gl.uniform1i(extract('uHome'),1);
+        for (const [sheet, reveal, expected] of [
+            [[1,1,1,1], 0, [0,0,0]],
+            [[1,1,1,1], .5, [.04464962,.02763967,.01937342]],
+            [[1,1,1,1], 1, crest],
+            // Overlapping folds saturate red and green separately. B/A gives the tint position.
+            [[1.5,1.25,.25,.5], 1, [.36302626,.27712243,.22210591]],
+            [[0,1,0,0], 1, [.28363838,.20033944,.15755668]]
+        ]) {
+            gl.uniform1f(extract('uRibbon'),reveal);
+            const rgba = onePixel(sheet);
+            if (!expected.every((v,i) => Math.abs(rgba[i]-v) < .0006))
+                throw Error('Home glare for '+size+'x'+size+', sheet '+sheet+', reveal '+reveal+': '+rgba);
+        }
+        gl.uniform1i(extract('uHome'),0);
+        for (const alpha of [0,.5,1]) {
+            const rgba = onePixel([1,0,0,alpha]);
+            if (Math.abs(rgba[0]-alpha) > .001) throw Error('Purple glare applied opacity incorrectly: '+rgba);
         }
     }
-    gl.uniform1i(opacity('uSparseWave'),0);
     const purple = make(1,1,gl.RGBA16F);
     bind(0,purple);
     for (const white of [.25,1]) for (const peak of [.2,.45,.8,1,2]) {
         gl.bindFramebuffer(gl.FRAMEBUFFER,purple.framebuffer);
         gl.clearBufferfv(gl.COLOR,0,[peak*white,0,0,1]);
-        gl.uniform2f(opacity('uKnee'), .260814*white, white);
+        gl.uniform2f(extract('uKnee'), .260814*white, white);
         draw(mask,1,1);
         const rgba = new Float32Array(4);
         gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,rgba);
@@ -460,7 +478,8 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         if (Math.abs(rgba[0]/white-expected) > .002) throw Error('Purple glare threshold: '+rgba);
     }
     // Move slender crests and single-pixel glints through integer and fractional reduction footprints.
-    const extract = program(vertex, downShader);
+    gl.uniform1f(extract('uRibbon'),1);
+    gl.uniform2f(extract('uKnee'),.260814,1);
     for (const [width,height,rows] of [[3072,48,2], [1440,180,16], [1439,177,16]]) {
         const sw = Math.ceil(width/4), sh = Math.ceil(height/4);
         // A 50% Home frame can reuse the larger allocation left by Purple Wave.
@@ -471,17 +490,16 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.clearBufferfv(gl.COLOR,0,[1,1,1,1]);
         const small = make(128,rows,gl.RGBA16F);
         const area = (width/128) * (height/rows);
-        for (const knee of [[.08,.32],[.260814,1]]) for (let offset=0; offset<48; offset++) {
+        for (const home of [1,0]) for (let offset=0; offset<48; offset++) {
             const glint = offset >= 24;
             gl.bindFramebuffer(gl.FRAMEBUFFER,stripe.framebuffer);
-            gl.clearBufferfv(gl.COLOR,0,[.04,.04,.04,1]);
+            gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
             gl.enable(gl.SCISSOR_TEST);
             gl.scissor(1200 + offset % 24, glint ? offset % 17 : 0, glint ? 1 : 2, glint ? 1 : height);
             gl.clearBufferfv(gl.COLOR,0,[1,1,1,1]);
             gl.disable(gl.SCISSOR_TEST);
             bind(0,stripe);
-            gl.uniform2f(extract('uKnee'),...knee);
-            gl.uniform1i(extract('uSparseWave'),knee[0] < .1);
+            gl.uniform1i(extract('uHome'),home);
             gl.uniform2i(extract('uSeedSize'),sw,sh);
             draw(seed,sw,sh);
             gl.bindFramebuffer(gl.FRAMEBUFFER,small.framebuffer);
@@ -494,7 +512,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             gl.readPixels(0,0,128,rows,gl.RGBA,gl.FLOAT,values);
             let energy=0;
             for (let i=0; i<values.length; i+=4) energy+=values[i];
-            const ideal = (glint ? 1 : 2 * height) / area;
+            const ideal = (home ? crest[0] : 1) * (glint ? 1 : 2 * height) / area;
             if (Math.abs(energy - ideal) > ideal * .012)
                 throw Error('Moving highlight changed wave glow energy: ' + energy + ' expected ' + ideal);
         }
@@ -535,7 +553,7 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     bind(0, stripe);
     gl.uniform2f(extract('uWaveBand'), .25,.75);
     gl.uniform2f(extract('uKnee'), .260814, 1);
-    gl.uniform1i(extract('uSparseWave'), 0);
+    gl.uniform1i(extract('uHome'), 0);
     gl.uniform2i(extract('uSeedSize'), 16,12);
     draw(seed,16,12);
     const backdrop = .8 * (.8-.260814) / (1-.260814);
@@ -545,14 +563,28 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         if (Math.abs(light[0] - expected) > .001)
             throw Error('Wave band lost backdrop or crest at row '+row+': '+light[0]);
     }
-    // With the same band, Home skips the backdrop read and retains the one-footprint margin.
-    gl.uniform2f(extract('uKnee'), .08, .32);
-    gl.uniform1i(extract('uSparseWave'), 1);
+    // Outside the band, ignore the sheet but retain the Home backdrop, including
+    // the bilinear mask for two equally bright channels. Keep one row of margin.
+    gl.bindFramebuffer(gl.FRAMEBUFFER,base.framebuffer);
+    gl.clearBufferfv(gl.COLOR,0,[.875,.25,.875,1]);
+    gl.uniform3f(extract('uBackdropParams'),1,0,1);
+    gl.uniform1i(extract('uHome'), 1);
     draw(seed,16,12);
-    for (const [row, expected] of [[0,0], [2,.25], [6,.25], [11,0]]) {
+    const sky = .24885601, ridge = .75*sky + .25*1.40153763;
+    for (const [row, expected] of [[0,sky], [2,ridge], [6,ridge], [11,sky]]) {
         const light = new Float32Array(4);
         gl.readPixels(8,row,1,1,gl.RGBA,gl.FLOAT,light);
-        if (Math.abs(light[0] - expected) > .001) throw Error('Home bloom outside its ribbon at row '+row);
+        if (!(Math.abs(light[0]-expected) < .001))
+            throw Error('Home band lost backdrop or crest at row '+row+': '+light);
+    }
+    // A user palette preserves its exact background. Only the ribbon adds glare.
+    gl.uniform3f(extract('uHomeTone'),0,day[1],day[2]);
+    draw(seed,16,12);
+    for (const row of [0,2,6,7,11]) {
+        const light = new Float32Array(4);
+        gl.readPixels(8,row,1,1,gl.RGBA,gl.FLOAT,light);
+        if (!(row === 2 || row === 6 ? light[0] > .01 : light[0] === 0))
+            throw Error('Home palette glare changed at row '+row+': '+light);
     }
     const size = 17, middle = size >> 1;
     const impulse = make(size, size, gl.RGBA16F);

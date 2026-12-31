@@ -14,7 +14,7 @@ public final class WaveSimulation {
     public int revision;
     private final double[] p, velocity, previous, matrix;
     private final double[] output = new double[1444], lattice = new double[2156];
-    private final double[] transitionLattice = new double[2156], latticeRows = new double[4 * 44];
+    private final double[] latticeRows = new double[4 * 44], outgoingPoint = new double[4];
     private final double[] weights = new double[12], delta = new double[4];
     private final double[] origin, scale, extent, inverse = new double[4];
     private final double homeStep, homeExtentX, homeScaleX;
@@ -41,7 +41,10 @@ public final class WaveSimulation {
     private float[] displayControls;
     private int displayRevision = -1;
     private double clock, smoothedClock, fraction;
-    private int counter, ticks, transitionTicks = -1;
+    private int counter, ticks;
+    // 3.01 FFD generator 0x48e18. Each native frame consumes the weight before subtracting .005.
+    private static final float FADE_STEP = .005f;
+    private float outgoingTime, incomingTime, outgoingShare;
     private float motionTiltX, motionTiltY, motionShake;
 
     // Double intermediates with explicit float boundaries mirror Math.fround in
@@ -210,6 +213,34 @@ public final class WaveSimulation {
         return f(home + (music - home) * amount);
     }
 
+    // 3.01 stdc_B5E28191 (_FSin) at 0x47f0c, 0x47f2c and 0x461c0.
+    // Range reduction and polynomial coefficients documented by Steinkoloss
+    // in ps3-xmb v0.7.0, native/native/RopeSolver.cpp. Only the CPU sheet
+    // uses this approximation. The four GPU deformation programs use SIN.
+    private static double sheetTrig(float angle, boolean cosine) {
+        if (angle == 0) return cosine ? 1 : angle;
+        if (Math.abs(angle) > 40.7) angle %= (float) (2 * Math.PI);
+        int quarters = (int) (angle * (float) (2 / Math.PI) + Math.copySign(.5f, angle));
+        int quadrant = (quarters + (cosine ? 1 : 0)) & 3;
+        // Split pi/2. Keep the product in double until each single-precision
+        // multiply-add rounds, including on Android versions without Math.fma.
+        double r = f(angle - quarters * 0x1.921fb4p0);
+        r = f(r - quarters * 0x1.4442d2p-24);
+        boolean useCosine = (quadrant & 1) != 0;
+        double result = useCosine ? 1 : r;
+        if (Math.abs(r) >= 0x1p-12) {
+            double z = f(r * r);
+            if (useCosine) {
+                double p = f(.041656695f - z * .0013602249f);
+                result = f(1 + z * f(z * p - .49999902f));
+            } else {
+                double p = f(.0083320756f - z * .0001950727f);
+                result = f(r + f(z * r) * f(z * p - .16666652f));
+            }
+        }
+        return quadrant < 2 ? result : -result;
+    }
+
     private void spring(int a, int b, double length, double strength) {
         double sum = 0;
         for (int k = 0; k < 4; k++) { delta[k] = f(p[b+k] - p[a+k]); sum = f(sum + f(delta[k]*delta[k])); }
@@ -221,20 +252,25 @@ public final class WaveSimulation {
             velocity[a+k] = f(velocity[a+k] + impulse); velocity[b+k] = f(velocity[b+k] - impulse);
         }
     }
-    private void tick(boolean firstInFrame) {
+    private void tick() {
         double dt = f(step * f(0.0001));
         System.arraycopy(p, 0, previous, 0, p.length);
         double nextClock = f(clock + dt);
         if (nextClock > 10) {
-            // A batched update normally skips intermediate lattices. The fade
-            // needs the last tick before wrap, even if it was never drawn.
-            if (!firstInFrame) generateLattice(lattice, 0);
-            System.arraycopy(lattice, 0, transitionLattice, 0, lattice.length);
-            transitionTicks = 60;
+            // 0x4cf74 preserves the last shader time. The sheet consumes the
+            // previous tick's result, then the first fully outgoing blend.
+            outgoingTime = (float) (clock * 10);
+            incomingTime = 0;
+            outgoingShare = 1;
             clock = 0;
         } else {
+            if (outgoingShare > 0 && clock > 0) {
+                float time = (float) (clock * 10);
+                outgoingTime += time - incomingTime;
+                incomingTime = time;
+                outgoingShare = Math.max(0, outgoingShare - FADE_STEP);
+            }
             clock = nextClock;
-            if (transitionTicks >= 0) transitionTicks--;
         }
         // Android motion adaptation: gently excite the existing spring sheet.
         // Zero motion takes the original arithmetic path unchanged.
@@ -255,8 +291,8 @@ public final class WaveSimulation {
             velocity[a] = f(velocity[a] + f(step * f(0.02)));
             double phase = f(f(y / 19.0) + smoothedClock);
             a += 72; p[a] = 0;
-            p[a+1] = f(f(f(f(Math.sin(f(phase * 11))) + 1) * f(0.5)) * endY);
-            p[a+2] = f(f(f(f(Math.cos(f(phase * 15))) + 1) * f(0.5)) * endZ); p[a+3] = 1;
+            p[a+1] = f(f(sheetTrig((float) (phase * 11), false) + 1) * .5 * endY);
+            p[a+2] = f(f(sheetTrig((float) (phase * 15), true) + 1) * .5 * endZ); p[a+3] = 1;
             if (motionTiltY != 0) p[a+1] = f(p[a+1] + f(endY * .15 * motionTiltY));
             if (motionTiltX != 0) p[a+2] = f(p[a+2] + f(endZ * .15 * motionTiltX));
             for (int k = 0; k < 4; k++) velocity[a+k] = 0;
@@ -266,26 +302,49 @@ public final class WaveSimulation {
     private void interpolate() {
         for (int i = 0; i < p.length; i += 4) {
             for (int k = 0; k < 4; k++) output[i+k] = f(p[i+k]*fraction + f(previous[i+k]*f(1-fraction)));
-            double d = f(output[i]-start), phase = d < 0 ? 0 : f(d*f(Math.PI/2));
+            double d = f(output[i]-start);
+            float phase = d < 0 ? 0 : (float) (d * f(Math.PI/2));
             double u = d < 0 ? 0 : f(d/5), t = f(1-Math.min(1,Math.max(0,u)));
-            double smooth = f(f(t*t)*f(t*-2+3)), factor = f(f(1.3)-f(f(Math.cos(phase))*smooth));
+            double smooth = f(f(t*t)*f(t*-2+3)), factor = f(f(1.3)-f(sheetTrig(phase, true)*smooth));
             output[i+1] = f(output[i+1]*factor); output[i+2] = f(output[i+2]*factor);
         }
     }
+    private void evaluatePoint(int x, int row, double time, double[] out, int i) {
+        switch (program) {
+            case 0: ffd0(x/8.0, row/4.0, time, out, i); break;
+            case 1: ffd1(x/8.0, row/4.0, time, out, i); break;
+            case 2: ffd2(x/8.0, time, out, i); break;
+            default: ffd3(x/8.0, row/4.0, time, out, i);
+        }
+    }
+
     private void generateLattice(double[] lattice, double offset) {
         double dt = f(step*f(0.0001));
-        double time = Math.max(0, f(f(clock-dt+offset*dt)*10));
+        double time, priorTime = 0, alpha = 0;
+        if (outgoingShare > 0) {
+            // Interpolate display samples without advancing the two shader clocks.
+            // The last pre-wrap sample and first blend share the same outgoing time.
+            if (clock == 0) offset = Math.min(0, offset);
+            else if (incomingTime == 0) offset = Math.max(0, offset);
+            double drift = offset * dt * 10;
+            priorTime = f(outgoingTime + drift);
+            time = f(incomingTime + drift);
+            double w = Math.max(0, Math.min(1, outgoingShare - offset * FADE_STEP));
+            alpha = f(f(w*w)*f(3-2*w));
+        } else {
+            time = Math.max(0, f(f(clock-dt+offset*dt)*10));
+        }
         // Program 1 varies across X/Z, programs 0 and 3 across X/Y, and program 2 only across X.
         int rowCount = program == 2 ? 1 : 4;
         for (int row = 0; row < rowCount; row++) {
             int start = row * 44;
             for (int x = 0; x < 8; x++) {
                 int i = start + (x + 1) * 4;
-                switch (program) {
-                    case 0: ffd0(x/8.0, row/4.0, time, latticeRows, i); break;
-                    case 1: ffd1(x/8.0, row/4.0, time, latticeRows, i); break;
-                    case 2: ffd2(x/8.0, time, latticeRows, i); break;
-                    default: ffd3(x/8.0, row/4.0, time, latticeRows, i);
+                evaluatePoint(x, row, time, latticeRows, i);
+                if (alpha > 0) {
+                    evaluatePoint(x, row, priorTime, outgoingPoint, 0);
+                    for (int k = 0; k < 4; k++)
+                        latticeRows[i+k] = f(latticeRows[i+k] + (outgoingPoint[k] - latticeRows[i+k]) * alpha);
                 }
                 for (int k = 0; k < 4; k++) latticeRows[i+k] = f(latticeRows[i+k]*extent[k]+origin[k]);
             }
@@ -297,11 +356,6 @@ public final class WaveSimulation {
         for (int z = 0; z < 7; z++) for (int y = 0; y < 7; y++) {
             int row = Math.min(rowCount - 1, Math.max(0, (program == 1 ? z : y) - 1));
             System.arraycopy(latticeRows, row * 44, lattice, (z * 7 + y) * 44, 44);
-        }
-        if (transitionTicks > offset) {
-            double blend = Math.max(0, 1-(transitionTicks-offset)/60.0);
-            blend = blend*blend*(3-2*blend);
-            for (int i = 0; i < lattice.length; i++) lattice[i] = f(transitionLattice[i]+(lattice[i]-transitionLattice[i])*blend);
         }
     }
     private void deform(double[] lattice, float[] controls) {
@@ -354,7 +408,7 @@ public final class WaveSimulation {
     private int advanceFrame() {
         int before = ticks;
         while (fraction > 1) {
-            tick(ticks == before);
+            tick();
             // Subtracting one from a positive float above one is exact.
             fraction -= 1;
         }
@@ -379,8 +433,6 @@ public final class WaveSimulation {
         double offset = fraction - seedFraction;
         // Allow about four microseconds for float accumulation at fractional rates.
         if (Math.abs(offset) < 2.5e-4) return controls;
-        // The first tick after clock wrap holds the previous lattice for the crossfade.
-        if (offset > 0 && f(clock + f(step*f(.0001))) > 10) return controls;
         if (displayRevision != revision) {
             if (displayControls == null) {
                 displayControls = new float[controls.length];

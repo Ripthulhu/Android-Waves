@@ -6,8 +6,9 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import org.json.JSONObject;
 
-/** Check the rendered sheet between native ticks, including its one-second clock crossfade. */
+/** Check the rendered sheet between native ticks, including the full 200-tick clock crossfade. */
 public final class WavePresentationCheck {
+    private static final int SECONDS = 4;
     private static final int[] IRREGULAR_MS = {4,9,8,14,7,5,11,6};
 
     public static void main(String[] args) throws Exception {
@@ -19,7 +20,7 @@ public final class WavePresentationCheck {
             if (clock > 0) reference.getJSONObject("wave").put("clock",clock).put("smoothedClock",9.995);
             for (float blend : new float[]{0,1}) {
                 WaveSimulation stock = initialized(reference,blend);
-                float[][] samples = new float[121][];
+                float[][] samples = new float[SECONDS * 60 + 1][];
                 for (int i=0; i<samples.length; i++) {
                     if (i>0) stock.advance(1f/60);
                     assert stock.presentationControls() == stock.controls : "Recomputed a native tick";
@@ -89,7 +90,7 @@ public final class WavePresentationCheck {
         WaveSimulation wave = initialized(reference,blend);
         int ticks = 0;
         // A 144 Hz draw can straddle the instant at which the emitter samples the sheet.
-        for (int draw=1; draw<=288; draw++) {
+        for (int draw=1; draw<=SECONDS * 144; draw++) {
             double start = (draw-1)*60.0/144, end = draw*60.0/144;
             int boundary = (int)start + 1;
             if (boundary <= end) {
@@ -107,8 +108,9 @@ public final class WavePresentationCheck {
         WaveSimulation untouched = initialized(reference,blend);
         long now = 0;
         int ticks = 0;
-        for (int i=1; now<2_000_000_000L; i++) {
-            long next = hz == 0 ? Math.min(2_000_000_000L,now + IRREGULAR_MS[i%IRREGULAR_MS.length]*1_000_000L)
+        long end = SECONDS * 1_000_000_000L;
+        for (int i=1; now<end; i++) {
+            long next = hz == 0 ? Math.min(end,now + IRREGULAR_MS[i%IRREGULAR_MS.length]*1_000_000L)
                     : Math.round(i*1e9/hz);
             float seconds = (next-now)/1e9f;
             now = next;
@@ -123,7 +125,7 @@ public final class WavePresentationCheck {
             // Each visible control should follow the 60 Hz trajectory to within a
             // fraction of a pixel on the 2560-pixel-high desktop.
             double frame = now*60e-9;
-            int k = Math.min(119,(int)frame);
+            int k = Math.min(samples.length-2,(int)frame);
             float[] a = samples[k], b = samples[k+1];
             for (int c=0; c<display.length; c+=4) {
                 double position = display[c+1]/display[c+3];
@@ -133,6 +135,6 @@ public final class WavePresentationCheck {
                 assert error < .15 : hz+" Hz at "+now+" ns differs by "+error+" px";
             }
         }
-        assert ticks == 120 : "Wave speed changed";
+        assert ticks == samples.length-1 : "Wave speed changed";
     }
 }

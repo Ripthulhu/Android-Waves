@@ -11,7 +11,8 @@ final class BackgroundClock {
     private record Profile(float scaleY, float scaleZ, float taper, float angle, float perturbation,
                            float fresnel, float brightness, float mipBias, float glarePower, float threshold,
                            float middleSize, float glare, float farFocus, float focusWidth,
-                           float blurRed, float blurGreen, float blurBlue) {
+                           float blurRed, float blurGreen, float blurBlue,
+                           float exposure, float white, float glareLevel) {
         Profile toward(Profile b, float w) {
             if (this == b || w == 0) return this;
             if (w == 1) return b;
@@ -21,21 +22,22 @@ final class BackgroundClock {
                     mix(glarePower, b.glarePower, w), mix(threshold, b.threshold, w),
                     mix(middleSize, b.middleSize, w), mix(glare, b.glare, w),
                     mix(farFocus, b.farFocus, w), mix(focusWidth, b.focusWidth, w),
-                    mix(blurRed, b.blurRed, w), mix(blurGreen, b.blurGreen, w), mix(blurBlue, b.blurBlue, w));
+                    mix(blurRed, b.blurRed, w), mix(blurGreen, b.blurGreen, w), mix(blurBlue, b.blurBlue, w),
+                    mix(exposure, b.exposure, w), mix(white, b.white, w), mix(glareLevel, b.glareLevel, w));
         }
     }
     private static final Profile NIGHT = new Profile(1.2f, 3f, -1.83395f, 10, .1f,
             .52f, .9f, 1.75802f, .5f, .699812f, .0536233f, .159705f, 12.8327f, 4.09678f,
-            1.1f, 1.36f, 1.5f);
+            1.1f, 1.36f, 1.5f, 1.41f, .999878f, 1.33f);
     private static final Profile DAWN = new Profile(1.27473f, 2.88939f, -1.34164f, 18.1208f, .1f,
             .463044f, 1.12108f, 1.86511f, .5f, .8f, .0536233f, .180536f, 12.0064f, 4.02735f,
-            1.23638f, 1.43047f, 1.55683f);
+            1.23638f, 1.43047f, 1.55683f, 1.1f, .999878f, 1.5f);
     private static final Profile DAY = new Profile(1.27579f, 2.88782f, -1.33509f, 18.1208f, .0998587f,
             .638971f, .701917f, 1.86707f, .557478f, .738857f, .0464771f, .201367f, 12.2008f, 4.02735f,
-            1.23888f, 1.43176f, 1.55787f);
+            1.23888f, 1.43176f, 1.55787f, 1.05f, .899181f, 1.10245f);
     private static final Profile DUSK = new Profile(1.2f, 3f, -1.83395f, 18.1208f, .1f,
             .501002f, 1.06f, 1.75802f, .5f, .8f, .0464771f, .187480f, 12.6869f, 4.02735f,
-            1.1f, 1.36f, 1.5f);
+            1.1f, 1.36f, 1.5f, 1.2f, .999878f, 1.1f);
     private static final float[] TIMES = {0, .041667f, .208333f, .291667f, .458333f,
             .541667f, .708333f, .791667f, .958333f, 1};
     private static final Profile[] PROFILES = {NIGHT, NIGHT, DAWN, DAWN, DAY, DAY, DUSK, DUSK, NIGHT, NIGHT};
@@ -45,6 +47,7 @@ final class BackgroundClock {
     int opticsRevision;
     float dayTime, nightTime, monthTime, nightDayBlend;
     float waveScaleY, waveScaleZ, waveTaper, waveAngle, wavePerturbation, waveGlarePower;
+    float waveExposure, waveWhite, waveGlareLevel;
     private Profile from, to;
     private float fraction;
 
@@ -117,6 +120,9 @@ final class BackgroundClock {
         waveAngle = mix(a.angle, b.angle, weight);
         wavePerturbation = mix(a.perturbation, b.perturbation, weight);
         waveGlarePower = mix(a.glarePower, b.glarePower, weight);
+        waveExposure = mix(a.exposure, b.exposure, weight);
+        waveWhite = mix(a.white, b.white, weight);
+        waveGlareLevel = mix(a.glareLevel, b.glareLevel, weight);
         particleOptics[0] = mix(a.middleSize, b.middleSize, weight);
         particleOptics[1] = mix(a.glare, b.glare, weight);
         particleOptics[2] = mix(a.farFocus, b.farFocus, weight);

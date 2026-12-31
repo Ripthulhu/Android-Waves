@@ -37,6 +37,7 @@ public final class CanyonAudioStartupTest {
                 // Hold publication until both hosts have finished their first frame.
                 home.listenFor(WallpaperSettings.MUSIC_CANYON, false, 0);
                 reader = (Thread) shared.get(null);
+                assertTrue(home.isListening());
                 assertNull(home.history());
                 float[] bands = new float[MusicBands.SNAPSHOT_SIZE];
                 Arrays.fill(bands, 1);
@@ -44,6 +45,8 @@ public final class CanyonAudioStartupTest {
                 assertArrayEquals(new float[bands.length], bands, 0f);
                 home.stop(true);
                 fullscreen.listenFor(WallpaperSettings.MUSIC_CANYON, false, 0);
+                assertFalse(home.isListening());
+                assertTrue(fullscreen.isListening());
                 assertSame(reader, shared.get(null));
             }
             assertTrue(checked.await(3, TimeUnit.SECONDS));

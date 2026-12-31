@@ -13,8 +13,8 @@ android {
         minSdk 26
         targetSdk 37
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 60
-        versionName '1.0.3'
+        versionCode 61
+        versionName '1.0.4'
     }
 
     androidResources {

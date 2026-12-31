@@ -391,6 +391,8 @@ public final class VisualizerVariantsTest {
         WaveRenderer.Target output = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
         MusicBands silence = new MusicBands();
         try {
+            Field stencil = PatternRenderer.class.getDeclaredField("stencil");
+            stencil.setAccessible(true);
             for (int variant : new int[]{1, 5, 0}) {
                 select(renderer, scene, WallpaperSettings.MUSIC_MODULAR, variant);
                 scene.modularMotion = new ModularMotion();
@@ -435,6 +437,13 @@ public final class VisualizerVariantsTest {
                 modular.draw(scene, 1, 1, SHORT, output);
                 assertEquals("Preset " + variant + " missed an intermediate bar",
                         base + ((bars[channel] & 255) - base) * keep, pixels(LONG, SHORT)[channel] & 255, 2);
+
+                // A later visit at the same size still needs a fresh stencil.
+                int id = ((int[]) stencil.get(modular))[0];
+                assertTrue(glIsRenderbuffer(id));
+                modular.discardStencil();
+                assertFalse(glIsRenderbuffer(id));
+                assertEquals(GL_NO_ERROR, glGetError());
             }
         } finally {
             modular.release();
@@ -1008,6 +1017,73 @@ public final class VisualizerVariantsTest {
                 assertEquals(output.name(), output == WaveRenderer.Output.HDR10 ? 1 : 0, hdr[0]);
                 assertEquals(GL_NO_ERROR, glGetError());
             }
+        } finally {
+            renderer.release();
+        }
+    }
+
+    @Test public void gaiaKeepsMapsUntilTheOutgoingFadeFinishes() throws Exception {
+        int gaia = WallpaperSettings.MUSIC_GAIA, canyon = WallpaperSettings.MUSIC_CANYON;
+        WaveScene scene = new WaveScene();
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true);
+        try {
+            Field earth = WaveRenderer.class.getDeclaredField("gaia");
+            Field maps = GaiaRenderer.class.getDeclaredField("maps");
+            earth.setAccessible(true);
+            maps.setAccessible(true);
+            int[] limit = new int[1];
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
+            GaiaMaps.request(app.getAssets(), limit[0]).join();
+            renderer.warmGaia(false, 1, 1 << 16);
+            GaiaRenderer loaded = (GaiaRenderer) earth.get(renderer);
+            WaveRenderer.Program program = gaiaProgram(loaded);
+            int first = ((int[]) maps.get(loaded))[0];
+            assertTrue(glIsTexture(first));
+            renderer.trimInactiveVisualizers(gaia);
+            assertTrue("An upload can span several Home frames", glIsTexture(first));
+            renderer.trimInactiveVisualizers(canyon);
+            assertFalse("A cancelled partial upload should be reclaimed", glIsTexture(first));
+            renderer.warmGaia(true);
+            assertTrue(loaded.ready());
+            int[] original = ((int[]) maps.get(loaded)).clone();
+
+            // While playback is paused, Home is visible but Gaia is still selected.
+            renderer.trimInactiveVisualizers(gaia);
+            assertFalse(renderer.needsGaiaWarmup());
+            for (int id : original) assertTrue(glIsTexture(id));
+            renderer.surfaceChanged(LONG, SHORT);
+            scene.visualizer = gaia;
+            scene.musicWeights[WallpaperSettings.MUSIC_OFF] = 0;
+            scene.musicWeights[gaia] = 1;
+            renderer.drawFrame(0, 0, null);
+            Field glare = WaveRenderer.class.getDeclaredField("addonGlare");
+            glare.setAccessible(true);
+            AddonGlare glow = (AddonGlare) glare.get(renderer);
+            assertTrue(glow.hasTargets());
+
+            scene.visualizer = canyon;
+            scene.musicWeights[gaia] = scene.musicWeights[canyon] = .5f;
+            renderer.trimInactiveVisualizers(canyon);
+            assertTrue(glow.hasTargets());
+            for (int id : original) assertTrue("Outgoing Gaia still needs all four maps", glIsTexture(id));
+
+            scene.musicWeights[gaia] = 0;
+            scene.musicWeights[canyon] = 1;
+            renderer.trimInactiveVisualizers(canyon);
+            assertFalse(glow.hasTargets());
+            assertTrue(renderer.needsGaiaWarmup());
+            for (int id : original) assertFalse("The inactive GPU maps should be freed", glIsTexture(id));
+            renderer.warmGaia(true);
+            GaiaRenderer resumed = (GaiaRenderer) earth.get(renderer);
+            assertTrue(resumed.ready());
+            assertSame(program, gaiaProgram(resumed));
+            for (int id : (int[]) maps.get(resumed)) assertTrue(glIsTexture(id));
+            scene.visualizer = gaia;
+            scene.musicWeights[canyon] = 0;
+            scene.musicWeights[gaia] = 1;
+            renderer.drawFrame(0, 0, null);
+            assertTrue("A new visit at the same size must rebuild glare", glow.hasTargets());
+            assertEquals(GL_NO_ERROR, glGetError());
         } finally {
             renderer.release();
         }

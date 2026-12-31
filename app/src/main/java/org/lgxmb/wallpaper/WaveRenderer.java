@@ -33,6 +33,7 @@ public final class WaveRenderer {
 
     private final AssetManager assets;
     private final WaveScene scene;
+    private final Object host;
     private Output output;
     private final boolean eightBitOutput;
     private float uploadedGamut = -1f;
@@ -84,7 +85,7 @@ public final class WaveRenderer {
     private Target calendarSnapshot;
     private long calendarFadeSecond = Long.MIN_VALUE;
     private float cachedDaylight;
-    private int grid = 128, resolutionPercent = 100, particleLimit = 2000;
+    private int grid = 128, resolutionPercent = 100, particleLimit = WallpaperSettings.MAX_PARTICLES;
     private int colourMonth, timeMode;
     private float panDistance = .3f, brightness = 1;
     private float uploadedBrightness = Float.NaN;
@@ -100,12 +101,13 @@ public final class WaveRenderer {
     }
 
     WaveRenderer(Context context, WaveScene scene, Output output, boolean eightBitOutput, boolean[] disabledVisualizers) {
-        this(context, scene, output, eightBitOutput, disabledVisualizers, new ScreensaverFade());
+        this(context, scene, output, eightBitOutput, disabledVisualizers, new ScreensaverFade(), null);
     }
 
     WaveRenderer(Context context, WaveScene scene, Output output, boolean eightBitOutput,
-                 boolean[] disabledVisualizers, ScreensaverFade screensaver) {
+                 boolean[] disabledVisualizers, ScreensaverFade screensaver, Object host) {
         this.scene = scene;
+        this.host = host;
         this.screensaver = screensaver;
         this.disabledVisualizers = disabledVisualizers;
         this.output = output;
@@ -247,10 +249,20 @@ public final class WaveRenderer {
             colourMonth = settings.colourMonth;
             timeMode = settings.timeMode;
             clockSecond = Long.MIN_VALUE;
+            uploadedOptics = -1;
         }
         if (customPalette.set(settings.customPrimary, settings.customSecondary, settings.customTertiary)
                 && colourMonth == WallpaperSettings.COLOUR_CUSTOM) clockSecond = Long.MIN_VALUE;
         brightness = settings.brightnessPercent / 100f;
+    }
+
+    private boolean exactPalette() {
+        return colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM;
+    }
+
+    static void setHomeTone(Program program, BackgroundClock clock, boolean exactPalette) {
+        program.f3("uHomeTone", exactPalette ? 0 : clock.waveExposure * (16f / 127),
+                1 / (clock.waveWhite * clock.waveWhite), clock.waveThreshold(0));
     }
 
     void drawInitialBackdrop(WallpaperSettings settings, int width, int height) {
@@ -260,6 +272,7 @@ public final class WaveRenderer {
         float pan = scroll.pan(x, settings.panEnabled, settings.panDistancePercent / 100f);
         float cropX = 1 / Math.max(1, x);
         displayOutput.use();
+        setHomeTone(displayOutput, clock, exactPalette());
         displayOutput.f4("uBackdropFrame", cropX - 1, 0, -.5f * pan * cropX, scene.waveBrightness(brightness, 0) + 1);
         outputFrame(backdropTarget.texture, width, height, false);
         displayOutput.f4("uBackdropFrame", 0, 0, 0, 0);
@@ -402,8 +415,7 @@ public final class WaveRenderer {
         glBindVertexArray(fullscreenVao);
         displayOutput.use();
         if (output != Output.SRGB) {
-            boolean exactPalette = colourMonth == WallpaperSettings.COLOUR_SYSTEM
-                    || colourMonth == WallpaperSettings.COLOUR_CUSTOM;
+            boolean exactPalette = exactPalette();
             float gamut = exactPalette ? 0f : 1f;
             if (exactPalette && includeMusic) {
                 for (int mode = WallpaperSettings.MUSIC_WAVE; mode < disabledVisualizers.length; mode++) {
@@ -445,6 +457,25 @@ public final class WaveRenderer {
 
     boolean needsGaiaWarmup() {
         return !disabledVisualizers[WallpaperSettings.MUSIC_GAIA] && (gaia == null || !gaia.ready());
+    }
+
+    // Android can keep this GL context alive across many scene changes. A paused
+    // player shows Home but should retain the selected scene's warm textures.
+    void trimInactiveVisualizers(int selectedMode) {
+        int modular = WallpaperSettings.MUSIC_MODULAR;
+        if (scene.musicWeights[modular] == 0 && effects[modular] instanceof PatternRenderer pattern)
+            pattern.discardStencil();
+
+        int earth = WallpaperSettings.MUSIC_GAIA;
+        if (selectedMode == earth || scene.visualizer == earth || scene.musicWeights[earth] > 0) return;
+        if (gaia != null) gaia.discardMaps();
+        if (addonGlare == null || !addonGlare.hasTargets()
+                || AddonGlare.profile(selectedMode, scene.musicVariant(selectedMode)) != null) return;
+        for (int mode = WallpaperSettings.MUSIC_FILAMENTS; mode < effects.length; mode++) {
+            if ((mode == scene.visualizer || scene.musicWeights[mode] > 0)
+                    && AddonGlare.profile(mode, scene.musicVariant(mode)) != null) return;
+        }
+        addonGlare.release();
     }
 
     /** A new surface inheriting Gaia needs the complete frame. */
@@ -710,13 +741,13 @@ public final class WaveRenderer {
         if (opticsChanged) {
             uploadedMusic = musicBlend;
             uploadedOptics = clock.opticsRevision;
-            visualizerGlare.profile(clock, uploadedMusic);
+            visualizerGlare.profile(clock, uploadedMusic, exactPalette());
             compositeProgram.use();
+            setHomeTone(compositeProgram, clock, exactPalette());
             compositeProgram.f("uMusicMix", uploadedMusic);
             waveProgram.use();
             waveProgram.f3("uMaterial", clock.waveFresnel(uploadedMusic),
                     clock.waveBrightness(uploadedMusic), clock.waveMipBias(uploadedMusic));
-            waveProgram.f("uMusicTint", uploadedMusic);
         }
 
         waveTarget.bind();
@@ -725,15 +756,10 @@ public final class WaveRenderer {
         clipLiftedFrame(waveTarget);
         additiveBlend();
         waveProgram.use();
-        if (uploadedRibbon != wave.intro.ribbon) {
-            uploadedRibbon = wave.intro.ribbon;
-            waveProgram.f("uBrightness", uploadedRibbon);
-        }
         glBindVertexArray(waveVao);
         bindTexture(0, GL_TEXTURE_2D, controlTexture);
         controlData.clear();
-        // A paused redraw can skip the simulation step or swap hosts.
-        particles.syncHomeProfile(clock);
+        scene.syncHomeProfile(host, clock);
         float[] controls = wave.presentationControls();
         controlData.put(controls).flip();
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 19, 19, GL_RGBA, GL_FLOAT, controlData);
@@ -753,12 +779,16 @@ public final class WaveRenderer {
                 waveTarget.width, waveTarget.height, waveBand);
         if (uploadedMusic < 1 && screensaver.wave > 0) {
             glBindVertexArray(fullscreenVao);
-            homeGlow = visualizerGlare.homeTexture(waveTarget, backdropTarget.texture, musicBackdrop,
+            homeGlow = visualizerGlare.homeTexture(waveTarget, backdropTarget.texture, wave.intro.ribbon,
                     scaleX, uploadedPan, Math.min(1, screensaver.background / screensaver.wave), waveBand);
         }
         destination.bind();
         glBindVertexArray(fullscreenVao);
         compositeProgram.use();
+        if (uploadedRibbon != wave.intro.ribbon) {
+            uploadedRibbon = wave.intro.ribbon;
+            compositeProgram.f("uRibbon", uploadedRibbon);
+        }
         float waveBrightness = scene.waveBrightness(brightness, musicBlend);
         if (waveBrightness != uploadedBrightness) {
             compositeProgram.f("uBrightness", waveBrightness);
@@ -772,7 +802,6 @@ public final class WaveRenderer {
         }
         bindTexture(0, GL_TEXTURE_2D, waveTarget.texture);
         bindTexture(1, GL_TEXTURE_2D, backdropTarget.texture);
-        bindTexture(2, GL_TEXTURE_2D, waveMaterialTexture); // Valid sampler for the disabled ambient pass.
         bindTexture(3, GL_TEXTURE_2D, musicBackdrop);
         bindTexture(4, GL_TEXTURE_2D, homeGlow == 0 ? waveMaterialTexture : homeGlow);
         compositeProgram.f2("uTexel", 1f / waveTarget.width, 1f / waveTarget.height);
@@ -861,7 +890,7 @@ public final class WaveRenderer {
         if (cached && !backdropDirty && colourMonth == 0 && seasonChanged && second == previousSecond + 1)
             calendarFadeSecond = second;
         if (cached && timeMode != 0 && !seasonChanged) return;
-        if (colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM) {
+        if (exactPalette()) {
             float daylight = SystemPalette.daylight(clock.nightDayBlend);
             if (cached && daylight == cachedDaylight) return;
             cachedDaylight = daylight;
@@ -887,7 +916,7 @@ public final class WaveRenderer {
         monthlyTarget.bind();
         glDisable(GL_BLEND);
         glBindVertexArray(fullscreenVao);
-        if (colourMonth == WallpaperSettings.COLOUR_SYSTEM || colourMonth == WallpaperSettings.COLOUR_CUSTOM) {
+        if (exactPalette()) {
             SystemPalette palette = colourMonth == WallpaperSettings.COLOUR_CUSTOM ? customPalette : systemPalette;
             systemProgram.use();
             glUniform3fv(systemProgram.location("uPalette"), 3, palette.linear, 0);
@@ -938,18 +967,13 @@ public final class WaveRenderer {
         waveProgram.i("uControls", 0);
         waveProgram.i("uWaveMaterial", 1);
         waveProgram.i("uGrid", grid);
-        // BACKGROUND colours 3 and 4 are the same in all four Home profiles.
-        waveProgram.f3("uWave", .847347f, .846155f, .846448f);
-        waveProgram.f3("uWaveTintDelta", .924870f - .847347f, .922603f - .846155f, .922933f - .846448f);
-        waveProgram.f("uBrightness", 1);
         compositeProgram.use();
+        compositeProgram.f("uRibbon", 1);
+        compositeProgram.i("uFixedWave", sceneFormat() == GL_RGBA8 ? 1 : 0);
         compositeProgram.i("uScene", 0);
         compositeProgram.i("uMusicBackdrop", 3);
         compositeProgram.i("uHomeGlow", 4);
         compositeProgram.i("uBackdrop", 1);
-        compositeProgram.i("uAmbient", 2);
-        compositeProgram.i("uAmbientEnabled", 0);
-        compositeProgram.f("uBackdropScale", 1);
         compositeProgram.i("uHdr", output == Output.HDR10 ? 1 : 0);
         compositeProgram.f("uBrightness", 1);
         compositeProgram.f2("uIdleBrightness", 1, 1);
@@ -1260,6 +1284,7 @@ public final class WaveRenderer {
         for (String include : includes) source = expandInclude(assets, source, include);
         // Shared by the Android loader and the desktop prelinker.
         source = expandInclude(assets, source, "waveFrame.glsl");
+        source = expandInclude(assets, source, "homeLight.glsl");
         return expandInclude(assets, source, "gaiaStars.glsl");
     }
 

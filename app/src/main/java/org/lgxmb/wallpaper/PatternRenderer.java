@@ -52,7 +52,6 @@ final class PatternRenderer implements MusicEffect {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,3,bars,0,GL_RGBA,GL_FLOAT,data);
             glBindTexture(GL_TEXTURE_2D,0);
-            glGenRenderbuffers(1,stencil,0);
         } else {
             // Twelve signed-distance silhouettes measured in the Allseeing GPU capture.
             byte[] shapes = WaveRenderer.read(assets, "allseeing-shapes.bin");
@@ -243,6 +242,13 @@ final class PatternRenderer implements MusicEffect {
         lastFrame = -1;
     }
 
+    // Non-trail poses still draw through the stencil. Only drop it when Modular leaves the scene.
+    void discardStencil() {
+        if (stencil[0] == 0) return;
+        glDeleteRenderbuffers(1,stencil,0);
+        stencil[0] = stencilWidth = stencilHeight = 0;
+    }
+
     private void drawModular(ModularMotion.Pose[] poses, WaveRenderer.Target target, float[] ink,
                              float light, float lift) {
         program.use();
@@ -256,6 +262,7 @@ final class PatternRenderer implements MusicEffect {
         glBindTexture(GL_TEXTURE_2D, layout[0]);
         program.i("uLayout",0);
         if (stencilWidth != target.width || stencilHeight != target.height) {
+            if (stencil[0] == 0) glGenRenderbuffers(1,stencil,0);
             glBindRenderbuffer(GL_RENDERBUFFER,stencil[0]);
             glRenderbufferStorage(GL_RENDERBUFFER,GL_STENCIL_INDEX8,target.width,target.height);
             glBindRenderbuffer(GL_RENDERBUFFER,0);
@@ -298,6 +305,6 @@ final class PatternRenderer implements MusicEffect {
     @Override public void release() {
         discardHistory();
         if (layout[0] != 0) glDeleteTextures(1,layout,0);
-        if (stencil[0] != 0) glDeleteRenderbuffers(1,stencil,0);
+        discardStencil();
     }
 }

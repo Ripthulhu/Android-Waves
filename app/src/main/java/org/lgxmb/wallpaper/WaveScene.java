@@ -213,6 +213,13 @@ final class WaveScene {
 
     boolean isOwner(Object host) { return owner == host; }
 
+    void syncHomeProfile(Object host, BackgroundClock clock) {
+        // A second surface can redraw between emitter ticks. Its own clock must
+        // never rebase pending births on the owner's partially advanced sheet.
+        // Standalone renderers have no host. Hidden startup can have no owner.
+        if (host == null || owner == null || host == owner) particles.syncHomeProfile(clock);
+    }
+
     int musicVariant(int mode) {
         if (sessionVariants != null) return sessionVariants[mode];
         return configured == null ? 0 : configured.musicVariant(mode);
@@ -568,7 +575,8 @@ final class WaveScene {
             float pan = scroll.pan(windScaleX, configured.panEnabled, configured.panDistancePercent / 100f);
             particles.setWindViewport(windScaleX, pan);
         }
-        float strength = configured == null ? 0 : configured.motionStrengthPercent / 100f;
+        float phoneStrength = configured == null ? 0 : configured.motionStrengthPercent / 100f;
+        float strength = samples == null ? 0 : samples.workerStrength(phoneStrength);
         particles.advanceWithWave(sceneTicks, phoneMotion.speed(), samples, sensorTimeNs, elapsedNs, strength,
                 frameNs, navigation);
     }
