@@ -52,17 +52,20 @@ final class BackgroundClock {
         update(millis, zone, colourMonth, timeMode, false);
     }
 
-    void update(long millis, TimeZone zone, int colourMonth, int timeMode, boolean consecutive) {
-        calendar.setTimeZone(zone);
-        calendar.setTimeInMillis(millis);
+    static float seasonalMonth(Calendar calendar) {
         int month = calendar.get(Calendar.MONTH);
         int day = calendar.get(Calendar.DAY_OF_MONTH) - 1;
         // The original uses a 28-day February table and repeats its final
         // colour blend on leap day. March starts normally on March 1.
         if (month == 1 && day == 28) day = 27;
-        float m = month + (float) day / DAYS[month];
-        if (colourMonth >= 1 && colourMonth <= 12) m = colourMonth - 1;
-        month = (int) m;
+        return month + (float) day / DAYS[month];
+    }
+
+    void update(long millis, TimeZone zone, int colourMonth, int timeMode, boolean consecutive) {
+        calendar.setTimeZone(zone);
+        calendar.setTimeInMillis(millis);
+        float m = colourMonth >= 1 && colourMonth <= 12 ? colourMonth - 1 : seasonalMonth(calendar);
+        int month = (int) m;
         float t = (calendar.get(Calendar.HOUR_OF_DAY) * 3600
                 + calendar.get(Calendar.MINUTE) * 60 + calendar.get(Calendar.SECOND)) / 86400f;
         if (timeMode == 1) t = .5f;

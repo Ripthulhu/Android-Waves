@@ -17,7 +17,8 @@ public final class WaveSimulation {
     private final double[] transitionLattice = new double[2156], latticeRows = new double[4 * 44];
     private final double[] weights = new double[12], delta = new double[4];
     private final double[] origin, scale, extent, inverse = new double[4];
-    private final double homeStep, homeExtentX;
+    private final double homeStep, homeExtentX, homeScaleX;
+    final WaveIntro intro = new WaveIntro();
     private final double[] dayMatrix;
     private static final float DAY_ANGLE = 18.1208f;
     private float homeAngle = DAY_ANGLE;
@@ -106,6 +107,7 @@ public final class WaveSimulation {
         origin = vector(settings, "FFD OFFSET"); scale = vector(settings, "FFD SCALE2");
         extent = vector(settings, "FFD SCALE1");
         homeExtentX = extent[0];
+        homeScaleX = scale[0];
         homeScaleY = scale[1];
         homeScaleZ = scale[2];
         for (int k = 0; k < 4; k++) inverse[k] = reciprocal(extent[k]);
@@ -146,12 +148,34 @@ public final class WaveSimulation {
         presetChanged = true;
     }
 
+    void updateIntro(double ticks, float homeWeight) {
+        if (!intro.active()) return;
+        intro.advance(ticks, homeWeight);
+        applyGeometry();
+        homeGeometryChanged = true;
+    }
+
     private void applyGeometry() {
+        scale[0] = homeScaleX;
         scale[1] = mix(homeScaleY, .99579f, musicBlend);
         scale[2] = mix(homeScaleZ, 3.41782f, musicBlend);
         start = mix(homeTaper, -1.33509f, musicBlend);
         perturbation = mix(homePerturbation, .0998587f, musicBlend);
         System.arraycopy(dayMatrix, 0, matrix, 0, matrix.length);
+        if (intro.active()) {
+            // Move the existing sheet from the opening pose into the user's
+            // calendar profile. Preserve its spring history across the reveal.
+            float opening = 1 - intro.ribbon;
+            scale[0] = mix(scale[0], 2.82755f, opening);
+            scale[1] = mix(scale[1], 1, opening);
+            scale[2] = mix(scale[2], 2.85341f, opening);
+            start = mix(start, -2, opening);
+            perturbation = f(perturbation * intro.ribbon);
+            // Project the opening translation (+.52067 X, -.59713 Z).
+            matrix[12] += .52067 * 1.12820041 * opening;
+            matrix[14] += .59713 * 1.00019991 * opening;
+            matrix[15] += .59713 * opening;
+        }
         if (musicBlend == 0) {
             if (homeAngle != DAY_ANGLE)
                 rotateModel(-.994157, .0867576, .065364, homeAngle - DAY_ANGLE);

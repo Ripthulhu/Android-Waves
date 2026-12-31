@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="full_screen"
+        android:icon="@drawable/ic_full_screen"
+        android:shortcutShortLabel="@string/shortcut_full_screen">
+        <intent
+            android:action="org.lgxmb.wallpaper.OPEN_WAVES"
+            android:targetPackage="org.lgxmb.wallpaper"
+            android:targetClass="org.lgxmb.wallpaper.VisualizerActivity" />
+    </shortcut>
+</shortcuts>

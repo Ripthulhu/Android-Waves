@@ -32,10 +32,11 @@ fs.writeFileSync(path.join(target, 'monthly.rgba'), Buffer.from(monthly.rgba));
 for (const name of fs.readdirSync(path.join(source, 'shaders'))) {
   if (!/\.(vert|frag)$/.test(name)) continue;
   inputs.push('shaders/' + name);
-  // Android owns wave lighting, wallpaper composition and its high-precision backdrop.
-  if (['waveVertex.vert', 'waveFragment.frag', 'compositeFragment.frag', 'backdropFragment.frag'].includes(name)) continue;
+  // Keep the Android wave, sparkle and backdrop shaders when updating the reference.
+  if (['waveVertex.vert', 'waveFragment.frag', 'compositeFragment.frag', 'backdropFragment.frag',
+       'particleVertex.vert', 'particleFragment.frag', 'glareFragment.frag'].includes(name)) continue;
   let shader = fs.readFileSync(path.join(source, 'shaders', name), 'utf8');
-  if (name === 'particleVertex.vert' || name === 'glareVertex.vert') {
+  if (name === 'glareVertex.vert') {
     for (const [before, after] of [
       ['layout(location=2) in vec2 aCorner;', 'layout(location=2) in vec2 aCorner;\n// Android portrait framing: widen travel after birth, preserving wave attachment.\nlayout(location=3) in float aBirthY;\nuniform float uPortraitSpread;\n#include "waveFrame.glsl"'],
       ['  gl_Position=o0;', '  o0.y+=(aParticle.y-aBirthY)*uPortraitSpread*uModelviewProjection[1].y;\n  gl_Position=fitSparkleFrame(o0,aParticle.xyz,uModelviewProjection[0],uModelviewProjection[3]);']

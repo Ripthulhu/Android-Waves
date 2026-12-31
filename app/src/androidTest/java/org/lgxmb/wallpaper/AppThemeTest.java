@@ -14,6 +14,14 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import org.junit.Test;
 
 public final class AppThemeTest {
+    @Test public void wallpaperColourSharingDoesNotRequireAppThemeSupport() {
+        assertEquals(0, MainActivity.wallpaperColourHelp(30, "samsung"));
+        assertEquals(R.string.match_android_help_samsung, MainActivity.wallpaperColourHelp(31, "samsung"));
+        assertEquals(R.string.match_android_help_samsung, MainActivity.wallpaperColourHelp(36, "Samsung"));
+        assertEquals(R.string.match_android_help, MainActivity.wallpaperColourHelp(37, "Google"));
+        assertEquals(R.string.match_android_help_other, MainActivity.wallpaperColourHelp(31, "Other"));
+    }
+
     @Test public void settingsEntriesUseSavedThemeAndFollowSystemByDefault() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();

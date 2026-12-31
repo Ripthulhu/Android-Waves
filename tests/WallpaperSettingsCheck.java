@@ -20,6 +20,10 @@ public final class WallpaperSettingsCheck {
     public static void main(String[] args) {
         Map<String, Object> values = new HashMap<>();
         WallpaperSettings defaults = read(values);
+        check(!defaults.matchAndroidColours && !read(Map.of(WallpaperSettings.MATCH_ANDROID_COLOURS, "true")).matchAndroidColours,
+                "Sharing the wallpaper palette must be opt-in");
+        check(read(Map.of(WallpaperSettings.MATCH_ANDROID_COLOURS, true)).matchAndroidColours,
+                "The Android colour preference must survive a reload");
         check(!defaults.hdrForScene(false) && defaults.hdrForScene(true), "Only visualizers use HDR by default");
         for (Object off : new Object[]{false, WallpaperSettings.HDR_OFF}) {
             values.put(WallpaperSettings.HDR, off);
@@ -56,6 +60,14 @@ public final class WallpaperSettingsCheck {
         }
         check(WallpaperSettings.nextVisualizer(current, unavailable) == WallpaperSettings.MUSIC_WAVE,
                 "Cycling past the last visualizer should wrap to the first");
+        int pad = WallpaperSettings.MUSIC_OFF;
+        for (int i = WallpaperSettings.MUSIC_MODES.length - 1; i >= 0; i--) {
+            int previous = WallpaperSettings.stepVisualizer(pad, unavailable, false, -1, true);
+            check(previous == WallpaperSettings.MUSIC_MODES[i]
+                    && WallpaperSettings.stepVisualizer(previous, unavailable, false, 1, true) == pad,
+                    "Shoulder buttons should cycle both ways through regular Waves and every family");
+            pad = previous;
+        }
         int room = WallpaperSettings.MUSIC_FIBRE;
         for (int mode : WallpaperSettings.MUSIC_MODES) {
             if (!WallpaperSettings.usesSpectrum(mode)) continue;
@@ -63,6 +75,9 @@ public final class WallpaperSettingsCheck {
             check(room == mode, "The room microphone should cycle through the audio-reactive scenes");
         }
         unavailable[WallpaperSettings.MUSIC_WAVE] = unavailable[WallpaperSettings.MUSIC_CANYON] = true;
+        check(WallpaperSettings.stepVisualizer(WallpaperSettings.MUSIC_FILAMENTS, unavailable, true, -1, false)
+                        == WallpaperSettings.MUSIC_FIBRE,
+                "L1 in a room session should skip Gaia, failed Canyon and both wave scenes");
         check(WallpaperSettings.nextVisualizer(current, unavailable) == WallpaperSettings.MUSIC_GAIA,
                 "Cycling should skip unavailable visualizers across the wrap");
         check(WallpaperSettings.nextVisualizer(room, unavailable, true) == WallpaperSettings.MUSIC_FILAMENTS,

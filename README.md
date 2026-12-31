@@ -24,6 +24,8 @@ In **Music**, try **Canyon → Voyage 01** and play a track. Allow microphone pe
 
 Tilt your phone to look around Canyon or shake it to scatter sparkles. On supported launchers, swipe between home screens to pan the waves. Turn on **Motion → Also move the waves** to make them respond to tilt.
 
+In **Full screen**, switch scenes with L1/R1 or LB/RB, advance with Cross/A and explore Canyon with both sticks.
+
 ## Tap controls
 
 Add the **Visualizer** tile to Quick Settings to open the current scene full screen. While a visualizer plays, tap anywhere in full screen or on empty space on your home screen.

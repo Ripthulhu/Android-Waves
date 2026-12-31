@@ -14,12 +14,11 @@ public final class UpgradeNoticeCheck {
         int revision = UpgradeNotice.REVISION;
         assert UpgradeNotice.decide(revision, false, true, false) == UpgradeNotice.NONE;
         assert UpgradeNotice.decide(revision + 1, false, true, false) == UpgradeNotice.NONE;
-        // People who read the tap-controls notice get this one on their next launcher entry.
-        int controlsNotice = 45;
-        assert UpgradeNotice.decide(controlsNotice, false, false, false) == UpgradeNotice.NONE;
-        // An unfinished setup must leave the marker intact until that user's next ordinary launch.
-        assert UpgradeNotice.decide(controlsNotice, false, true, true) == UpgradeNotice.NONE;
-        assert UpgradeNotice.decide(controlsNotice, false, true, false) == UpgradeNotice.SHOW;
-        assert UpgradeNotice.decide(revision, false, true, false) == UpgradeNotice.NONE;
+        // Neither the wallpaper picker nor unfinished setup should consume the next notice.
+        for (int previous : new int[]{45, 46}) {
+            assert UpgradeNotice.decide(previous, false, false, false) == UpgradeNotice.NONE;
+            assert UpgradeNotice.decide(previous, false, true, true) == UpgradeNotice.NONE;
+            assert UpgradeNotice.decide(previous, false, true, false) == UpgradeNotice.SHOW;
+        }
     }
 }

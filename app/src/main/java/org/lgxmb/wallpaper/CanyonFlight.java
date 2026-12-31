@@ -114,6 +114,13 @@ final class CanyonFlight {
 
     boolean moving() { return current == mixed; }
 
+    int audioLeadMs(double secondsAgo) {
+        if (current == null) return 0;
+        // A draw can straddle the start of an automatic turn.
+        boolean beforeTurn = manualDuration == 0 && seconds - secondsAgo < -1e-5;
+        return CanyonPresets.audioLeadMs(group, beforeTurn ? from : to);
+    }
+
     boolean groupUsesTrails(float[][] presets) {
         for (int i = 0; i < CanyonPresets.count(group); i++) {
             if (presets[CanyonPresets.row(group, i)][34] > 0) return true;
@@ -121,11 +128,14 @@ final class CanyonFlight {
         return false;
     }
 
-    boolean nextPreset() {
+    boolean nextPreset() { return stepPreset(1); }
+    boolean previousPreset() { return stepPreset(-1); }
+
+    private boolean stepPreset(int direction) {
         if (current == null) return false;
-        // During an automatic blend, advance from the view that is more visible.
+        // During an automatic blend, step from the view that is more visible.
         int active = manualDuration == 0 && seconds < blendSeconds(to) * .5 ? from : to;
-        retarget(next(active), 4, false);
+        retarget(Math.floorMod(active + direction, CanyonPresets.count(group)), 4, false);
         return true;
     }
 

@@ -23,6 +23,7 @@ final class WaveScene {
     private WallpaperSettings configured;
     private int[] sessionVariants, pendingVariants;
     private long lastFrameNs = Long.MIN_VALUE;
+    private boolean introAllowed = true;
     private long presentationRevision;
     private double waveSpeed = 1;
     private float homeGain = 1, gainStart = 1, gainTarget = 1;
@@ -127,6 +128,16 @@ final class WaveScene {
 
     long frameStamp() { return lastFrameNs; }
 
+    void startWallpaperIntro() {
+        // A new surface or return from another app reuses this display's scene.
+        if (!introAllowed || lastFrameNs != Long.MIN_VALUE || hasMusicVisualizer()) return;
+        introAllowed = false;
+        wave.intro.start();
+        wave.updateIntro(0, 1);
+        wave.advanceTicks(0);
+        particles.startEmpty();
+    }
+
     void setDisplaySize(int width, int height) {
         portraitDisplay = width < height;
     }
@@ -154,6 +165,13 @@ final class WaveScene {
     float canyonPitch() {
         return portraitDisplay ? -canyonTiltY : canyonTiltY;
     }
+
+    // A separate controller stays upright even when the display is portrait.
+    void setCanyonView(float right, float up) {
+        canyonTiltX = right;
+        canyonTiltY = portraitDisplay ? -up : up;
+    }
+
     long presentationRevision() { return presentationRevision; }
 
     Runnable wallpaperPresented(Object host, long stamp) {
@@ -288,6 +306,12 @@ final class WaveScene {
 
     void pauseForBatterySaver() {
         timing.pause();
+        introAllowed = false;
+        if (wave != null && wave.intro.active()) {
+            wave.updateIntro(0, 0);
+            wave.advanceTicks(0);
+            presentationRevision++;
+        }
         pauseBrightness();
         navigation.clear();
         visualizerDelta = 0;
@@ -493,6 +517,7 @@ final class WaveScene {
             homeGain = t == 1 ? gainTarget : gainStart + (gainTarget - gainStart) * (t * t * (3 - 2 * t));
         }
         advanceMusicFade(elapsed);
+        wave.updateIntro(elapsed * 60., musicWeights[WallpaperSettings.MUSIC_OFF]);
         if (musicWeights[WallpaperSettings.MUSIC_CANYON] > 0) {
             if (canyonTerrain == null) canyonTerrain = new CanyonTerrain();
             canyonTerrain.setCapture(audioHistory, previous);

@@ -198,6 +198,22 @@ function checkCanyonMesh(gl, compile, terrainVertex, terrainFragment) {
         read(id,true).forEach((v,i) => near(v,loose[i]));
         band(0,0);
     }
+    // This loose tile rises three units from the ridge into the eye. Its four
+    // corners should close together, then recover the full tile away from the lens.
+    gl.uniform1i(u('joinedRows'),15);
+    gl.uniform2f(u('rowEffect'),0,-43);
+    for (const x of [-63.5,-60,-55.5]) {
+        gl.uniform3f(u('eye'),x,0,15.5);
+        const tile = [0,1,2,3].map(id => read(id,false));
+        const width = tile[2][0]-tile[0][0];
+        if (x === -63.5) near(width,0);
+        else if (x === -55.5) near(width,1);
+        else if (!(width > 0 && width < 1)) throw Error('Canyon tile changed size abruptly');
+        near(tile[3][0]-tile[1][0],width);
+        near(tile[1][2]-tile[0][2],width);
+        near(tile[3][2]-tile[2][2],width);
+    }
+    gl.uniform3f(u('eye'),0,0,0);
     // The same cell straddles the far cutoff before and after the ring commits a row.
     gl.uniform2f(u('rowEffect'),0,128);
     const tail = new Float32Array(128*2);

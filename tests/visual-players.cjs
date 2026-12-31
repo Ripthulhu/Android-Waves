@@ -391,7 +391,8 @@ async function main() {
                 throw Error('Gaia ground contrast at twilight / night: ' + twilight + ' / ' + deepNight);
             // A flat, dark patch should still contain neighbouring shades after dimmed wallpaper capture.
             gl.uniform4f(location('uEarthLighting'),.33,0,0,0);
-            const shadowRows = [0,1].map(() => {
+            const shadowRows = [1,1,0].map(hdr => {
+                gl.uniform1i(location('uHdr'),hdr);
                 gl.drawArrays(gl.TRIANGLES,0,3);
                 const row = new Uint8Array(48*4);
                 gl.readPixels(296,180,48,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
@@ -400,6 +401,8 @@ async function main() {
             const dimmed = new Set(shadowRows[0].map(g => Math.round(.345*g)));
             if (dimmed.size < 2 || shadowRows[0].some((v,i) => v !== shadowRows[1][i]))
                 throw Error('Gaia dark ground lost its steady subpixel shading');
+            if (Math.max(...shadowRows[2]) - Math.min(...shadowRows[2]) > 1)
+                throw Error('Gaia added HDR shadow noise to an SDR scene');
             // A clear ocean should have one smooth highlight around the reflected sun.
             gl.activeTexture(gl.TEXTURE3);
             gl.uniform3f(location('uProjection'),.08*16/9,.08,.08*16/9);
@@ -765,9 +768,9 @@ async function main() {
                 gl.bindFramebuffer(gl.FRAMEBUFFER,screen.framebuffer);
                 gl.bindTexture(gl.TEXTURE_2D,offscreen.texture);
                 gl.enable(gl.BLEND);
-                gl.blendColor(0,0,0,opacity);
+                gl.blendColor(opacity,opacity,opacity,opacity);
                 gl.blendEquation(gl.FUNC_ADD);
-                gl.blendFuncSeparate(gl.CONSTANT_ALPHA,gl.ONE_MINUS_CONSTANT_ALPHA,gl.ZERO,gl.ONE);
+                gl.blendFuncSeparate(gl.CONSTANT_COLOR,gl.ONE_MINUS_CONSTANT_COLOR,gl.ZERO,gl.ONE);
                 gl.drawArrays(gl.TRIANGLES,0,3);
                 gl.disable(gl.BLEND);
             }
@@ -1349,7 +1352,8 @@ async function main() {
             const filterProgram = gl.getParameter(gl.CURRENT_PROGRAM);
             const maskSize = 512, maskRow = target(maskSize,maskSize,gl.RG8),
                     mask = target(maskSize,maskSize,gl.RG8), focusResult = target(size,size);
-            for (const texture of [maskRow.texture, mask.texture]) {
+            const floatRow = target(maskSize,maskSize,gl.RGBA16F), floatMask = target(maskSize,maskSize,gl.RGBA16F);
+            for (const texture of [maskRow.texture, mask.texture, floatRow.texture, floatMask.texture]) {
                 gl.bindTexture(gl.TEXTURE_2D,texture);
                 for (const param of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
                     gl.texParameteri(gl.TEXTURE_2D,param,gl.CLAMP_TO_EDGE);
@@ -1369,7 +1373,7 @@ async function main() {
                 gl.readPixels(size/2-6,size/2,12,1,gl.RGBA,gl.UNSIGNED_BYTE,blue);
                 return blue.filter((_,i)=>i%4===2);
             }
-            function filterMask(focusOnly = false) {
+            function filterMask(focusOnly = false, row = maskRow, result = mask) {
                 gl.useProgram(filterProgram);
                 gl.uniform1i(focusFilter('focusOnly'),focusOnly);
                 gl.uniform1i(focusFilter('fullResolution'),2);
@@ -1378,7 +1382,7 @@ async function main() {
                 gl.activeTexture(gl.TEXTURE0);
                 gl.viewport(0,0,maskSize,maskSize);
                 for (const [dest, source, x, y] of [
-                    [maskRow,downsampled.get(maskSize).texture,1,0], [mask,maskRow.texture,0,1]
+                    [row,downsampled.get(maskSize).texture,1,0], [result,row.texture,0,1]
                 ]) {
                     gl.bindFramebuffer(gl.FRAMEBUFFER,dest.framebuffer);
                     gl.bindTexture(gl.TEXTURE_2D,source);
@@ -1387,9 +1391,17 @@ async function main() {
                     gl.drawArrays(gl.TRIANGLES,0,3);
                 }
                 gl.activeTexture(gl.TEXTURE2);
-                gl.bindTexture(gl.TEXTURE_2D,mask.texture);
+                gl.bindTexture(gl.TEXTURE_2D,result.texture);
                 gl.activeTexture(gl.TEXTURE0);
             }
+            // Half focus is exact in FP16 but between two RG8 codes. Check both passes
+            // before running the moving silhouette and trail tests on the RG8 fallback.
+            gl.bindFramebuffer(gl.FRAMEBUFFER,downsampled.get(maskSize).framebuffer);
+            gl.clearBufferfv(gl.COLOR,0,[0,0,0,.5]);
+            filterMask(true,floatRow,floatMask);
+            const halfFocus = new Float32Array(4);
+            gl.readPixels(maskSize/2,maskSize/2,1,1,gl.RGBA,gl.FLOAT,halfFocus);
+            if (Math.abs(halfFocus[0]-.5) > .0005) throw Error('Canyon FP16 focus quantized: '+halfFocus[0]);
             function maskProbe(edge) {
                 for (let y=0; y<size; y++) for (let x=0; x<size; x++)
                     probe[(y*size+x)*4+3] = x < edge ? 79 : 255;
@@ -1570,21 +1582,24 @@ async function main() {
             if (Math.abs(foldPixels[4]-foldSky)>.001)
                 throw Error('Canyon pulled a distant highlight across a clear shoulder');
             gl.uniform1f(post('retention'),0);
-            // Stock's lens grain is centred on zero, about four 8-bit levels either side of the terrain colour.
-            const grainTarget = target(128,128);
-            const grainBody = floatTarget(1,[foldSky,0,0,1]);
+            checkCanyonLens(gl, post, floatTarget, bindCones);
+            // Compare the full stock grain with the reduced, neutral live lens grain.
+            const grainTarget = target(256,128);
+            const grainBody = floatTarget(1,[foldSky,foldSky,foldSky,1]);
             bindCones(Array(4).fill(grainBody.texture));
             gl.bindTexture(gl.TEXTURE_2D,grainBody.texture);
             gl.bindFramebuffer(gl.FRAMEBUFFER,grainTarget.framebuffer);
-            gl.viewport(0,0,128,128);
+            gl.viewport(0,0,256,128);
             gl.uniform1f(post('softness'),1);
             gl.uniform1i(post('nativeResolution'),false);
-            function grainFrame(phase, sky) {
-                gl.uniform3f(post('skyColour'),sky,0,0);
-                gl.uniform3f(post('grain'),phase,0,1);
+            function grainFrame(phase, sky, gain=1) {
+                gl.uniform3f(post('skyColour'),sky,sky,sky);
+                gl.uniform3f(post('grain'),phase,0,gain);
                 gl.drawArrays(gl.TRIANGLES,0,3);
-                const pixels = new Uint8Array(128*128*4);
-                gl.readPixels(0,0,128,128,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                const pixels = new Uint8Array(256*128*4);
+                gl.readPixels(0,0,256,128,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                if (pixels.some((v,i)=>i%4<3 && v!==pixels[i-i%4]))
+                    throw Error('Canyon grain tinted a neutral surface');
                 return pixels.filter((_,i)=>i%4===0);
             }
             const grainStart = grainFrame(0,0), grainNext = grainFrame(43,0);
@@ -1593,6 +1608,11 @@ async function main() {
                     || grainStart.filter((value,i)=>value!==grainNext[i]).length<.75*grainStart.length
                     || grainFrame(43,foldSky).some(value=>value!==32))
                 throw Error('Canyon lens grain lost its intensity, motion, or clear sky');
+            const subtle = grainFrame(43,0,.25);
+            if (Math.min(...subtle)!==31 || Math.max(...subtle)!==33
+                    || subtle.slice(128).every((v,i)=>subtle[i]===v)
+                    || grainFrame(43,foldSky-6/255,.25).some(v=>v!==32))
+                throw Error('Canyon grain tiled or swamped a faint edge');
             gl.uniform3f(post('grain'),0,0,0);
             // Reference codes for D65 sRGB -> BT.2020 -> ST 2084, with 203 nit white and an 812 nit peak.
             // The input colors are exactly representable as FP16, including values above SDR white.
@@ -1731,9 +1751,7 @@ async function main() {
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
             const backdrop = program(shaders[0], home['backdropFragment.frag']);
-            gl.uniform1i(backdrop('uMonthlyEnabled'), 1);
             gl.uniform1f(backdrop('uCacheLevels'), 0);
-            gl.uniform1f(backdrop('uBackdropScale'), 1);
             gl.viewport(0, 0, 64, 32);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
             const cached = new Float32Array(64 * 4);

@@ -62,15 +62,143 @@ public final class CanyonTerrainCheck {
         checkRowSlides();
         checkRowSpring();
         checkTimedRows();
+        checkStalledRows();
         checkStartupHistory();
+        checkSeedReveal();
         checkDetailTravel();
         float[][] presets = CanyonPresets.read(Files.readString(Path.of("app/src/main/assets/canyon-presets.csv")));
         checkRowTargets(presets);
+        checkRipples();
+        checkAudioLead(presets);
         checkPresetTravel(presets);
         for (int g = 0; g < CanyonPresets.GROUP_NAMES.length; g++) {
             require(CanyonPresets.otherGroup(g) != g, "group gesture changes groups");
             require(CanyonPresets.randomIndex(g) < CanyonPresets.count(g), "preset range");
         }
+    }
+
+    private static void checkAudioLead(float[][] presets) {
+        int positive = 0;
+        FloatBuffer image = FloatBuffer.allocate(4 * 128 * 128);
+        for (int group = 0; group < CanyonPresets.GROUP_NAMES.length; group++) {
+            for (int index = 0; index < CanyonPresets.count(group); index++) {
+                CanyonTerrain terrain = new CanyonTerrain();
+                float[] p = terrain.flight.sample(presets, group, index, 0).clone();
+                int lead = terrain.flight.audioLeadMs(0);
+                if (lead > 0) positive++;
+                // A constant-speed time ruler with a full wrap. A nonzero
+                // marker on the first frame keeps the startup fill separate.
+                p[6] = 40;
+                p[42] = 0;
+                float[] levels = new float[128];
+                for (int i = 1; i <= 192; i++) {
+                    levels[127] = i / 256f;
+                    terrain.advance(.025f, p, levels, 0);
+                }
+                image.clear();
+                terrain.writeRows(image, 0, 128);
+                float last = Float.POSITIVE_INFINITY;
+                for (int age = 0; age < 128; age++) {
+                    int slot = (192 - age) & 127;
+                    float heard = 256 * image.get(4 * (128 * slot + 64) + 1);
+                    require(heard < last && heard >= 192 - age && heard <= 192, "out-of-order Canyon audio");
+                    if (age == 0) require(heard == 192, "latest live sound was delayed");
+                    if (age * 25 >= 2 * lead)
+                        require(Math.abs(heard - (192 - age + lead / 25f)) < .0001f, "Canyon row missed lead");
+                    last = heard;
+                }
+            }
+        }
+        require(positive == 29, "29 presets have a music lead");
+        CanyonFlight turn = new CanyonFlight();
+        turn.sample(presets, 3, 0, 0);
+        require(turn.audioLeadMs(0) == 0, "Voyage 01 holds its own timing");
+        turn.nextPreset();
+        require(turn.audioLeadMs(0) == 904, "manual turn selects Voyage 02 immediately");
+        turn.sample(presets, 6, 3, 0);
+        require(turn.audioLeadMs(0) == 1000, "Blue 04 on group switch");
+        turn.sample(presets, 5, 0, 0);
+        require(turn.audioLeadMs(0) == 0, "Volvic has no lead");
+        checkDelayedOnset(presets, image);
+        checkHorizonCrossing(presets, image);
+        checkFastHorizon(presets, image);
+    }
+
+    private static void checkHorizonCrossing(float[][] presets, FloatBuffer image) {
+        // Bir B 04 crosses one row every 60 frames at 144 Hz. Follow the first
+        // live row as a loud neighbour arrives, then as it leaves the horizon.
+        CanyonTerrain terrain = new CanyonTerrain();
+        float[] p = terrain.flight.sample(presets, 1, 3, 0).clone();
+        p[42] = 0;
+        float[] levels = new float[128];
+        int centre = 64 * 4;
+        float height = 0, target = 0;
+        for (int frame = 1; frame <= 240; frame++) {
+            Arrays.fill(levels, frame == 120 ? 1f : .1f);
+            terrain.advance(1f / 144, p, levels, 0);
+            image.clear();
+            terrain.writeRows(image, 1, 1);
+            float nextHeight = image.get(centre), nextTarget = image.get(centre + 1);
+            if (frame == 120 || frame == 180) {
+                require(Math.abs(nextHeight - height) < .001f && Math.abs(nextTarget - target) < .001f,
+                        "A new sample moved the horizon abruptly at frame " + frame);
+            }
+            if (frame == 150) require(nextTarget > .2f && nextTarget < .95f, "Lead must ease in between crossings");
+            height = nextHeight;
+            target = nextTarget;
+        }
+        float offset = terrain.flight.audioLeadMs(0) * .001f * p[6];
+        require(Math.abs(target - (1 - .9f * (offset - 1))) < .00001f, "Slow rows must reach their full lead");
+    }
+
+    private static void checkFastHorizon(float[][] presets, FloatBuffer image) {
+        // Blue 01 reveals its second row between frames 13 and 20 at 144 Hz.
+        // The first row should accelerate into the note for the first half
+        // of that reveal, without a one-frame spike when the lead cap lifts.
+        CanyonTerrain terrain = new CanyonTerrain();
+        float[] p = terrain.flight.sample(presets, 6, 0, 0).clone();
+        p[42] = 0;
+        float[] levels = new float[128];
+        float previous = 0, step = 0;
+        for (int frame = 1; frame <= 16; frame++) {
+            Arrays.fill(levels, frame < 14 ? .1f : .9f);
+            terrain.advance(1f / 144, p, levels, 0);
+            if (frame < 13) continue;
+            image.clear();
+            terrain.writeRows(image, 1, 1);
+            float target = image.get(64 * 4 + 1);
+            if (frame > 13) {
+                require(target - previous > step, "Blue 01 horizon jerk at frame " + frame);
+                step = target - previous;
+            }
+            previous = target;
+        }
+    }
+
+    private static void checkDelayedOnset(float[][] presets, FloatBuffer image) {
+        CanyonTerrain terrain = new CanyonTerrain();
+        float[] p = terrain.flight.sample(presets, 6, 3, 0).clone();
+        p[6] = 20;
+        p[42] = 0;
+        float[] levels = new float[128], last = new float[128];
+        for (int i = 0; i < 900; i++) terrain.advance(1f / 120, p, levels, 0);
+        int partial = 0;
+        for (int i = 1; i <= 360; i++) {
+            long uploaded = terrain.revision, row = terrain.committed;
+            levels[127] = i / 512f;
+            terrain.advance(1f / 120, p, levels, 0);
+            image.clear();
+            terrain.writeRows(image, 0, 128);
+            for (int slot = 0; slot < 128; slot++) {
+                float value = image.get((slot * 128 + 64) * 4 + 1);
+                if (value != last[slot]) {
+                    require(terrain.rowRevisions[slot] > uploaded, "Stale upload on first sound after silence");
+                    if (i > 260 && row == terrain.committed) partial++;
+                }
+                last[slot] = value;
+            }
+        }
+        require(partial > 0, "Music must travel between slow row crossings");
     }
 
     private static void checkPresetTravel(float[][] presets) {
@@ -159,6 +287,29 @@ public final class CanyonTerrainCheck {
         }
     }
 
+    private static void checkStalledRows() {
+        // After a 200 ms hitch the flight simulates only 100–200 ms. The first
+        // row at 125 ms must not pull the discarded 70 ms packet back in.
+        MusicSnapshots history = new MusicSnapshots();
+        float[] bands = new float[128];
+        bands[36] = 1;
+        history.record(70_000_000L, bands);
+        bands[36] = 0;
+        history.record(80_000_000L, bands);
+        bands[38] = 1;
+        history.record(135_000_000L, bands);
+        bands[38] = 0;
+        history.record(145_000_000L, bands);
+        CanyonTerrain terrain = new CanyonTerrain(), reference = new CanyonTerrain();
+        history.readFrame(0, 200_000_000L, bands);
+        terrain.setCapture(history, 0);
+        terrain.advance(.1f, 40, 0, 1, 0, bands, 200_000_000L);
+        reference.setCapture(history, 100_000_000L);
+        reference.advance(.1f, 40, 0, 1, 0, bands, 200_000_000L);
+        require(terrain.committed == 4 && Arrays.equals(terrain.rows, reference.rows), "Expired beat affected the terrain");
+        require(terrain.rows[2 * 128 + 38] > 0, "Recent beat missed the second row");
+    }
+
     private static void checkStartupHistory() {
         // Include first notes before, at and after the very first 16 Hz terrain crossing.
         // Compare the provisional rows as well as the ones the flight has already reached.
@@ -191,6 +342,44 @@ public final class CanyonTerrainCheck {
                 terrain.writeRows(data, 0, 128);
                 if (reference == null) reference = data.array();
                 else require(Arrays.equals(reference, data.array()), "startup history at " + fps + " Hz, onset " + onset);
+            }
+        }
+    }
+
+    private static void checkSeedReveal() {
+        // Follow the very last provisional row across the ring. At 2 s the
+        // seed writer stops, but the live flight is still far from this row.
+        for (int hz : new int[]{30, 60, 90, 120, 144}) {
+            CanyonTerrain terrain = new CanyonTerrain();
+            MusicSnapshots history = new MusicSnapshots();
+            float[] levels = new float[128];
+            FloatBuffer image = FloatBuffer.allocate(4 * 128);
+            for (int i = 0; i < 127; i++) terrain.advance(.0625f, 16, 0, levels);
+            long previous = 0, packet = 5_000_000L;
+            float last = .1f;
+            long settled = 0;
+            for (int f = 1; f <= 3 * hz; f++) {
+                long now = Math.round(f * 1e9 / hz);
+                while (packet <= now) {
+                    Arrays.fill(levels, packet < 1_000_000_000L ? .1f : .9f);
+                    history.record(packet, levels);
+                    packet += 10_000_000L;
+                }
+                terrain.setCapture(history, previous);
+                terrain.advance((now - previous) * 1e-9f, 16, 0, 1, 0, levels, now);
+                previous = now;
+                image.clear();
+                terrain.writeRows(image, 127, 1);
+                float y = image.get(0);
+                require(Math.abs(y - image.get(1)) < .00001f, "scan and seeded surface separated");
+                require(y >= last && y - last <= 5f / hz, "provisional ridge jumped at " + hz + " Hz");
+                if (f == 2 * hz) require(y == .1f, "preview changed before its note");
+                if (f * 5 >= 12 * hz) {
+                    require(y == .9f, "last seeded note did not finish");
+                    if (settled == 0) settled = terrain.rowRevisions[127];
+                    require(terrain.rowRevisions[127] == settled, "finished seed still uploads");
+                }
+                last = y;
             }
         }
     }
@@ -249,6 +438,8 @@ public final class CanyonTerrainCheck {
         require(height(terrain, 42, 3) > 8 * height(terrain, 42, 36)
                 && height(terrain, 80, 36) > 8 * height(terrain, 80, 3),
                 "near and far ridges retain successive notes");
+        // Finish the final provisional row before checking for redundant writes.
+        for (int i = 0; i < 15; i++) terrain.advance(1f / 60, 1.1f, -1.15f, treble);
         long seededWrites = terrain.revision - terrain.committed;
         for (int i = 0; i < 12; i++) terrain.advance(.1f, 20, 0, null);
         terrain.advance(.1f, 20, 0, bass);
@@ -359,6 +550,27 @@ public final class CanyonTerrainCheck {
                 float y = onTime.rows[offset + x];
                 require(y > -.05f && y < 1.05f, "a sustained beat must keep the spring bounded");
             }
+        }
+    }
+
+    private static void checkRipples() {
+        float[] p = new float[CanyonPresets.SIZE], levels = new float[128];
+        p[6] = 40;
+        FloatBuffer a = FloatBuffer.allocate(4 * 128 * 4), b = FloatBuffer.allocate(a.capacity());
+        for (float level : new float[]{1e-8f, .001f, 1}) {
+            Arrays.fill(levels, level);
+            CanyonTerrain single = new CanyonTerrain(), split = new CanyonTerrain();
+            single.advance(.1f, p, levels, 0);
+            for (int i = 0; i < 4; i++) split.advance(.025f, p, levels, 0);
+            single.writeRows(a.clear(), 1, 4);
+            split.writeRows(b.clear(), 1, 4);
+            float limit = level < 1e-5f ? 0 : Math.min(.02f, level), sum = 0;
+            for (int i = 3; i < a.capacity(); i += 4) {
+                float ripple = a.get(i);
+                require(ripple >= 0 && ripple <= limit && ripple == b.get(i), "Ripple must follow the terrain row");
+                sum += ripple;
+            }
+            require(Math.abs(sum / 512 - .5f * limit) <= .05f * limit, "Captured ripple mean");
         }
     }
 

@@ -28,8 +28,11 @@ void main() {
     float attenuation = uLightPack[0].z + uLightPack[1].z * distanceB + uLightPack[2].z * distanceB * distanceB;
     vec3 lighting = iridescence * (uLightPack[1].w * specular) / attenuation;
     vec3 tone = vec3(1.0) - exp2(-lighting * uLightPack[2].w * LOG2E);
-    float radius = clamp(length(2.0 * (vUV - 0.5)), 0.0, 1.0);
-    float glare = uGlare.x * exp2(-uGlare.w * pow(radius, uGlare.z) * LOG2E);
+    float radius = length(2.0 * (vUV - 0.5));
+    // Fade to zero before the square sprite ends. A 3% wider falloff keeps
+    // the integrated light of the original (.99, 4.44) profile within 0.1%.
+    float glare = uGlare.x * exp2(-uGlare.w * pow(.97 * radius, uGlare.z) * LOG2E);
+    glare *= 1.0 - smoothstep(.875, 1.0, radius);
     // Glare.y is absent from this fragment program; the vertex program uses it.
     // Alpha intentionally does NOT include glare, Color, or Gamma.
     outColor = vec4(tone * vFade * uColor.rgb * glare * uGamma, tone.r * vFade);

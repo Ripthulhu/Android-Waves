@@ -39,6 +39,10 @@ public final class GaiaFlightCheck {
         double up = -.00923187 * roll[6] + .82119008 * roll[7] - .57058008 * roll[8];
         assert up / Math.sqrt(dot(roll, 6, 6)) > Math.cos(Math.toRadians(.2));
         checkManualFade();
+        checkTrackDuringFades();
+        for (int hz : new int[]{60, 120, 144}) {
+            for (int index = 0; index < GaiaPaths.SHOTS.length; index++) checkTrackChange(hz, index);
+        }
         for (int hz : new int[]{60, 144}) {
             checkTapAtCut(hz, .1, 2.4);
             checkTapAtCut(hz, 1, .1);
@@ -52,6 +56,9 @@ public final class GaiaFlightCheck {
         Field order = GaiaFlight.class.getDeclaredField("order");
         order.setAccessible(true);
         System.arraycopy(shots, 0, order.get(flight), 0, shots.length);
+        Field exposure = GaiaFlight.class.getDeclaredField("initialExposure");
+        exposure.setAccessible(true);
+        exposure.setFloat(flight, GaiaPaths.LIGHTS[flight.shotIndex()].exposure());
         return flight;
     }
 
@@ -159,12 +166,89 @@ public final class GaiaFlightCheck {
         GaiaFlight.Shot incoming = flight.shot();
         assert Math.abs(flight.visibility() - .5f) < .00001f;
         flight.nextAngle();
+        flight.onTrackChanged(); // Keep the tap queued during the manual fade-in.
         flight.advance(.325);
         assert flight.shot() == incoming && flight.visibility() == 1 : "Tap shortened manual fade-in";
         flight.advance(.325);
         assert flight.shot() == incoming && Math.abs(flight.visibility() - .5f) < .00001f;
         flight.advance(.326);
         assert flight.shot() != incoming && flight.visibility() < .00001f;
+    }
+
+    private static void checkTrackChange(int hz, int index) throws ReflectiveOperationException {
+        int count = GaiaPaths.SHOTS.length;
+        int previous = (index + count - 1) % count, next = (index + 1) % count;
+        GaiaFlight flight = launch(previous, index, next), control = launch(previous, index, next);
+        double start = (double) flight.shot().duration() / flight.shot().rate() + 5;
+        flight.advance(start);
+        control.advance(start);
+        double rate = flight.shot().rate(), incomingRate = GaiaPaths.SHOTS[next].rate();
+        double cut = 2 / rate, dt = 1. / hz;
+        float[] actual = new float[11], expected = new float[11];
+        flight.onTrackChanged();
+        assert !flight.tryQueuedAngle() : "Desktop command replaced the track fade";
+        boolean switched = false;
+        for (int frame = 0; frame <= Math.ceil((cut + 2 / incomingRate) * hz); frame++) {
+            double elapsed = frame * dt;
+            if (frame == 1) flight.onTrackChanged();
+            if (frame == 2) flight.nextAngle();
+            double distance = elapsed < cut ? (cut - elapsed) * rate : (elapsed - cut) * incomingRate;
+            double x = Math.max(0, Math.min(1, (distance - .4) / 1.6));
+            assert Math.abs(flight.visibility() - x * x * (3 - 2 * x)) < .000001 : "Wrong track fade";
+            if (flight.shotIndex() == index) {
+                assert !switched && elapsed <= cut + 1e-8;
+                flight.pose(actual);
+                control.pose(expected);
+                assert Arrays.equals(actual, expected) && flight.shotProgress() == control.shotProgress();
+                assert flight.exposure() == control.exposure() : "Track event retimed exposure";
+            } else {
+                assert flight.shotIndex() == next;
+                if (!switched) {
+                    assert elapsed >= cut - 1e-8 && elapsed <= cut + dt + 1e-8 && flight.visibility() == 0;
+                    switched = true;
+                }
+            }
+            flight.advance(dt);
+            control.advance(dt);
+        }
+        assert switched && flight.visibility() == 1 && control.shotIndex() == index;
+        assert flight.tryQueuedAngle() : "Track change kept desktop queue blocked";
+    }
+
+    private static void checkTrackDuringFades() throws ReflectiveOperationException {
+        // The middle shot (1a) runs at half speed, so a natural fade takes four seconds.
+        for (boolean manual : new boolean[]{true, false}) {
+            GaiaFlight flight = launch(5, 4, 23);
+            if (manual) flight.nextAngle();
+            else flight.advance((double) flight.shot().duration() / flight.shot().rate() - .65);
+            flight.advance(.2);
+            flight.onTrackChanged(); // An outgoing fade already owns this cut.
+            flight.advance(.451);
+            assert flight.shotIndex() == 4 && flight.visibility() < .00001f;
+            flight.onTrackChanged(); // Wait for the incoming fade to finish.
+            flight.advance((manual ? .65 : 4) - .001);
+            assert flight.shotIndex() == 4 && flight.visibility() == 1;
+            flight.advance(1.6);
+            assert Math.abs(flight.visibility() - .5f) < .00001f;
+            flight.advance(2.401);
+            assert flight.shotIndex() == 23 && flight.visibility() == 0;
+        }
+        // Carry a large elapsed time across both the shortened and next full-length shot.
+        GaiaFlight flight = launch(17, 4, 23);
+        flight.onTrackChanged();
+        flight.advance(2. / flight.shot().rate() + 300 + 5);
+        assert flight.shotIndex() == 23 && flight.visibility() == 1;
+        assert Math.abs(flight.shotProgress() - 5. * flight.shot().rate() / flight.shot().duration()) < 1e-7;
+
+        // Exposure is still approaching the target on 2. The next lens (5b) can keep that value.
+        flight = launch(7, 6, 17);
+        flight.advance((double) flight.shot().duration() / flight.shot().rate() + 2.5);
+        flight.onTrackChanged();
+        flight.advance(2. / flight.shot().rate() - .000001);
+        float outgoing = flight.exposure();
+        assert flight.shotIndex() == 6 && outgoing < GaiaPaths.LIGHTS[6].exposure() - .001f;
+        flight.advance(.000002);
+        assert flight.shotIndex() == 17 && Math.abs(flight.exposure() - outgoing) < .00001f;
     }
 
     private static void checkApertures() {

@@ -28,9 +28,8 @@
     <string name="setup_done">Done</string>
     <string name="setup_guide">Setup guide</string>
     <string name="whats_new">What’s new in Waves</string>
-    <string name="update_app_theme">Choose a light or dark app theme, or follow your phone’s theme.</string>
-    <string name="update_room_music">Tap <b>Visualize room music</b> to use your phone’s mic while you watch in full screen.</string>
-    <string name="update_preset_audio">Presets that respond to music now show a reminder to play a track when playback is paused.</string>
+    <string name="update_system_colours">Choose <b>Seasonal</b> or <b>Monthly</b> and turn on <b>Match Android to Waves</b> to sync your system colours.</string>
+    <string name="update_controllers">Hold the XMB Waves icon and choose <b>Full screen</b>. Use <b>L1/R1</b> or <b>LB/RB</b> on a controller to switch scenes.</string>
     <string name="open_music_settings">Open Music settings</string>
     <string name="navigate_back">Go back</string>
     <string name="settings_heading">Settings</string>
@@ -45,6 +44,10 @@
     <string name="music_advanced_audio_help">Shizuku for Bluetooth audio</string>
     <string name="music_visualizer">Visualizer</string>
     <string name="fullscreen_visualizer">Full-screen visualizer</string>
+    <string name="shortcut_full_screen">Full screen</string>
+    <string name="open_full_screen">Open full screen</string>
+    <string name="controller_help"><b>L1/R1</b> or <b>LB/RB</b> switch scenes. <b>Square/X</b> goes forward. <b>Cross/A</b> advances the current scene. In Canyon, look with the left stick and browse with the right.</string>
+    <string name="controller_motion_help">The D-pad stirs sparkles on waves. On supported controllers, shake for sparkles or tilt to steer Canyon.</string>
     <string name="room_visualizer">Visualize room music</string>
     <string name="room_visualizer_help">Use the phone mic while the visualizer is full screen.</string>
     <string name="try_room_mic">Use phone mic in full screen</string>
@@ -55,7 +58,7 @@
     <string name="room_microphone_unavailable">The phone mic is unavailable. Check microphone access and try again.</string>
     <string name="fullscreen_battery_saver">Turn off Battery Saver to open the full-screen visualizer.</string>
     <string name="add_visualizer_tile">Add to Quick Settings</string>
-    <string name="visualizer_tile_help">Swipe down to open Quick Settings, then tap Visualizer to watch your scene full screen.</string>
+    <string name="visualizer_tile_help">Hold the XMB Waves icon on your home screen and choose <b>Full screen</b>, or tap <b>Visualizer</b> in Quick Settings.</string>
     <string name="visualizer_tile_manual">Edit Quick Settings and add Visualizer from XMB Waves.</string>
     <string name="visualizer_tile_added">Visualizer is in Quick Settings.</string>
     <string name="battery_saver_on">Battery Saver is on</string>
@@ -92,7 +95,7 @@
     <string name="back_to_settings">Back to settings</string>
     <string name="canyon_group">Group</string>
     <string name="canyon_preset">Starting preset</string>
-    <string name="canyon_controls">Swipe up or down for groups, left or right for presets. The right stick works here too.</string>
+    <string name="canyon_controls">Swipe or move the right stick up or down for groups, left or right for presets. Look around with the left stick.</string>
     <string name="canyon_scene_saves">Changes save as you browse.</string>
     <string name="music_audio_help">Android requires the Microphone permission to read music levels from device playback.</string>
     <string name="music_audio_allow">Allow audio access</string>
@@ -129,6 +132,11 @@
     <string-array name="hdr_modes"><item>Off</item><item>Visualizers only</item><item>Always</item></string-array>
     <string name="colour_mode">Colour mode</string>
     <string name="month">Month</string>
+    <string name="match_android_colours">Match Android to Waves</string>
+    <string name="match_android_help">Use wallpaper colours in Wallpaper &amp; style.</string>
+    <string name="match_android_help_samsung">Turn on Colour palette in Wallpaper and style.</string>
+    <string name="match_android_help_other">Use wallpaper colours in your theme settings, if available.</string>
+    <string name="match_android_hint">Choose Seasonal or Monthly to match Android to Waves.</string>
     <string name="lower_colour">Lower colour</string>
     <string name="upper_colour">Upper colour</string>
     <string name="glow_colour">Glow colour</string>

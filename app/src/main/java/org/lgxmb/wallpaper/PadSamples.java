@@ -11,6 +11,15 @@ final class PadSamples {
     private long started;
     private boolean havePacket;
     float x, y, z, g;
+    private final PadSamples controller;
+    final PadSamples phone;
+
+    PadSamples() { this(null, null); }
+
+    PadSamples(PadSamples controller, PadSamples phone) {
+        this.controller = controller;
+        this.phone = phone;
+    }
 
     void start(int rotation, long started) {
         this.rotation = rotation;
@@ -58,6 +67,7 @@ final class PadSamples {
 
     // Sample again for each 60 Hz particle update, including the two ticks of a 30 fps frame.
     boolean sample(long time) {
+        if (controller != null) return sampleBoth(time);
         int i = at(accelerationTimes, accelerationIndex, time);
         if (i < 0) {
             havePacket = false;
@@ -69,6 +79,44 @@ final class PadSamples {
         x = xs[i]; y = ys[i]; z = zs[i];
         int j = at(gyroTimes, gyroIndex, time);
         g = j < 0 ? channel(0) : gs[j];
+        return true;
+    }
+
+    // Gravity can point in entirely different directions on a phone and a pad.
+    // Shake reads successive differences, so follow the stronger motion per
+    // tick without ever splicing the two absolute poses or summing a shake.
+    private boolean sampleBoth(long time) {
+        float cx = controller.x, cy = controller.y, cz = controller.z;
+        float px = phone.x, py = phone.y, pz = phone.z;
+        boolean hadController = controller.havePacket, hadPhone = phone.havePacket;
+        boolean padLive = controller.sample(time), phoneLive = phone.sample(time);
+        if (!padLive && !phoneLive) {
+            havePacket = false;
+            return false;
+        }
+        if (!havePacket) {
+            PadSamples initial = padLive ? controller : phone;
+            x = initial.x; y = initial.y; z = initial.z;
+            havePacket = true;
+        } else {
+            if (padLive && hadController) {
+                cx = controller.x - cx; cy = controller.y - cy; cz = controller.z - cz;
+            } else cx = cy = cz = 0;
+            if (phoneLive && hadPhone) {
+                px = phone.x - px; py = phone.y - py; pz = phone.z - pz;
+            } else px = py = pz = 0;
+            if (cx * cx + cy * cy + cz * cz >= px * px + py * py + pz * pz) {
+                x += cx; y += cy; z += cz;
+            } else {
+                x += px; y += py; z += pz;
+            }
+        }
+        // Yaw rates have a common zero. Keep the stronger rate per direction,
+        // cancelling opposite turns smoothly instead of flipping between them.
+        float zero = channel(0);
+        float cg = padLive ? controller.g - zero : 0;
+        float pg = phoneLive ? phone.g - zero : 0;
+        g = zero + Math.max(0, Math.max(cg, pg)) + Math.min(0, Math.min(cg, pg));
         return true;
     }
 }

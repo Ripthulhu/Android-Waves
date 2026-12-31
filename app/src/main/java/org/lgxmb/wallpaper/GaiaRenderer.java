@@ -23,13 +23,13 @@ final class GaiaRenderer {
     private int nextMap;
     private int levelIndex, row;
 
-    GaiaRenderer(WaveRenderer renderer, AssetManager assets) throws Exception {
+    GaiaRenderer(WaveRenderer renderer, AssetManager assets, WaveRenderer.Output output) throws Exception {
         int[] limit = new int[1];
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
         maxSize = limit[0];
         textures = GaiaMaps.request(assets, maxSize);
         program = renderer.gaiaProgram();
-        program.use();
+        setOutput(output);
         program.i("uSurface", 0);
         program.i("uClouds", 1);
         program.i("uCities", 2);
@@ -44,46 +44,52 @@ final class GaiaRenderer {
 
     boolean ready() { return nextMap == maps.length; }
 
-    void prepare(boolean inheritedFrame) { prepare(inheritedFrame, 0); }
+    // Gaia can warm in SDR before the wallpaper swaps to an HDR surface on the same context.
+    void setOutput(WaveRenderer.Output output) {
+        program.use();
+        program.i("uHdr", output == WaveRenderer.Output.HDR10 ? 1 : 0);
+    }
 
-    void prepare(boolean inheritedFrame, long uploadBudgetNs) {
+    void prepare(boolean inheritedFrame) { prepare(inheritedFrame, 0, 0); }
+
+    void prepare(boolean inheritedFrame, long uploadBudgetNs, int stripBytes) {
         if (ready()) return;
         GaiaMaps available = inheritedFrame ? textures.join() : textures.getNow(null);
         if (available == null) return;
         long deadline = uploadBudgetNs > 0 ? System.nanoTime() + uploadBudgetNs : 0;
-        do { uploadNext(available.maps[nextMap], deadline); } while (inheritedFrame && !ready());
+        do { uploadNext(available.maps[nextMap], deadline, stripBytes); } while (inheritedFrame && !ready());
     }
 
-    private void uploadNext(GaiaMaps.Map map, long deadline) {
+    private void uploadNext(GaiaMaps.Map map, long deadline, int stripBytes) {
         glBindTexture(GL_TEXTURE_2D, maps[nextMap]);
         // A shared cache may also contain levels from a larger context.
         int first = 0;
         while ((Math.max(map.width(), map.height()) >> first) > maxSize) first++;
-        if (levelIndex == 0) levelIndex = first;
+        if (levelIndex == 0 && row == 0) {
+            levelIndex = first;
+            // Allocate once. Android's compressed upload binding expects a data
+            // buffer even for the first strip of a partially populated image.
+            glTexStorage2D(GL_TEXTURE_2D, map.levels().length - first, GL_COMPRESSED_RGB8_ETC2,
+                    Math.max(1, map.width() >> first), Math.max(1, map.height() >> first));
+        }
         while (levelIndex < map.levels().length) {
             int width = Math.max(1, map.width() >> levelIndex);
             int height = Math.max(1, map.height() >> levelIndex);
             ByteBuffer level = map.levels()[levelIndex];
             int gpuLevel = levelIndex - first;
-            if ((deadline != 0 && level.remaining() > 262144) || row > 0) {
-                // ANGLE decodes ETC2 on the CPU. Submit whole rows of 4x4 blocks
-                // between frames without resampling the image or dropping mip levels.
-                if (row == 0) glCompressedTexImage2D(GL_TEXTURE_2D, gpuLevel, GL_COMPRESSED_RGB8_ETC2,
-                        width, height, 0, level.remaining(), null);
+            int rows = height - row;
+            if ((deadline != 0 && level.remaining() > stripBytes) || row > 0) {
+                // Submit whole rows of ETC2 blocks without dropping mip levels.
                 int stride = ((width + 3) / 4) * 8;
-                int rows = Math.min(height - row, 4 * Math.max(1, 262144 / stride));
+                if (deadline != 0) rows = Math.min(rows, 4 * Math.max(1, stripBytes / stride));
                 int bytes = stride * ((rows + 3) / 4);
-                ByteBuffer slice = level.duplicate();
-                slice.position(row / 4 * stride);
-                slice.limit(slice.position() + bytes);
-                glCompressedTexSubImage2D(GL_TEXTURE_2D, gpuLevel, 0, row, width, rows,
-                        GL_COMPRESSED_RGB8_ETC2, bytes, slice);
-                row += rows;
-            } else {
-                glCompressedTexImage2D(GL_TEXTURE_2D, gpuLevel, GL_COMPRESSED_RGB8_ETC2,
-                        width, height, 0, level.remaining(), level);
-                row = height;
+                level = level.duplicate();
+                level.position(row / 4 * stride);
+                level.limit(level.position() + bytes);
             }
+            glCompressedTexSubImage2D(GL_TEXTURE_2D, gpuLevel, 0, row, width, rows,
+                    GL_COMPRESSED_RGB8_ETC2, level.remaining(), level);
+            row += rows;
             if (row == height) { levelIndex++; row = 0; }
             if (deadline != 0 && System.nanoTime() >= deadline) return;
         }

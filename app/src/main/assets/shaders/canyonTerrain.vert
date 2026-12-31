@@ -139,6 +139,26 @@ void main() {
         surface = gridPoint(x,z,mat3(back,centre,front),path);
         surface.point.x += release * centre.x;
         surface.slopes.y += release * (centre.z - back.z);
+
+        // Keep loose tiles from flashing across the lens. Scale all four corners
+        // about a shared centre, leaving attached terrain and distant tiles intact.
+        vec2 mid = vec2(cellX, cellZ) + .5;
+        float slide = .5 * (slideAt(cellZ) + slideAt(cellZ + 1));
+        vec2 offset = vec2((mid.x - 64. - slide) * terrainScale.y, mid.y - progress) - eye.xz;
+        float dist2 = dot(offset, offset);
+        if (dist2 < 49. && release != 0.) {
+            vec3 g0 = z == cellZ ? centre : back, g1 = z == cellZ ? front : centre;
+            vec2 b0 = .5 * (band(cellX, cellZ) + band(cellX + 1, cellZ));
+            vec2 b1 = .5 * (band(cellX, cellZ + 1) + band(cellX + 1, cellZ + 1));
+            float y = .5 * (dot(b0, g0.xy) + dot(b1, g1.xy));
+            y = min(y, eye.y - 3. + .18 * dist2) + .5 * release * (g0.x + g1.x);
+            float eyeDistance = length(vec3(offset, y - eye.y));
+            float shrink = (1. - smoothstep(.8, 7., eyeDistance))
+                         * smoothstep(0., 3., abs(release) * terrainScale.x);
+            grid = mix(grid, mid, shrink);
+            path.x = mix(path.x, slide, shrink);
+            surface.point.x = mix(surface.point.x, y, shrink);
+        }
     } else {
         int width = smoothTerrain ? 255 : 128;
         int col = gl_VertexID % width, row = gl_VertexID / width + refinedRows.z;

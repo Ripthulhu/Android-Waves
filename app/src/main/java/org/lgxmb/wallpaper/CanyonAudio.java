@@ -11,6 +11,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
 import java.util.Arrays;
+import java.util.concurrent.ForkJoinPool;
 
 /** Wallpaper, preview and dream share one playback reader. */
 final class CanyonAudio {
@@ -32,7 +33,10 @@ final class CanyonAudio {
         if (capture != null && shizukuAudio == sessionFallback && capture.allowShizuku == sessionFallback
                 && capture.responseBoostDb == responseBoostDb) return;
         synchronized (CanyonAudio.class) {
-            if (shared == null) shared = new Capture(context);
+            if (shared == null) {
+                shared = new Capture(context);
+                ForkJoinPool.commonPool().execute(shared::start);
+            }
             if (capture == null) {
                 capture = shared;
                 if (++capture.users == 1) {
@@ -73,20 +77,21 @@ final class CanyonAudio {
     }
 
     boolean snapshot(long previousFrameNs, long frameNs, float[] output) {
-        if (capture != null) return capture.history.readFrame(previousFrameNs, frameNs, output);
+        MusicSnapshots ready = history();
+        if (ready != null) return ready.readFrame(previousFrameNs, frameNs, output);
         Arrays.fill(output, 0);
         return false;
     }
 
     MusicSnapshots history() { return capture != null ? capture.history : null; }
 
-    private static final class Capture implements Runnable {
+    private static final class Capture extends HandlerThread {
         private final Context context;
-        private final HandlerThread thread = new HandlerThread("Canyon audio");
-        private final Handler handler;
-        private final CanyonSpectrum spectrum = new CanyonSpectrum();
+        private final Runnable read = this::poll;
+        private Handler handler;
+        private CanyonSpectrum spectrum;
         private final PlaybackSessionFallback fallback = new PlaybackSessionFallback();
-        private final MusicSnapshots history = new MusicSnapshots();
+        private volatile MusicSnapshots history;
         private final float[] next = new float[MusicBands.SNAPSHOT_SIZE];
         private volatile int responseBoostDb;
         private volatile boolean allowShizuku;
@@ -102,20 +107,31 @@ final class CanyonAudio {
         private int retryDelay = 250;
 
         Capture(Context context) {
+            super("Canyon audio");
             this.context = context;
-            thread.start();
-            handler = new Handler(thread.getLooper());
+        }
+
+        @Override protected void onLooperPrepared() {
+            spectrum = new CanyonSpectrum();
+            MusicSnapshots snapshots = new MusicSnapshots();
+            synchronized (CanyonAudio.class) {
+                history = snapshots;
+                handler = new Handler(getLooper());
+            }
+            poll();
         }
 
         void schedule(long delay) {
-            handler.removeCallbacks(this);
-            handler.postDelayed(this, delay);
+            // The first poll uses the latest users and settings, including a stop during startup.
+            if (handler == null) return;
+            handler.removeCallbacks(read);
+            handler.postDelayed(read, delay);
         }
 
         // Called while holding the shared reader lock so an old reader cannot disconnect a new one.
         void invalidateSession(boolean keepShizuku) {
             sourceRevision++;
-            history.clear();
+            if (history != null) history.clear();
             stopSessionLookup(keepShizuku);
             schedule(0);
         }
@@ -127,7 +143,7 @@ final class CanyonAudio {
             else ShizukuPlayback.setEnabled(false);
         }
 
-        @Override public void run() {
+        private void poll() {
             boolean idle;
             boolean discoverSession;
             boolean lookupActive;
@@ -145,7 +161,7 @@ final class CanyonAudio {
             if (idle) {
                 closeInput();
                 // A stop can queue another immediate read while this callback waits for the lock.
-                thread.quit();
+                quit();
                 return;
             }
             int delay = 5000;

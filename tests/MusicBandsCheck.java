@@ -73,6 +73,15 @@ public final class MusicBandsCheck {
         assert history.readFrame(Long.MIN_VALUE, 50_000_000L, bands) && bands[92] == 0 : "Replayed on startup";
         assert history.readFrame(0, 150_000_000L, bands) && bands[92] == 0 : "Replayed after a pause";
         assert !history.readFrame(0, 300_000_000L, bands) : "Held an expired sample";
+
+        // A live stall still simulates its final 100 ms. Keep just that part of the audio.
+        bands[91] = 1;
+        history.record(80_000_000L, bands);
+        bands[91] = 0;
+        history.record(95_000_000L, bands);
+        assert history.readFrame(0, 150_000_000L, bands) && bands[91] == 1 && bands[92] == 0
+                : "Peak window disagrees with the simulation after a stall";
+        assert history.readFrame(Long.MIN_VALUE, 150_000_000L, bands) && bands[91] == 0 : "Replayed on startup";
     }
 
     private static float cycle(int fps, float[] bands) {

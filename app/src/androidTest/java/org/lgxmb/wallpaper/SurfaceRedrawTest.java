@@ -28,6 +28,76 @@ import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public final class SurfaceRedrawTest {
+    @Test public void onlyTheLastQueuedShowStartsAnimation() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        WaveRenderHost host = new WaveRenderHost(app, display, WaveScene.Host.PREVIEW);
+        CountDownLatch resume = new CountDownLatch(1);
+        try (ImageReader reader = ImageReader.newInstance(480, 240, PixelFormat.RGBA_8888, 3)) {
+            host.surfaceCreated(reader.getSurface());
+            host.surfaceChanged(480, 240);
+            Handler queue = (Handler) hostField("handler").get(host);
+            Field posted = hostField("framePosted");
+            FutureTask<Boolean> first = new FutureTask<>(() -> posted.getBoolean(host));
+            FutureTask<Boolean> hidden = new FutureTask<>(() -> posted.getBoolean(host));
+            FutureTask<Boolean> last = new FutureTask<>(() -> posted.getBoolean(host));
+            // Hold the queue as a slow swap would while the launcher changes visibility.
+            queue.post(() -> {
+                try {
+                    resume.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            host.setVisible(true);
+            queue.post(first);
+            host.setVisible(false);
+            queue.post(hidden);
+            host.setVisible(true);
+            queue.post(last);
+            resume.countDown();
+            assertEquals(false, first.get(5, TimeUnit.SECONDS));
+            assertEquals(false, hidden.get(5, TimeUnit.SECONDS));
+            assertEquals(true, last.get(5, TimeUnit.SECONDS));
+            host.setVisible(false);
+            host.surfaceDestroyed();
+        } finally {
+            resume.countDown();
+            host.close();
+        }
+    }
+
+    @Test public void onlySceneOwnerObservesPlayback() throws Exception {
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Display display = app.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
+        // A preview gives this test a private scene on which to simulate the fullscreen handoff.
+        WaveRenderHost host = new WaveRenderHost(app, display, WaveScene.Host.PREVIEW);
+        try (ImageReader reader = ImageReader.newInstance(240, 120, PixelFormat.RGBA_8888, 3)) {
+            WaveScene scene = (WaveScene) hostField("scene").get(host);
+            Handler queue = (Handler) hostField("handler").get(host);
+            Object playback = hostField("playback").get(host);
+            Field listening = MusicPlayback.class.getDeclaredField("listening");
+            listening.setAccessible(true);
+            Object fullscreen = new Object();
+            host.previewCanyon(true);
+            host.surfaceCreated(reader.getSurface());
+            host.surfaceChanged(reader.getWidth(), reader.getHeight());
+            for (boolean covered : new boolean[]{true, false}) {
+                synchronized (scene) {
+                    if (covered) scene.activate(fullscreen, WaveScene.Host.FULLSCREEN);
+                    else scene.deactivate(fullscreen);
+                }
+                host.setVisible(true);
+                FutureTask<Boolean> check = new FutureTask<>(() -> listening.getBoolean(playback));
+                queue.post(check);
+                assertEquals(!covered, check.get(5, TimeUnit.SECONDS));
+                host.setVisible(false);
+            }
+        } finally {
+            host.close();
+        }
+    }
+
     @SuppressWarnings("deprecation")
     @Test public void canyonPreviewTiltFollowsDisplayWhenSurfaceHasTheOppositeAspect() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -116,6 +186,10 @@ public final class SurfaceRedrawTest {
         Display display = context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         WaveRenderHost host = new WaveRenderHost(context, display, WaveScene.Host.WALLPAPER);
         try (ImageReader reader = ImageReader.newInstance(480, 240, PixelFormat.RGBA_8888, 3)) {
+            // The default display retains the last full-screen test's visualizer.
+            // Exercise the cold Waves redraw without inheriting a Canyon or Gaia fade.
+            WaveScene scene = (WaveScene) hostField("scene").get(host);
+            synchronized (scene) { scene.pauseForBatterySaver(); }
             SurfaceHolder holder = holder(reader.getSurface());
             host.surfaceCreated(holder);
             host.surfaceChanged(holder, PixelFormat.RGBA_8888, 480, 240);

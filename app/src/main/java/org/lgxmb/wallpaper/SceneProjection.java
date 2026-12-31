@@ -65,4 +65,53 @@ final class SceneProjection {
         result[0] = Math.max(0, (low + lift + 1) * .5f - margin);
         result[1] = Math.min(1, (high + lift + 1) * .5f + margin);
     }
+
+    // Narrow the full sheet's band to the portion inside the portrait camera.
+    // With nonnegative basis weights and positive W, the projected vertices of
+    // each mesh column lie in the convex hull of its 19 horizontal spline samples.
+    static void visibleWaveBand(float[] controls, float[] basis, float scaleX, float pan, float lift,
+                                int width, int height, float[] result) {
+        if (width > height || width <= 0 || scaleX <= 1) return;
+        for (int i = 3; i < controls.length; i += 4) if (!(controls[i] > .00001f)) return;
+        float edge = 1 + 4f / width; // Two pixels of guard at either clip edge.
+        float left = (-edge - pan) / scaleX, right = (edge - pan) / scaleX;
+        float low = Float.POSITIVE_INFINITY, high = Float.NEGATIVE_INFINITY;
+        float minX = low, minY = low, maxX = high, maxY = high;
+        for (int x = 0; x < 128; x++) {
+            int b = (x % 8) * 4;
+            float a0 = basis[b], a1 = basis[b + 1], a2 = basis[b + 2], a3 = basis[b + 3];
+            float x0 = Float.POSITIVE_INFINITY, x1 = Float.NEGATIVE_INFINITY, y0 = x0, y1 = x1;
+            for (int i = (x / 8) * 4; i < controls.length; i += 19 * 4) {
+                float w = a0 * controls[i + 3] + a1 * controls[i + 7]
+                        + a2 * controls[i + 11] + a3 * controls[i + 15];
+                if (!(w > .00001f)) return;
+                float invW = 1 / w;
+                float px = (a0 * controls[i] + a1 * controls[i + 4]
+                        + a2 * controls[i + 8] + a3 * controls[i + 12]) * invW;
+                float py = (a0 * controls[i + 1] + a1 * controls[i + 5]
+                        + a2 * controls[i + 9] + a3 * controls[i + 13]) * invW;
+                x0 = Math.min(x0, px);
+                x1 = Math.max(x1, px);
+                y0 = Math.min(y0, py);
+                y1 = Math.max(y1, py);
+            }
+            // Both meshes have columns 0, 3, 5, ..., 127. Keep the whole span
+            // between them, including any fine columns, if it crosses the view.
+            minX = Math.min(minX, x0);
+            maxX = Math.max(maxX, x1);
+            minY = Math.min(minY, y0);
+            maxY = Math.max(maxY, y1);
+            if (x < 3 || (x & 1) == 0) continue;
+            if (minX <= right && maxX >= left) {
+                low = Math.min(low, minY);
+                high = Math.max(high, maxY);
+            }
+            minX = x0; maxX = x1;
+            minY = y0; maxY = y1;
+        }
+        if (low > high) return;
+        float margin = 24f / height;
+        result[0] = Math.max(result[0], (low + lift + 1) * .5f - margin);
+        result[1] = Math.min(result[1], (high + lift + 1) * .5f + margin);
+    }
 }

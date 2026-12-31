@@ -7,12 +7,14 @@ final class CanyonFeedback {
     float frames;
     private float frameWidth = 1;
     private double sceneSeconds = Double.NaN;
+    private final double[] intervals = new double[6];
+    private int nextInterval, intervalCount;
     private float backgroundGain, terrainGain, tiltX, tiltY;
 
     boolean updateView(double time, float background, float terrain, float horizontal, float vertical) {
         // Both surfaces follow the same terrain clock, even when only the other surface advances it.
         double elapsed = time - sceneSeconds;
-        frames = elapsed > 0 && elapsed <= .25 ? (float) (elapsed * 60) : 0;
+        frames = trailFrames(elapsed);
         boolean changed = sceneSeconds != time || backgroundGain != background || terrainGain != terrain
                 || tiltX != horizontal || tiltY != vertical;
         sceneSeconds = time;
@@ -21,6 +23,31 @@ final class CanyonFeedback {
         tiltX = horizontal;
         tiltY = vertical;
         return changed;
+    }
+
+    // Blue and Voyage rotate a single prior image. One late draw otherwise
+    // swings the entire reflection out and back. Estimate only the trail's
+    // cadence, trimming one long and one short interval from the recent draws.
+    private float trailFrames(double elapsed) {
+        if (elapsed == 0) return 0;
+        // One missed draw at the 30 fps cap spans 66.7 ms. Allow that outlier
+        // only on a slow cadence, keeping the normal cutoff on faster surfaces.
+        boolean slow = intervalCount >= 2 && intervals[(nextInterval + intervals.length - 1) % intervals.length] >= .025;
+        if (!(elapsed > 0 && elapsed <= (slow ? .075 : .05))) {
+            nextInterval = intervalCount = 0;
+            return elapsed > 0 && elapsed <= .25 ? (float) (elapsed * 60) : 0;
+        }
+        intervals[nextInterval] = elapsed;
+        nextInterval = (nextInterval + 1) % intervals.length;
+        if (intervalCount < intervals.length) intervalCount++;
+        if (intervalCount < 3) return (float) (elapsed * 60);
+        double low = elapsed, high = elapsed, sum = 0;
+        for (int i = 0; i < intervalCount; i++) {
+            low = Math.min(low, intervals[i]);
+            high = Math.max(high, intervals[i]);
+            sum += intervals[i];
+        }
+        return (float) ((sum - low - high) * 60 / (intervalCount - 2));
     }
 
     void reset() { setTransform(1, 0, 0, 1); }

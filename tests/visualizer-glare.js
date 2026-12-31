@@ -17,8 +17,9 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         return image;
     };
-    const blurLevels = (levels, format) => {
-        const blur = program(vertex, blurShader);
+    const blur = program(vertex, blurShader);
+    const blurProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+    {
         // The 14:17:27 transition has red, green and blue radii of 4, 4 and 5.
         const weights = new Float32Array(24);
         [1.682857, 1.904, 2.147619].forEach((sigma, c) => {
@@ -34,14 +35,26 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         gl.uniform3fv(blur('uWeight[0]'), weights);
         gl.uniform1i(blur('uBounded'), 0);
         gl.uniform1i(blur('uRadius'), 5);
+    }
+    const blurLevels = (levels, format) => {
+        gl.useProgram(blurProgram);
+        gl.uniform2i(blur('uPackedRows'), 0, 0);
+        const rows = make(levels[0].width, levels.reduce((n, l) => n + l.height, 0), format);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, rows.framebuffer);
+        let y = 0;
         for (const {image, width, height} of levels) {
-            const row = make(width, height, format);
             bind(0, image);
             gl.uniform2f(blur('uStep'), 1 / width, 0);
-            draw(row, width, height);
-            bind(0, row);
-            gl.uniform2f(blur('uStep'), 0, 1 / height);
+            gl.viewport(0, y, width, height);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            y += height;
+        }
+        bind(0, rows);
+        y = 0;
+        for (const {image, width, height} of levels) {
+            gl.uniform2i(blur('uPackedRows'), y, height);
             draw(image, width, height);
+            y += height;
         }
     };
     // A dimmed Gaia shot keeps its halo in proportion. A negative threshold still leaves black space black.
@@ -251,8 +264,26 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     checkHalo('Gaia');
     gl.uniform1f(addonSum('uGaiaWhite'), 0);
     checkHalo('Add-on');
+    // At 6720 x 2560 this is the first level for Allseeing 05 and both waves.
+    const desktop = make(189,64,gl.RGBA16F);
+    gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);
+    bind(0,desktop);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,94,31,1,2,gl.RGBA,gl.FLOAT,
+                     new Float32Array([1,0,0,1,1,0,0,1]));
+    const centreLine = make(1513,1,gl.RGBA16F);
+    const checkDesktop = name => {
+        bind(0,desktop);
+        draw(centreLine,1513,1);
+        const samples = new Float32Array(12);
+        gl.readPixels(755,0,3,1,gl.RGBA,gl.FLOAT,samples);
+        if (samples[4]<.5 || Math.abs(samples[4]-samples[0])>.025)
+            throw Error(name+' has a hard corner on a 64-row glow: '+samples);
+    };
+    checkDesktop('Allseeing');
     const waveSum = program(vertex, sumShader);
     gl.uniform1fv(waveSum('uWeight[0]'), new Float32Array([1, 0, 0, 0, 0, 0]));
+    checkDesktop('Waves');
+    bind(0,coarse);
     checkHalo('Purple Wave');
     // Both paths now resolve through the pyramid. Check its coarsest index as well.
     gl.uniform1fv(waveSum('uWeight[0]'), new Float32Array([0, 0, 0, 0, 0, 1]));
@@ -547,10 +578,27 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
     if (at(middle + 5, middle, 0) > .0001 || at(middle + 5, middle, 2) < .002) {
         throw Error('Purple Wave blur lost the wider blue halo');
     }
+    // Adjacent one-row levels must never sample each other or the previous frame.
+    const tiny = [3, 1].map(width => ({image: make(width, 1, gl.RGBA16F), width, height: 1}));
+    for (const red of [0, 1]) {
+        const colours = [[red, 0, 1-red, 1], [1-red, 0, red, 1]];
+        tiny.forEach(({image}, i) => {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, image.framebuffer);
+            gl.clearBufferfv(gl.COLOR, 0, colours[i]);
+        });
+        blurLevels(tiny, gl.RGBA16F);
+        tiny.forEach(({image, width}, i) => {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, image.framebuffer);
+            const rgba = new Float32Array(4 * width);
+            gl.readPixels(0, 0, width, 1, gl.RGBA, gl.FLOAT, rgba);
+            if (!rgba.every((value, j) => Math.abs(value - colours[i][j % 4]) < .002))
+                throw Error('Packed wave glare crossed a row or frame boundary: ' + rgba);
+        });
+    }
     for (const halfFloat of [false, true]) {
-        const width = halfFloat ? 96 : 192, height = halfFloat ? 192 : 96;
-        const format = halfFloat ? gl.RGBA16F : gl.RGBA8;
-        const scene = make(width, height, format);
+        const width = halfFloat ? 288 : 512, height = halfFloat ? 512 : 288;
+        const format = halfFloat ? gl.RGBA16F : gl.RGB10_A2;
+        const scene = make(width, height, halfFloat ? gl.RGBA16F : gl.RGBA8);
         gl.clearBufferfv(gl.COLOR, 0, [.15, .15, .15, .75]);
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(width / 2 - 8, height / 2 - 8, 16, 16);
@@ -561,8 +609,8 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
         const levels = [];
         const count = 6;
         for (let i = 0; i < count; i++) {
-            const w = Math.max(1, width >> (i + 2));
-            const h = Math.max(1, height >> (i + 2));
+            const w = Math.max(1, (width < height ? 64 : 128) >> i);
+            const h = Math.max(1, (width < height ? 128 : 64) >> i);
             const image = make(w, h, format);
             if (i) gl.uniform2f(down('uBoxSize'), levels[i-1].width / w, levels[i-1].height / h);
             gl.uniform2f(down('uKnee'), .260814, 1);
@@ -572,12 +620,13 @@ function checkVisualizerGlare(gl, program, target, vertex, downShader, sumShader
             levels.push({image, width: w, height: h});
         }
         blurLevels(levels, format);
-        const combined = make(width / 2, height / 2, format);
+        const resolveWidth = 3 * levels[0].width, resolveHeight = 3 * levels[0].height;
+        const combined = make(resolveWidth, resolveHeight, format);
         const sum = program(vertex, sumShader);
         gl.uniform1iv(sum('uLevels[0]'), Int32Array.from({length: count}, (_, i) => i));
         gl.uniform1fv(sum('uWeight[0]'), Float32Array.from({length: count}, () => .25 / count));
         for (let i = 0; i < count; i++) bind(i, levels[i].image);
-        draw(combined, width / 2, height / 2);
+        draw(combined, resolveWidth, resolveHeight);
 
         program(vertex, copyShader);
         bind(0, combined);

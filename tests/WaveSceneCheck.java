@@ -22,6 +22,7 @@ public final class WaveSceneCheck {
     public static void main(String[] args) throws Exception {
         JSONObject reference = new JSONObject(Files.readString(Path.of(args[0])));
         displayLifetime();
+        coldWallpaper(reference);
         brightnessTransitions(reference);
         continuity(reference);
         viewportAndMotion(reference);
@@ -49,6 +50,56 @@ public final class WaveSceneCheck {
         visualizerCycle();
         canyonTilt(reference);
         System.out.println("Shared scene handoff checks passed");
+    }
+
+    private static void coldWallpaper(JSONObject reference) throws Exception {
+        for (int hz : new int[]{24, 60, 120, 144}) {
+            WaveIntro intro = new WaveIntro();
+            intro.start();
+            for (int i = 1; i <= 7 * hz; i++) {
+                float last = intro.sparkles;
+                intro.advance(60. / hz, 1);
+                check(intro.sparkles >= last && intro.sparkles <= 1, "Sparkles reversed");
+                if (i == 4 * hz) check(intro.sparkles == 0 && Math.abs(intro.ribbon - .91037) < .001,
+                        "Ribbon warms up before the sparkle reveal");
+                if (i == 13 * hz / 2) check(Math.abs(intro.sparkles - .684985) < .00001
+                        && Math.abs(intro.launch - 1.31133) < .001, "Clock retarget must include particle launches");
+            }
+            check(!intro.active() && intro.ribbon == 1 && intro.sparkles == 1 && intro.launch == .19f,
+                    "Startup failed to restore the normal profile");
+        }
+        WaveScene scene = new WaveScene();
+        scene.initialize(reference);
+        scene.activate(scene, WALLPAPER);
+        scene.configure(settings(Map.of()));
+        scene.startWallpaperIntro();
+        check(scene.particles.instanceCount == 0 && scene.wave.intro.ribbon == 0, "Startup inherited a settled field");
+        long now = 1_000_000_000L;
+        scene.advance(scene, now);
+        for (int i = 0; i < 300; i++) scene.advance(scene, now += FRAME);
+        float progress = scene.wave.intro.sparkles;
+        check(progress > 0 && progress < .1 && scene.particles.instanceCount > 0, "Hidden field must fill before reveal");
+        scene.deactivate(scene);
+        scene.activate(scene, WALLPAPER);
+        scene.startWallpaperIntro();
+        scene.advance(scene, now += 60_000_000_000L);
+        check(scene.wave.intro.sparkles == progress, "Home return replayed or skipped the intro");
+        scene.setVisualizer(scene, WallpaperSettings.MUSIC_WAVE);
+        for (int i = 0; i < 32; i++) scene.advance(scene, now += FRAME);
+        check(!scene.wave.intro.active() && scene.wave.musicBlend == 1, "Music must take over the reveal");
+        scene.startWallpaperIntro();
+        check(!scene.wave.intro.active(), "Surface replacement restarted the intro");
+        WaveScene paused = new WaveScene();
+        paused.initialize(reference);
+        paused.pauseForBatterySaver();
+        paused.startWallpaperIntro();
+        check(!paused.wave.intro.active(), "Leaving Battery Saver restarted the intro");
+        WaveScene playing = new WaveScene();
+        playing.initialize(reference);
+        playing.activate(playing, WALLPAPER);
+        playing.setVisualizer(playing, WallpaperSettings.MUSIC_GAIA);
+        playing.startWallpaperIntro();
+        check(!playing.wave.intro.active(), "Startup must not hide an active visualizer");
     }
 
     private static void brightnessTransitions(JSONObject reference) throws Exception {

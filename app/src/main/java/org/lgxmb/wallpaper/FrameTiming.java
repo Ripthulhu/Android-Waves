@@ -4,8 +4,8 @@ package org.lgxmb.wallpaper;
 final class FrameTiming {
     private long periodNs = 1_000_000_000L / 60;
     private long refreshNs = 1_000_000_000L / 60;
-    private long previousNs, nextFrameNs;
-    private long lastRenderNs = Long.MIN_VALUE;
+    private long previousNs = Long.MIN_VALUE, nextFrameNs;
+    private long lastCallbackNs = Long.MIN_VALUE, lastGapNs = Long.MIN_VALUE, lastRenderNs = Long.MIN_VALUE;
 
     void setFramesPerSecond(int fps) {
         long period = 1_000_000_000L / fps;
@@ -20,17 +20,33 @@ final class FrameTiming {
     }
 
     void pause() {
-        previousNs = 0;
-        lastRenderNs = Long.MIN_VALUE;
+        previousNs = lastCallbackNs = lastGapNs = lastRenderNs = Long.MIN_VALUE;
     }
 
     boolean shouldRender(long frameTimeNs) {
-        long toleranceNs = Math.min(periodNs, refreshNs) / 2;
+        if (frameTimeNs <= lastCallbackNs) return false;
+        // Android can deliver fewer callbacks than the reported refresh rate.
+        // Treat recurring gaps within the 100 ms simulation window as normal cadence.
+        long callbackNs = lastCallbackNs == Long.MIN_VALUE ? refreshNs : frameTimeNs - lastCallbackNs;
+        boolean gap = callbackNs > refreshNs * 3 / 2;
+        boolean isolatedMiss = gap && (lastGapNs == Long.MIN_VALUE || frameTimeNs - lastGapNs > 100_000_000L);
+        if (gap) lastGapNs = frameTimeNs;
+        lastCallbackNs = frameTimeNs;
+        // A refresh-rate change can reach Choreographer before the display listener.
+        long toleranceNs = Math.min(periodNs, Math.min(refreshNs, callbackNs)) / 2;
         if (lastRenderNs != Long.MIN_VALUE && frameTimeNs + toleranceNs < nextFrameNs) return false;
         // Follow a steady display cadence within 3% of the request. Small clock differences
         // otherwise accumulate until we skip a refresh. Fractional rates keep their deadlines.
-        if (lastRenderNs == Long.MIN_VALUE || Math.abs(frameTimeNs - lastRenderNs - periodNs) <= periodNs * 3 / 100
-                || nextFrameNs + periodNs <= frameTimeNs - toleranceNs) {
+        long driftNs = periodNs * 3 / 100;
+        // A 2,1,2 sequence of 120 Hz pulses also contains perfect 60 Hz
+        // intervals. Re-anchoring to a late one keeps us stuck at 48 fps.
+        boolean onCadence = lastRenderNs != Long.MIN_VALUE
+                && Math.abs(frameTimeNs - lastRenderNs - periodNs) <= driftNs
+                && (!gap || frameTimeNs - nextFrameNs <= toleranceNs);
+        // Reset only the deadline after a miss. Animation and audio keep the actual timestamp.
+        if (lastRenderNs == Long.MIN_VALUE || onCadence
+                || nextFrameNs + periodNs <= frameTimeNs + driftNs
+                || (isolatedMiss && frameTimeNs - nextFrameNs > toleranceNs + driftNs)) {
             nextFrameNs = frameTimeNs;
         }
         lastRenderNs = frameTimeNs;
@@ -39,8 +55,9 @@ final class FrameTiming {
     }
 
     float deltaSeconds(long nowNs) {
-        float seconds = previousNs == 0 ? 0
-                : Math.max(0, Math.min(0.1f, (nowNs - previousNs) / 1_000_000_000f));
+        if (nowNs <= previousNs) return 0;
+        float seconds = previousNs == Long.MIN_VALUE ? 0
+                : Math.min(0.1f, (nowNs - previousNs) / 1_000_000_000f);
         previousNs = nowNs;
         return seconds;
     }

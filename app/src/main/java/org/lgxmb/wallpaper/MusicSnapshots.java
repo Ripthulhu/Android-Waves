@@ -21,11 +21,14 @@ final class MusicSnapshots {
         return readPeaks(timeNs, timeNs, offset, output);
     }
 
+    static long frameStart(long previousFrameNs, long frameNs) {
+        // Start on the latest packet. A live stall still simulates the last 100 ms.
+        return previousFrameNs == Long.MIN_VALUE ? frameNs : Math.max(previousFrameNs, frameNs - 100_000_000L);
+    }
+
     boolean readFrame(long previousFrameNs, long frameNs, float[] output) {
-        // Use the display timestamp at both ends. Captures arriving during a late
-        // callback belong to the next frame. On startup or resume take only the latest.
-        if (previousFrameNs < frameNs - 100_000_000L) previousFrameNs = frameNs;
-        return readPeaks(previousFrameNs, frameNs, 0, output);
+        // Captures arriving during a late callback belong to the next frame.
+        return readPeaks(frameStart(previousFrameNs, frameNs), frameNs, 0, output);
     }
 
     /** A native tick takes each band's peak over new samples. Between captures, hold the latest reading. */

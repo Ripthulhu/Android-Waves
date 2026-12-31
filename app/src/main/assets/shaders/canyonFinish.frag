@@ -35,28 +35,43 @@ float grainGain(vec2 drift) {
     return mix(still, moving, smoothstep(0., 1., dot(shift, shift)));
 }
 
-vec3 defocused(float layer) {
-    // Adjacent fragments can select different cones. These are single-level targets.
-    if (layer <= 0.) return textureLod(cone0, vUV, 0.).rgb;
-    if (layer < 1.) return mix(textureLod(cone0, vUV, 0.).rgb, textureLod(cone1, vUV, 0.).rgb, layer);
-    if (layer < 2.) return mix(textureLod(cone1, vUV, 0.).rgb, textureLod(cone2, vUV, 0.).rgb, layer - 1.);
-    if (layer < 3.) return mix(textureLod(cone2, vUV, 0.).rgb, textureLod(cone3, vUV, 0.).rgb, layer - 2.);
-    return textureLod(cone3, vUV, 0.).rgb;
+// A single cone texel spans nearly nine pixels at 2560p. A quadratic B-spline
+// keeps its slope continuous across those cells. Two symmetric bilinear taps
+// per axis give the exact three weights, including at a texel boundary.
+vec2 lensOffset(vec2 uv, vec2 size) {
+    vec2 phase = fract(uv * size) - .5;
+    return (.25 + phase * phase) / size;
+}
+
+vec3 lens(highp sampler2D source, vec2 uv, vec2 d) {
+    vec2 other = vec2(d.x, -d.y);
+    return .25 * (textureLod(source, uv + d, 0.) + textureLod(source, uv - d, 0.)
+                + textureLod(source, uv + other, 0.) + textureLod(source, uv - other, 0.)).rgb;
+}
+
+vec3 defocused(float layer, vec2 d) {
+    if (layer <= 0.) return lens(cone0, vUV, d);
+    if (layer < 1.) return mix(lens(cone0, vUV, d), lens(cone1, vUV, d), layer);
+    if (layer < 2.) return mix(lens(cone1, vUV, d), lens(cone2, vUV, d), layer - 1.);
+    if (layer < 3.) return mix(lens(cone2, vUV, d), lens(cone3, vUV, d), layer - 2.);
+    return lens(cone3, vUV, d);
 }
 
 void main() {
     vec4 sample0 = nativeResolution ? texelFetch(terrainImage, ivec2(gl_FragCoord.xy), 0)
                                     : textureLod(terrainImage, vUV, 0.);
     vec3 body = sample0.rgb;
+    vec2 coneSize = vec2(textureSize(cone0, 0));
+    vec2 d = lensOffset(vUV, coneSize);
     float blurWeight = 0., terrainCoverage = 1., layer = 0.;
     if (focusSamples != 1) {
-        vec2 optics = texture(focusMask, vUV).rg;
+        vec2 optics = lens(focusMask, vUV, lensOffset(vUV, vec2(textureSize(focusMask, 0)))).rg;
         float blur = clamp(softness + .75 * optics.r, 0., 1.);
         blurWeight = min(1., 3. * blur);
         terrainCoverage = optics.g;
         if (blur > 0.) {
             layer = clamp(6. * blur - 2.1, 0., 3.);
-            body = mix(body, defocused(layer), blurWeight);
+            body = mix(body, defocused(layer, d), blurWeight);
         }
     }
     float edgeWeight = mix(1., smoothstep(.55, .95, terrainCoverage), blurWeight);
@@ -70,7 +85,7 @@ void main() {
         float signal = currentContrast;
         if (blurWeight > 0. && layer < 1. && terrainCoverage > 0.) {
             // A dark fold can match the sky. Only borrow support from a wider lens footprint.
-            vec3 surround = textureLod(cone1, vUV, 0.).rgb - skyColour;
+            vec3 surround = lens(cone1, vUV, d) - skyColour;
             signal = max(signal, terrainCoverage * peakContrast(surround));
         }
         float softLimit = 2. * max(0., signal - 1. / 255.);
@@ -105,13 +120,13 @@ void main() {
         }
     }
     // Measure terrain before adding the sky reflection so clear sky stays clean.
-    float grainMask = smoothstep(0., 8. / 255., peakContrast(body - skyColour));
+    float grainMask = smoothstep(0., 32. / 255., peakContrast(body - skyColour));
     float skyWeight = .75 * presetRetention * (1. - edgeWeight) * smoothstep(.3, .65, presetMinScale);
     if (skyWeight > 0.) {
         // Current blurred reflections keep the sky moving without revealing the sharp history edge.
         vec2 uv = .5 + mat2(skyTransform) * (vUV - .5);
         vec2 mirror = 1. - abs(mod(uv, 2.) - 1.);
-        vec3 reflection = textureLod(cone3, mirror, 0.).rgb - skyColour;
+        vec3 reflection = lens(cone3, mirror, lensOffset(mirror, coneSize)) - skyColour;
         float peak = peakContrast(reflection);
         float glow = skyWeight / (1. + skyWeight * peak * (255. / 4.));
         // The capped glow also enters history. Replace the fraction that decayed
@@ -122,11 +137,12 @@ void main() {
     }
     float strength = grain.z * grainMask * mix(blurWeight, 1., presetRetention) * grainGain(drift) / 64.;
     if (strength > 0.) {
-        uvec2 xy = uvec2(gl_FragCoord.xy + grain.xy) & 127u;
-        uint hash = (xy.x + 128u * xy.y) * 747796405u + 2891336453u;
+        // Keep the 60 Hz grain phase, without repeating a coloured tile across the glow.
+        uvec2 xy = uvec2(gl_FragCoord.xy + grain.xy);
+        uint hash = (xy.x + 0x9e3779b9u * xy.y) * 747796405u + 2891336453u;
         hash = ((hash >> ((hash >> 28u) + 4u)) ^ hash) * 277803737u;
         hash ^= hash >> 22u;
-        vec3 signedNoise = vec3(uvec3(hash, hash >> 8u, hash >> 16u) & 255u) / 127.5 - 1.;
+        float signedNoise = float(hash & 255u) / 127.5 - 1.;
         body += signedNoise * clamp(min(body, 1. - body), 0., strength);
     }
     pixel = toDisplay ? displayColour(body) : vec4(body, 1.);

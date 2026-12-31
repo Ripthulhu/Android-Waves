@@ -1,4 +1,5 @@
-# 1.0.2
+# 1.0.3
 
-- Smoother waves and Canyon terrain, with more detailed clouds and city lights in Gaia.
-- Improved lighting, motion and music response across all six add-on visualizers.
+- Added controller support in full screen and a Home screen shortcut.
+- Android 12 and newer can match system colours to the monthly Waves palette.
+- Smoother transitions, faster audio startup and refined lighting in Waves, Canyon and Gaia.

@@ -63,11 +63,12 @@ function checkHomeColours(gl, program, target, shaders, months) {
 
     // Face both lights at the camera. At the sprite centre the body and glare have analytic colours.
     const center = shaders['fullscreenVertex.vert'].replace('void main()', `
+        uniform vec2 probe;
         out vec2 vFocus; out float vFade;
         out vec3 vPosition, vNormal, vViewNormal;
         out mediump float vBackdropTransmission;
         void main()`).replace('vUV=p;', `
-            vUV=vec2(.5); vFocus=vec2(0.); vFade=1.; vBackdropTransmission=.5;
+            vUV=vec2(.5)+probe; vFocus=vec2(0.); vFade=1.; vBackdropTransmission=.5;
             vPosition=vec3(0.); vNormal=vec3(0.,0.,1.); vViewNormal=vNormal;`);
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
@@ -83,6 +84,17 @@ function checkHomeColours(gl, program, target, shaders, months) {
         if (pass === 'glare') gl.uniform4f(body('uGlare'), .5, 0, 2, 1);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         expectPixel(pass, 32, 16, expected);
+        if (pass === 'glare') {
+            // Amplify the faint tail to expose even a sub-code square pedestal.
+            gl.uniform4f(body('uGlare'), .201367, 5.44386, .99, 4.44);
+            gl.uniform1f(body('uGamma'), 32);
+            for (const [x,y] of [[.5,0],[.45,.45]]) {
+                gl.uniform2f(body('probe'), x,y);
+                gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                expectPixel('glare at sprite boundary', 32, 16, [0,0,0]);
+            }
+        }
         if (pass === 'particle') {
             // Full-brightness sparkles still add to the dimmed background with the ribbon at zero.
             gl.bindFramebuffer(gl.FRAMEBUFFER, dimmed.framebuffer);
@@ -120,7 +132,10 @@ function checkSparkleShape(gl, program, target, shaders) {
         precision highp float;
         in vec2 vUV;
         out vec4 colour;
-        void main() { colour = vec4(length(vUV - .5) < .45 ? 1. : 0.); }`;
+        void main() {
+            float radius = 2. * length(vUV - .5);
+            colour = vec4(radius < .9 ? 1. : 0., radius > 1. ? 1. : 0., 0., 1.);
+        }`;
     for (const pass of ['particle', 'glare']) {
         const v = program(shaders[pass + 'Vertex.vert'], disc);
         gl.uniform4fv(v('uModelviewProjection'), [1.125,0,0,0, 0,2,0,0, 0,0,0,0, 0,0,-1,2]);
@@ -153,6 +168,22 @@ function checkSparkleShape(gl, program, target, shaders) {
                 }
                 if (height < 6 || Math.abs(width-height)>1)
                     throw Error(pass+' at '+cx+' on '+w+'×'+h+' measured '+width+'×'+height);
+                if (pass === 'particle' && w === 6720 && x === 0) {
+                    // Set full near defocus at the same size. Its falloff runs
+                    // beyond radius one, including along the axes of the quad.
+                    gl.uniform4f(v('uFocus'), 9,10,12,16);
+                    gl.clearBufferfv(gl.COLOR, 0, [0,0,0,0]);
+                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                    gl.readPixels(0,0,64,64,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+                    let core = 0, tail = 0;
+                    for (let i=0; i<64; i++) {
+                        if (pixels[4*(32*64+i)]) core++;
+                        if (pixels[4*(32*64+i)+1]) tail++;
+                    }
+                    if (Math.abs(width-core)>1 || tail<2)
+                        throw Error('Defocused sparkle changed size or lost its tail: '+[width,core,tail]);
+                    gl.uniform4f(v('uFocus'), 6,7,12,16);
+                }
             }
         }
     }

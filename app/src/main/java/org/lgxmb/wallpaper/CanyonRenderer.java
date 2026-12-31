@@ -406,9 +406,10 @@ final class CanyonRenderer {
         float retention = feedback.retention(p[34], latest >= 0);
         finish.f("retention", retention);
         finish.f3("skyColour", skyRed, skyGreen, skyBlue);
-        // Stock shifts a 128-square grain tile each tick. Share the phase across surfaces and refresh rates.
+        // Keep the stock phase across surfaces, with at most one 8-bit step
+        // of lens grain. The display pass already dithers the last step.
         int grainSeed = (int) (frame / 16_666_667L) * 0x9e3779b9;
-        finish.f3("grain", grainSeed >>> 25, (grainSeed >>> 16) & 127, terrainGain);
+        finish.f3("grain", grainSeed >>> 25, (grainSeed >>> 16) & 127, .25f * terrainGain);
         if (retention > 0) {
             // A skipped frame can cross the mirror edge before the final history lookup.
             // Fold those whole ticks in the shader. The hardware handles the last step.
@@ -459,8 +460,11 @@ final class CanyonRenderer {
             float scale = Math.min(1f, (float) MASK_WIDTH / SceneProjection.filterExtent(image.width, image.height));
             int w = Math.max(1, Math.round(image.width * scale));
             int h = Math.max(1, Math.round(image.height * scale));
-            focusRow = new WaveRenderer.Target(w, h, GL_RG8);
-            focusMask = new WaveRenderer.Target(w, h, GL_RG8);
+            // Small steps in the focus map get amplified when mixing sharp and
+            // defocused highlights. Reuse the proven floating-point colour format.
+            int format = colourFormat == GL_RGBA16F ? GL_RGBA16F : GL_RG8;
+            focusRow = new WaveRenderer.Target(w, h, format);
+            focusMask = new WaveRenderer.Target(w, h, format);
         }
         focusFilter.use();
         focusRow.bind();

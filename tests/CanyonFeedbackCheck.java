@@ -33,6 +33,7 @@ public final class CanyonFeedbackCheck {
                 : "Discard stale trails when a surface misses a long stretch of animation";
         assert preview.retention(.84f, true) == 0;
         for (int hz : new int[]{30, 60, 90, 120, 144}) {
+            checkCadence(hz);
             CanyonFeedback trail = new CanyonFeedback();
             float preset = .84f;
             trail.updateView(0, 1, 1, 0, 0);
@@ -87,6 +88,33 @@ public final class CanyonFeedbackCheck {
         checkFade(.8, 1.01, .3);
         checkFade(.01, .01, 2.78);
         checkFade(.01, .01, 10.57);
+    }
+
+    private static void checkCadence(int hz) {
+        CanyonFeedback trail = new CanyonFeedback();
+        double step = 1. / hz, time = 0;
+        trail.updateView(time, 1, 1, 0, 0);
+        for (int i = 1; i <= 24; i++) {
+            if (i == 8) continue;
+            time = i * step + (i == 16 ? .0005 : 0);
+            trail.updateView(time, 1, 1, 0, 0);
+            assert Math.abs(trail.frames - step * 60) < 1e-6 : "History jumped at " + hz + " Hz, frame " + i;
+            assert Math.abs(trail.retention(.4f, true) - Math.pow(.4, 60 * step)) < 1e-6;
+            assert !trail.updateView(time, 1, 1, 0, 0) && trail.frames == 0;
+        }
+        // A genuine change of refresh rate must replace the old sample interval.
+        for (int i = 0; i < 6; i++) trail.updateView(time += 1. / 60, 1, 1, 0, 0);
+        assert trail.frames == 1;
+        trail.updateView(time += 4. / 60, 1, 1, 0, 0);
+        assert trail.frames == 4 : "A 67 ms gap at 60 fps is more than one missed draw";
+        for (int i = 0; i < 12; i++) {
+            trail.updateView(time += (1 + i % 2) / 144., 1, 1, 0, 0);
+            if (i >= 5) assert trail.frames == .625f : "Alternating cadence should average 96 Hz";
+        }
+        trail.updateView(time += .1, 1, 1, 0, 0);
+        assert trail.frames == 6 : "Preserve long missed-frame transforms";
+        trail.updateView(time + step, 1, 1, 0, 0);
+        assert Math.abs(trail.frames - step * 60) < 1e-6 : "A pause left stale timing";
     }
 
     private static void checkFade(double x, double y, double angle) {

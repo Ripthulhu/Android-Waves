@@ -60,10 +60,101 @@ public final class SceneProjectionCheck {
         near(SceneProjection.waveSampleFit(2992, 1344), 0);
         near(SceneProjection.waveSampleFit(6720, 2560), 1 - SceneProjection.scaleX(6720, 2560));
         near(SceneProjection.waveSampleFit(7680, 1440), 2f/3);
+        checkVisibleBand(wave, basis);
+    }
+
+    private static void checkVisibleBand(WaveSimulation wave, double[] basis) {
+        float[] packed = new float[32], band = new float[2];
+        for (int i = 0; i < packed.length; i++) {
+            packed[i] = (float) basis[(i / 4) * 64 + i % 4];
+            assert packed[i] >= 0;
+        }
+        float sx = SceneProjection.scaleX(1344, 2992);
+        SceneProjection.waveBand(wave.controls, .2f, 2992, band);
+        float full = band[1] - band[0];
+        SceneProjection.visibleWaveBand(wave.controls, packed, sx, 0, .2f, 1344, 2992, band);
+        assert band[1] - band[0] < full * .65f : "Offscreen folds should leave the FXAA band";
+
+        for (float music : new float[]{0, .5f, 1}) {
+            wave.setMusicBlend(music);
+            wave.setPhoneMotion(1, -1, 1);
+            wave.advance(.75f);
+            for (int grid : new int[]{64, 128}) {
+                for (int[] size : new int[][]{{1344,2992}, {672,1496}, {813,1803}, {1024,1024}}) {
+                    int w = size[0], h = size[1];
+                    float scale = SceneProjection.scaleX(w, h);
+                    for (float offset : new float[]{-1, -.3f, 0, .7f, 1}) {
+                        float pan = (scale - 1) * offset, lift = .6f * offset;
+                        SceneProjection.waveBand(wave.controls, lift, h, band);
+                        float lo = band[0], hi = band[1];
+                        SceneProjection.visibleWaveBand(wave.controls, packed, scale, pan, lift, w, h, band);
+                        assert band[0] >= lo && band[1] <= hi;
+                        checkMeshBand(wave, basis, grid, scale, pan, lift, h, band);
+                    }
+                }
+            }
+        }
+        band[0] = .11f; band[1] = .91f;
+        SceneProjection.visibleWaveBand(wave.controls, packed, 1.5f, 0, 0, 1400, 1200, band);
+        near(band[0], .11f); near(band[1], .91f);
+        wave.controls[3] = 0;
+        SceneProjection.visibleWaveBand(wave.controls, packed, sx, 0, 0, 1344, 2992, band);
+        near(band[0], .11f); near(band[1], .91f);
+    }
+
+    private static void checkBandEdges() {
+        float[] controls = new float[19 * 19 * 4], basis = new float[32], band = new float[2];
+        // Put the first two patches 1.5 pixels beyond the right edge. A guard
+        // of two pixels must retain the first patch's high, isolated fold.
+        for (int i = 0; i < controls.length; i += 4) {
+            int column = i / 4 % 19;
+            controls[i] = column < 2 ? .5015f : 0;
+            controls[i + 1] = column == 0 ? .8f : 0;
+            controls[i + 3] = 1;
+        }
+        for (int i = 0; i < 32; i += 4) basis[i] = 1;
+        SceneProjection.waveBand(controls, 0, 2000, band);
+        SceneProjection.visibleWaveBand(controls, basis, 2, 0, 0, 1000, 2000, band);
+        near(band[1], .9f + 24f / 2000);
+
+        // Only the coarse mesh connects the tall first column directly to
+        // column 3 on the opposite side. Both endpoints are off screen.
+        for (int i = 0; i < controls.length; i += 4) controls[i] = i / 4 % 19 < 2 ? -1 : 1;
+        for (int i = 1; i < 8; i++) {
+            basis[4 * i] = 0;
+            basis[4 * i + (i < 3 ? 1 : 2)] = 1;
+        }
+        SceneProjection.waveBand(controls, 0, 2000, band);
+        SceneProjection.visibleWaveBand(controls, basis, 2, 0, 0, 1000, 2000, band);
+        near(band[1], .9f + 24f / 2000);
+    }
+
+    private static void checkMeshBand(WaveSimulation wave, double[] basis, int grid,
+                                      float scale, float pan, float lift, int height, float[] band) {
+        // Check the drawn cells independently, including cells that straddle a
+        // screen edge without any of their four vertices inside the viewport.
+        float[] point = new float[4], xs = new float[grid * grid], ys = new float[grid * grid];
+        for (int y = 0; y < grid; y++) for (int x = 0; x < grid; x++) {
+            int u = grid == 128 || x == 0 ? x : x * 2 + 1;
+            int v = grid == 128 || y == 0 ? y : y * 2 + 1;
+            wave.meshPoint(u, v, basis, point);
+            int i = y * grid + x;
+            xs[i] = scale * point[0] / point[3] + pan;
+            ys[i] = .5f * (point[1] / point[3] + lift + 1);
+            if (x == 0 || y == 0) continue;
+            int j = i - grid;
+            if (Math.min(Math.min(xs[i], xs[i-1]), Math.min(xs[j], xs[j-1])) > 1
+                    || Math.max(Math.max(xs[i], xs[i-1]), Math.max(xs[j], xs[j-1])) < -1) continue;
+            float low = Math.min(Math.min(ys[i], ys[i-1]), Math.min(ys[j], ys[j-1]));
+            float high = Math.max(Math.max(ys[i], ys[i-1]), Math.max(ys[j], ys[j-1]));
+            assert band[0] <= Math.max(0, low - 24f / height) + .00001f : "Clipped lower wave edge";
+            assert band[1] >= Math.min(1, high + 24f / height) - .00001f : "Clipped upper wave edge";
+        }
     }
 
     public static void main(String[] args) throws Exception {
         checkWideFrame();
+        checkBandEdges();
         // The 512-wide reference buffer has 288 rows at 16:9. Preserve these
         // and the 640-wide focus filter's 360 rows across physical desktops.
         for (int[] size : new int[][]{{3840,2160}, {6720,2560}, {3360,1280}, {7680,1440}}) {

@@ -5,7 +5,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.util.TypedValue;
-import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
@@ -27,7 +27,8 @@ final class CanyonBrowser extends LinearLayout {
     private final MaterialButton groupButton, presetButton;
     private int group, preset, pointer = -1;
     private float startX, startY;
-    private boolean stickHeld;
+    private final ControllerInput controller;
+    private boolean showing;
 
     CanyonBrowser(MainActivity activity, Runnable back) {
         super(activity);
@@ -54,6 +55,8 @@ final class CanyonBrowser extends LinearLayout {
 
         host = new WaveRenderHost(activity, activity.getWindowManager().getDefaultDisplay(), WaveScene.Host.PREVIEW);
         host.previewCanyon(true);
+        controller = new ControllerInput(activity, host, this::command);
+        controller.setMode(WallpaperSettings.MUSIC_CANYON);
         surface = new SurfaceView(activity);
         surface.getHolder().setFormat(PixelFormat.OPAQUE);
         surface.getHolder().addCallback(host);
@@ -134,9 +137,15 @@ final class CanyonBrowser extends LinearLayout {
     }
 
     void setVisible(boolean visible) {
-        stickHeld = false;
+        showing = visible;
+        controller.focus(showing && hasWindowFocus());
         pointer = -1;
         host.setVisible(visible);
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        controller.focus(showing && focused);
     }
 
     void fadeInControls() {
@@ -145,6 +154,8 @@ final class CanyonBrowser extends LinearLayout {
     }
 
     void close() {
+        showing = false;
+        controller.focus(false);
         surface.getHolder().removeCallback(host);
         host.close();
     }
@@ -196,22 +207,23 @@ final class CanyonBrowser extends LinearLayout {
         }
     }
 
-    boolean stick(MotionEvent event) {
-        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.getActionMasked() != MotionEvent.ACTION_MOVE)
-            return false;
-        for (int i = 0; i < event.getHistorySize(); i++)
-            stick(event.getHistoricalAxisValue(MotionEvent.AXIS_Z, i), event.getHistoricalAxisValue(MotionEvent.AXIS_RZ, i));
-        return stick(event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ));
+    private void command(ControllerInput.Action action) {
+        switch (action) {
+            case RIGHT, NEXT -> move(1, 0);
+            case LEFT -> move(-1, 0);
+            case UP, DOWN -> move(0, 1);
+            default -> { } // The browser stays on Canyon.
+        }
     }
 
-    private boolean stick(float x, float y) {
-        boolean wasHeld = stickHeld;
-        float distance = Math.max(Math.abs(x), Math.abs(y));
-        if (distance < .3f) stickHeld = false;
-        else if (!stickHeld && distance > .6f) {
-            stickHeld = true;
-            move(x, y);
+    boolean key(KeyEvent event) {
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> { return false; }
         }
-        return wasHeld || stickHeld;
+        return controller.key(event, findFocus() != null);
+    }
+
+    boolean stick(MotionEvent event) {
+        return controller.motion(event, findFocus() != null);
     }
 }

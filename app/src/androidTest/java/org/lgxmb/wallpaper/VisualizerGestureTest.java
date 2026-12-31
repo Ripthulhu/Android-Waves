@@ -123,8 +123,12 @@ public final class VisualizerGestureTest {
         AudioManager audio = context.getSystemService(AudioManager.class);
         assumeTrue("Start with the virtual microphone unmuted", !audio.isMicrophoneMute());
         RoomVisualizerActivity room = (RoomVisualizerActivity) instrumentation.startActivitySync(
-                new Intent(context, RoomVisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                new Intent(context, RoomVisualizerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra(RoomVisualizerActivity.FROM_CANYON_BROWSER, true));
         try {
+            // The mic only starts on a focused render frame. Allow cold shader startup first.
+            awaitSurface(instrumentation, room);
+            awaitVisualizer(room, WallpaperSettings.MUSIC_CANYON);
             long deadline = SystemClock.uptimeMillis() + 10_000;
             while (audio.getActiveRecordingConfigurations().isEmpty() && SystemClock.uptimeMillis() < deadline)
                 SystemClock.sleep(20);
@@ -178,7 +182,9 @@ public final class VisualizerGestureTest {
         long deadline = SystemClock.uptimeMillis() + 60_000;
         do {
             synchronized (scene) {
-                if (scene.visualizer == mode) return;
+                // A selected scene can still be warming. Wait until it has drawn
+                // before injecting a short tone or testing the next gesture.
+                if (scene.visualizer == mode && scene.musicWeights[mode] > 0) return;
             }
             SystemClock.sleep(16);
         } while (SystemClock.uptimeMillis() < deadline);

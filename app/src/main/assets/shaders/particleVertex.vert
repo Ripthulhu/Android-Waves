@@ -535,6 +535,12 @@ void main() {
     vec4 vv=(r2).yyyy;
     r5.y=vv.y;
   }
+  // The defocused body's support is edge + width in particleFragment.
+  // Grow only the clipped quads, extending the UVs with them so the
+  // original centre, radius and falloff stay fixed in screen pixels.
+  float extent=max(1.0,0.55+0.6345*clamp(o9.x+o9.y,0.0,1.0));
+  r7.xy*=extent;
+  o7.xy=r7.xy+0.5;
   { // 0x0750 MUL
     vec4 vv=((r7).yyyy*(r5).xyzw);
     r2.xyzw=vv.xyzw;

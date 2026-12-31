@@ -2,11 +2,14 @@
 package org.lgxmb.wallpaper;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Display;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -22,6 +25,8 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Accessibilit
 public class VisualizerActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
     private BatterySaver batterySaver;
     private WaveRenderHost host;
+    private ControllerInput controller;
+    private boolean resumed;
     private SurfaceView surface;
     private MultiFingerTap tap;
     private SharedPreferences preferences;
@@ -48,6 +53,9 @@ public class VisualizerActivity extends Activity implements SharedPreferences.On
         bars.hide(WindowInsetsCompat.Type.systemBars());
 
         host = createHost(getWindowManager().getDefaultDisplay());
+        controller = new ControllerInput(this, host, command ->
+                host.onControllerAction(command, this::updateGestureActions));
+        if (fromHome(getIntent())) host.openFromHome(true, this::updateGestureActions);
         surface.getHolder().addCallback(host);
         preferences = WallpaperSettings.preferences(this);
         tap = new MultiFingerTap(ViewConfiguration.get(this).getScaledTouchSlop());
@@ -89,6 +97,46 @@ public class VisualizerActivity extends Activity implements SharedPreferences.On
         updatePowerState();
     }
 
+    private static boolean fromHome(Intent intent) {
+        return "org.lgxmb.wallpaper.OPEN_WAVES".equals(intent.getAction());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (host != null) host.openFromHome(fromHome(intent), this::updateGestureActions);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        updateController();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        updateController();
+        super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        updateController();
+    }
+
+    private void updateController() {
+        if (controller != null) controller.focus(resumed && hasWindowFocus() && !isFinishing()
+                && canShowScene() && !batterySaver.isOn());
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        return (controller != null && controller.key(event, false)) || super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        return (controller != null && controller.motion(event, false)) || super.dispatchGenericMotionEvent(event);
+    }
+
     boolean canShowScene() { return true; }
 
     final void updatePowerState() {
@@ -98,6 +146,7 @@ public class VisualizerActivity extends Activity implements SharedPreferences.On
         if (show) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         host.setVisible(show);
+        updateController();
         if (saving) finishWithMessage(R.string.fullscreen_battery_saver);
     }
 
@@ -108,6 +157,7 @@ public class VisualizerActivity extends Activity implements SharedPreferences.On
     private void updateGestureActions() {
         if (isFinishing() || isDestroyed()) return;
         int mode = host.visualizerForGestures();
+        controller.setMode(mode);
         surface.setContentDescription(mode == WallpaperSettings.MUSIC_OFF ? getText(R.string.fullscreen_visualizer)
                 : getResources().getStringArray(R.array.music_visualizers)[mode]);
         boolean canyon = mode == WallpaperSettings.MUSIC_CANYON;

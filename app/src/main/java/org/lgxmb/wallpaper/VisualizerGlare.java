@@ -11,11 +11,11 @@ final class VisualizerGlare {
 
     private final WaveRenderer.Program down, sum, blur;
     private final WaveRenderer.Target[] levels = new WaveRenderer.Target[6];
-    private final WaveRenderer.Target[] waveRows = new WaveRenderer.Target[6];
+    private WaveRenderer.Target waveRows;
     private final float[] weights = new float[levels.length];
     private final float[] taps = new float[24];
     private final int format;
-    private WaveRenderer.Target brightSeed;
+    private WaveRenderer.Target brightSeed, resolved;
     private int sourceWidth, sourceHeight;
     private float power, musicMix, threshold;
     private float blurRed, blurGreen, blurBlue;
@@ -33,7 +33,7 @@ final class VisualizerGlare {
         // A live mesh or resolution change can switch paths without resizing this pyramid.
         down.use();
         down.f("uWaveEdgeFit", sampleFit);
-        if (width == sourceWidth && height == sourceHeight && waveRows[waveRows.length - 1] != null) return;
+        if (width == sourceWidth && height == sourceHeight && resolved != null) return;
         release();
         sourceWidth = width;
         sourceHeight = height;
@@ -42,10 +42,15 @@ final class VisualizerGlare {
         // The 16:9 frame uses a 128 x 64 seed. Rotate that aspect correction in portrait.
         int w = Math.max(1, Math.round(width * scale * (width < height ? 8f / 9 : 1)) / 4);
         int h = Math.max(1, Math.round(height * scale * (width < height ? 1 : 8f / 9)) / 4);
+        int rows = 0;
         for (int level = 0; level < levels.length; level++) {
             levels[level] = new WaveRenderer.Target(Math.max(1, w >> level), Math.max(1, h >> level), format);
-            waveRows[level] = new WaveRenderer.Target(levels[level].width, levels[level].height, format);
+            rows += levels[level].height;
         }
+        waveRows = new WaveRenderer.Target(w, rows, format);
+        // Give the cubic reconstruction room between the original 64 rows.
+        // Home and Purple can then composite it with a single bilinear lookup.
+        resolved = new WaveRenderer.Target(Math.min(width, 3 * w), Math.min(height, 3 * h), format);
     }
 
     void profile(BackgroundClock clock, float musicMix) {
@@ -83,7 +88,7 @@ final class VisualizerGlare {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, musicBackdrop);
         filter(wave, .07f * (1 - musicMix), band);
-        return waveRows[0].texture;
+        return resolved.texture;
     }
 
     void add(WaveRenderer.Target scene, WaveRenderer.Program copy, float amount, float brightness, float[] band) {
@@ -99,7 +104,7 @@ final class VisualizerGlare {
         scene.bind();
         copy.use();
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, waveRows[0].texture);
+        glBindTexture(GL_TEXTURE_2D, resolved.texture);
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
         glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
@@ -113,21 +118,30 @@ final class VisualizerGlare {
         for (int level = 1; level < levels.length; level++)
             downsample(levels[level - 1], levels[level]);
 
+        // All horizontal passes are independent. Stack them into one render pass
+        // so a tile GPU doesn't have to submit a separate surface for each row set.
         blur.use();
-        for (int i = 0; i < waveRows.length; i++) {
-            WaveRenderer.Target target = levels[i], row = waveRows[i];
+        glUniform2i(blur.location("uPackedRows"), 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, waveRows.framebuffer);
+        int y = 0;
+        for (WaveRenderer.Target target : levels) {
             glBindTexture(GL_TEXTURE_2D, target.texture);
-            row.bind();
-            blur.f2("uStep", 1f / row.width, 0);
+            glViewport(0, y, target.width, target.height);
+            blur.f2("uStep", 1f / target.width, 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
-            glBindTexture(GL_TEXTURE_2D, row.texture);
+            y += target.height;
+        }
+        glBindTexture(GL_TEXTURE_2D, waveRows.texture);
+        y = 0;
+        for (WaveRenderer.Target target : levels) {
             target.bind();
-            blur.f2("uStep", 0, 1f / target.height);
+            glUniform2i(blur.location("uPackedRows"), y, target.height);
             glDrawArrays(GL_TRIANGLES, 0, 3);
+            y += target.height;
         }
 
-        // All vertical passes have finished, so the finest scratch row can hold the resolve.
-        waveRows[0].bind();
+        // Resolve once at the intermediate size for the final bilinear composite.
+        resolved.bind();
         sum.use();
         scaleWeights(power, amount, weights);
         for (int i = 0; i < levels.length; i++) {
@@ -179,12 +193,12 @@ final class VisualizerGlare {
             WaveRenderer.dispose(levels[level]);
             levels[level] = null;
         }
-        for (int i = 0; i < waveRows.length; i++) {
-            WaveRenderer.dispose(waveRows[i]);
-            waveRows[i] = null;
-        }
+        WaveRenderer.dispose(waveRows);
+        waveRows = null;
         WaveRenderer.dispose(brightSeed);
         brightSeed = null;
+        WaveRenderer.dispose(resolved);
+        resolved = null;
     }
 
     // HDR.mnu GLARE SUM POW is the ratio from a fine level to the next coarser one.

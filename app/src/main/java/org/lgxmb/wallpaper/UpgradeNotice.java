@@ -7,7 +7,7 @@ enum UpgradeNotice {
     NONE, RECORD_ONLY, SHOW;
 
     // Independent of the APK version. Advance only when the notice changes.
-    static final int REVISION = 46;
+    static final int REVISION = 47;
     private static final String SEEN = "lastSeenUpgradeNotice";
 
     static boolean onLaunch(SharedPreferences preferences, boolean freshInstall,

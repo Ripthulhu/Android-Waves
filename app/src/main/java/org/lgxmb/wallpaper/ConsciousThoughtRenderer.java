@@ -156,8 +156,8 @@ final class ConsciousThoughtRenderer implements MusicEffect {
                 // paint and the new brush separately causes an alpha dip where they meet.
                 canvas.use();
                 canvas.f2("uLight",light,opacity);
-                glBlendColor(0,0,0,fraction);
-                glBlendFunc(GL_ONE_MINUS_CONSTANT_ALPHA,GL_CONSTANT_ALPHA);
+                glBlendColor(fraction,fraction,fraction,fraction);
+                glBlendFunc(GL_ONE_MINUS_CONSTANT_COLOR,GL_CONSTANT_COLOR);
                 glDrawArrays(GL_TRIANGLES,0,3);
             }
             glDisable(GL_BLEND);

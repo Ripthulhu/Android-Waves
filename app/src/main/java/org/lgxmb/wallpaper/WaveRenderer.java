@@ -59,7 +59,7 @@ public final class WaveRenderer {
     private final ScreensaverFade screensaver;
     private final float[] particleProjection = new float[16];
     private final float[] originalProjection = new float[16];
-    private final float[] waveBand = new float[2];
+    private final float[] waveBand = new float[2], purpleBand = new float[2], basis = new float[32];
     private WaveSimulation wave;
     private ParticleSimulation particles;
     private static volatile JSONObject renderReference;
@@ -74,7 +74,8 @@ public final class WaveRenderer {
     private Target musicTarget;
     private float musicDayTime = Float.NaN;
     private float uploadedMusic = Float.NaN;
-    private float[] focus, particleSize, glare;
+    private float[] focus, particleSize, glare, transparency;
+    private float uploadedRibbon = 1, uploadedReveal = 1;
     private int uploadedOptics = -1;
     private int uploadedParticleRevision = -1, uploadedParticleCount;
     private long clockSecond = Long.MIN_VALUE;
@@ -286,6 +287,7 @@ public final class WaveRenderer {
             compositeProgram.i("uHdr", output == Output.HDR10 ? 1 : 0);
         }
         if (canyon != null) canyon.setOutput(output);
+        if (gaia != null) gaia.setOutput(output);
     }
 
     private void resizeSceneTargets() {
@@ -359,7 +361,9 @@ public final class WaveRenderer {
         }
         if (canyon != null && (disabledVisualizers[WallpaperSettings.MUSIC_CANYON]
                 || (!stagingCanyon && scene.musicWeights[WallpaperSettings.MUSIC_CANYON] == 0))) canyon.releaseTargets();
-        if (!stagingCanyon && lastLayer < WallpaperSettings.MUSIC_CANYON) {
+        // A fade from an add-on can leave a spare full-screen target in Canyon.
+        if (!stagingCanyon && (lastLayer < WallpaperSettings.MUSIC_CANYON
+                || (lastLayer == WallpaperSettings.MUSIC_CANYON && waveTarget.format == opaqueFormat()))) {
             dispose(transitionTarget);
             transitionTarget = null;
         }
@@ -443,16 +447,20 @@ public final class WaveRenderer {
         return !disabledVisualizers[WallpaperSettings.MUSIC_GAIA] && (gaia == null || !gaia.ready());
     }
 
-    /** Upload one map between outgoing frames. A new surface inheriting Gaia needs the complete frame. */
+    /** A new surface inheriting Gaia needs the complete frame. */
     void warmGaia(boolean inheritedFrame) {
         warmGaia(inheritedFrame, 0);
     }
 
     void warmGaia(boolean inheritedFrame, long uploadBudgetNs) {
+        warmGaia(inheritedFrame, uploadBudgetNs, 256 * 1024);
+    }
+
+    void warmGaia(boolean inheritedFrame, long uploadBudgetNs, int stripBytes) {
         if (!needsGaiaWarmup()) return;
         try {
-            if (gaia == null) gaia = new GaiaRenderer(this, assets);
-            gaia.prepare(inheritedFrame, uploadBudgetNs);
+            if (gaia == null) gaia = new GaiaRenderer(this, assets, output);
+            gaia.prepare(inheritedFrame, uploadBudgetNs, stripBytes);
         } catch (Exception error) {
             if (gaia != null) gaia.release();
             gaia = null;
@@ -534,7 +542,11 @@ public final class WaveRenderer {
 
     private int drawMusic(int mode, float opacity, boolean anotherLayer, float seconds, float[] spectrum) {
         boolean lastOpaqueLayer = opacity >= 1 && !anotherLayer;
-        if (!lastOpaqueLayer || mode != WallpaperSettings.MUSIC_CANYON) {
+        // During a Waves ↔ Canyon fade the ribbon is already composited. Its
+        // target is available for Canyon's finish, including at reduced resolution.
+        boolean reuseRibbon = mode == WallpaperSettings.MUSIC_CANYON && !anotherLayer
+                && !stagingCanyon && !lastOpaqueLayer && waveTarget.format == opaqueFormat();
+        if (!reuseRibbon && (!lastOpaqueLayer || mode != WallpaperSettings.MUSIC_CANYON)) {
             // These glare masks carry continuous coverage. Use one format throughout their crossfade.
             boolean coverage = scene.musicWeights[WallpaperSettings.MUSIC_GAIA] > 0
                     || scene.musicWeights[WallpaperSettings.MUSIC_CONSCIOUS_THOUGHT] > 0;
@@ -588,9 +600,7 @@ public final class WaveRenderer {
                 transitionTarget.bind();
                 glBindVertexArray(fullscreenVao);
                 glEnable(GL_BLEND);
-                glBlendColor(0, 0, 0, MusicEffect.foregroundOpacity(background, light));
-                glBlendEquation(GL_FUNC_ADD);
-                glBlendFuncSeparate(GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
+                blendScene(1 - MusicEffect.foregroundOpacity(background, light));
                 if (odyssey != null) odyssey.distort(waveTarget, transitionTarget, variant);
                 else {
                     sceneBlend.use();
@@ -605,7 +615,7 @@ public final class WaveRenderer {
             canyon.setPreset(canyonGroup, canyonPreset);
             // Finish on the trail grid even when the preset fades to zero feedback.
             // The waves are already composited, so reuse their target when upscaling.
-            Target destination = lastOpaqueLayer ? null : transitionTarget;
+            Target destination = lastOpaqueLayer ? null : (reuseRibbon ? waveTarget : transitionTarget);
             if (destination == null && (waveTarget.width != width || waveTarget.height != height))
                 destination = waveTarget;
             source = canyon.draw(scene.frameStamp(), seconds, width, height, brightness * screensaver.background,
@@ -613,19 +623,33 @@ public final class WaveRenderer {
                     destination);
         }
         if (lastOpaqueLayer) return source;
+        // The first opaque layer of a multi-scene fade needs no full-screen copy.
+        if (opacity >= 1 && source == transitionTarget.texture && transitionTarget.format == displayScene.format
+                && transitionTarget.width == displayScene.width && transitionTarget.height == displayScene.height) {
+            Target spare = displayScene;
+            displayScene = transitionTarget;
+            transitionTarget = spare;
+            return displayScene.texture;
+        }
         displayScene.bind();
         glBindVertexArray(fullscreenVao);
         sceneBlend.use();
         bindTexture(0, GL_TEXTURE_2D, source);
         if (opacity < 1) {
             glEnable(GL_BLEND);
-            glBlendColor(0, 0, 0, opacity);
-            glBlendEquation(GL_FUNC_ADD);
-            glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE);
+            blendScene(opacity);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_BLEND);
         return displayScene.texture;
+    }
+
+    private static void blendScene(float opacity) {
+        // SwiftShader can return white for CONSTANT_ALPHA on RGBA16F. An equal
+        // factor on each channel gives the same mix and preserves coverage.
+        glBlendColor(opacity, opacity, opacity, opacity);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR, GL_ZERO, GL_ONE);
     }
 
     private void drawWaves(Target destination) {
@@ -668,20 +692,27 @@ public final class WaveRenderer {
             }
             updateMusicBackground();
         }
-        if (musicBlend != uploadedMusic || (musicBlend < 1 && uploadedOptics != clock.opticsRevision)) {
+        float reveal = wave.intro.sparkles;
+        boolean opticsChanged = musicBlend != uploadedMusic || (musicBlend < 1 && uploadedOptics != clock.opticsRevision);
+        if (opticsChanged || uploadedReveal != reveal) {
+            float[] home = clock.particleOptics;
+            particleSize[0] = home[0] + (.0464771f - home[0]) * musicBlend;
+            glare[0] = home[1] + (.201367f - home[1]) * musicBlend;
+            // Opening and music profiles share the far focus and falloff.
+            float farMix = reveal == 1 ? musicBlend : 1 - reveal * (1 - musicBlend);
+            focus[2] = home[2] + (12.0064f - home[2]) * farMix;
+            focus[3] = focus[2] + home[3] + (3.54129f - home[3]) * farMix;
+            transparency[1] = uploadedReveal = reveal;
+            setParticleOptics(particleProgram);
+            setParticleOptics(glareProgram);
+            glUniform4fv(glareProgram.location("uGlare"), 1, glare, 0);
+        }
+        if (opticsChanged) {
             uploadedMusic = musicBlend;
             uploadedOptics = clock.opticsRevision;
             visualizerGlare.profile(clock, uploadedMusic);
             compositeProgram.use();
             compositeProgram.f("uMusicMix", uploadedMusic);
-            float[] home = clock.particleOptics;
-            particleSize[0] = home[0] + (.0464771f - home[0]) * uploadedMusic;
-            glare[0] = home[1] + (.201367f - home[1]) * uploadedMusic;
-            focus[2] = home[2] + (12.0064f - home[2]) * uploadedMusic;
-            focus[3] = focus[2] + home[3] + (3.54129f - home[3]) * uploadedMusic;
-            setParticleOptics(particleProgram);
-            setParticleOptics(glareProgram);
-            glUniform4fv(glareProgram.location("uGlare"), 1, glare, 0);
             waveProgram.use();
             waveProgram.f3("uMaterial", clock.waveFresnel(uploadedMusic),
                     clock.waveBrightness(uploadedMusic), clock.waveMipBias(uploadedMusic));
@@ -694,6 +725,10 @@ public final class WaveRenderer {
         clipLiftedFrame(waveTarget);
         additiveBlend();
         waveProgram.use();
+        if (uploadedRibbon != wave.intro.ribbon) {
+            uploadedRibbon = wave.intro.ribbon;
+            waveProgram.f("uBrightness", uploadedRibbon);
+        }
         glBindVertexArray(waveVao);
         bindTexture(0, GL_TEXTURE_2D, controlTexture);
         controlData.clear();
@@ -710,6 +745,12 @@ public final class WaveRenderer {
         int homeGlow = 0;
         int musicBackdrop = musicTarget != null ? musicTarget.texture : backdropTarget.texture;
         SceneProjection.waveBand(controls, lift, waveTarget.height, waveBand);
+        // Purple seeds its glow from the finished backdrop too. Keep its original
+        // sampling footprint while culling empty ribbon and FXAA work in portrait.
+        purpleBand[0] = waveBand[0];
+        purpleBand[1] = waveBand[1];
+        SceneProjection.visibleWaveBand(controls, basis, scaleX, uploadedPan, lift,
+                waveTarget.width, waveTarget.height, waveBand);
         if (uploadedMusic < 1 && screensaver.wave > 0) {
             glBindVertexArray(fullscreenVao);
             homeGlow = visualizerGlare.homeTexture(waveTarget, backdropTarget.texture, musicBackdrop,
@@ -740,11 +781,11 @@ public final class WaveRenderer {
 
         if (uploadedMusic > 0 && screensaver.wave > 0) {
             visualizerGlare.add(destination, sceneBlend, .18f * uploadedMusic * screensaver.purpleGlareScale(),
-                    waveBrightness * Math.max(screensaver.background, screensaver.wave), waveBand);
+                    waveBrightness * Math.max(screensaver.background, screensaver.wave), purpleBand);
         }
 
         int count = Math.min(particleLimit, particles.instanceCount);
-        if (count > 0 && screensaver.sparkles > 0) {
+        if (count > 0 && screensaver.sparkles > 0 && reveal > 0) {
             if (particles.revision != uploadedParticleRevision || count != uploadedParticleCount) {
                 particleData.clear();
                 particleData.put(particles.instances, 0, count * 8).flip();
@@ -880,15 +921,12 @@ public final class WaveRenderer {
         backdropProgram.use();
         bindTexture(0, GL_TEXTURE_2D, monthlyTarget.texture);
         backdropProgram.i("uMonthly", 0);
-        backdropProgram.i("uMonthlyEnabled", 1);
-        backdropProgram.i("uColorEnabled", 0);
         backdropProgram.f("uCacheLevels", backdropTarget.format == GL_RGBA16F ? 0 : 1023);
-        backdropProgram.f("uBackdropScale", 1);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
     private void prepareWaveMaterial(JSONObject reference) throws Exception {
-        float[] basis = new float[32], derivative = new float[32];
+        float[] derivative = new float[32];
         JSONArray b = reference.getJSONArray("basis"), d = reference.getJSONArray("derivative");
         for (int j = 0; j < 8; j++) for (int k = 0; k < 4; k++) {
             basis[j * 4 + k] = (float) b.getDouble(j * 64 + k);
@@ -957,6 +995,7 @@ public final class WaveRenderer {
         focus = values.get("uFocus");
         particleSize = values.get("uParticleSize");
         glare = values.get("uGlare");
+        transparency = values.get("uTransparency");
         for (Program program : new Program[]{particleProgram, glareProgram}) {
             program.use();
             for (Map.Entry<String, float[]> uniform : values.entrySet()) {
@@ -974,6 +1013,7 @@ public final class WaveRenderer {
 
     private void setParticleOptics(Program program) {
         program.use();
+        glUniform4fv(program.location("uTransparency"), 1, transparency, 0);
         glUniform4fv(program.location("uFocus"), 1, focus, 0);
         glUniform4fv(program.location("uParticleSize"), 1, particleSize, 0);
     }

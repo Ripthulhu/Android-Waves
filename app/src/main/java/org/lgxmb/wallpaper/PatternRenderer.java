@@ -229,8 +229,8 @@ final class PatternRenderer implements MusicEffect {
             present.use();
             present.f2("uLight", light, opacity);
             glBindTexture(GL_TEXTURE_2D,history.texture);
-            glBlendColor(0,0,0,fraction);
-            glBlendFunc(GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_ALPHA);
+            glBlendColor(fraction,fraction,fraction,fraction);
+            glBlendFunc(GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_COLOR);
             glDrawArrays(GL_TRIANGLES,0,3);
             glBindTexture(GL_TEXTURE_2D,0);
         }

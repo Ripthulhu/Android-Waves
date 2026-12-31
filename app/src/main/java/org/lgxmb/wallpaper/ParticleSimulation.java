@@ -391,6 +391,19 @@ public final class ParticleSimulation {
     // Waves keep moving while sparkles are off; old samples cannot measure a new tick's speed.
     void resetEmitterHistory() { previousCount = 0; }
 
+    // A real startup has no pre-existing particles. Keep the initialized
+    // spin of every slot and let the emitter populate the field while hidden.
+    void startEmpty() {
+        for (int i = 0; i < CAPACITY; i++) {
+            state[i * 12 + 3] = DEAD;
+            free[i] = i;
+        }
+        freeCount = CAPACITY;
+        trailRemaining = 0;
+        revision++;
+        pack();
+    }
+
     void syncHomeProfile(BackgroundClock clock) {
         int revision = wave.revision;
         wave.setHomeProfile(clock.waveScaleY, clock.waveScaleZ, clock.waveTaper,
@@ -472,7 +485,7 @@ public final class ParticleSimulation {
         for (int k=0;k<3;k++) direction[k]=f(f(f(normal[k]*ct)+f(tangent[k]*f(st*cp)))+f(cross[k]*f(st*sp)));
         direction[2]=0; // Recovered depthScale=0, with a Z-axis depth projection.
         double variance=madd(random(),0.282567,1);
-        double launchSpeed=f(Math.max(f(0.15064),f(Math.sqrt(f(speed*f(f(0.19)*variance))))));
+        double launchSpeed=f(Math.max(f(0.15064),f(Math.sqrt(f(speed*f(wave.intro.launch*variance))))));
         double ageIncrement=f(Math.max(f(0.001),f(f(0.00285223)*madd(random(),0.493003,1))));
         if (freeCount==0 || CAPACITY-freeCount>=Math.max(0,Math.min(CAPACITY,limit))) return;
         int slot=free[--freeCount], at=slot*12;

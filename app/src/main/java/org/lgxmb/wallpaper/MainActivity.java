@@ -24,9 +24,13 @@ import android.net.Uri;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextWatcher;
+import android.text.style.ImageSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -62,6 +66,7 @@ import com.google.android.material.textview.MaterialTextView;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 import com.google.android.material.transition.MaterialFadeThrough;
+import java.util.Calendar;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.IntConsumer;
@@ -86,7 +91,7 @@ public class MainActivity extends AppCompatActivity {
     private Page entryPage, page;
     private FrameLayout pageHost;
     private boolean firstRunGuide, wallpaperReturned, resumed;
-    private int displayedAppTheme;
+    private int displayedAppTheme, displayedSeasonalColour;
     private int overviewPosition, musicPosition, noticePosition = -1;
     private NestedScrollView scroll;
     private LinearLayout sceneOptions, musicOptions, advancedAudioOptions;
@@ -95,7 +100,8 @@ public class MainActivity extends AppCompatActivity {
     private View presetAudioHint;
     private boolean presetIncludesMedia;
     private CanyonBrowser canyonBrowser;
-    private androidx.appcompat.app.AlertDialog colourDialog;
+    private androidx.appcompat.app.AlertDialog colourDialog, selectorDialog;
+    private boolean refreshAfterPicker;
     private boolean audioGrantedWhenBuilt;
     private int pendingShizukuRequest;
     private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (request, result) -> {
@@ -226,10 +232,19 @@ public class MainActivity extends AppCompatActivity {
             canyonBrowser.setVisible(true);
             return;
         }
+        refreshSettings();
+    }
+
+    private void refreshSettings() {
+        // A picker writes back to its original row. Keep that row attached until dismissal.
+        refreshAfterPicker = selectorDialog != null || colourDialog != null;
+        if (refreshAfterPicker) return;
         // The system preview can open another settings screen above this one.
         boolean themeChanged = (page == Page.APPEARANCE || page == Page.SETUP_WALLPAPER)
                 && displayedAppTheme != AppCompatDelegate.getDefaultNightMode();
-        if (themeChanged || !preferences.getAll().equals(displayedPreferences)) {
+        boolean seasonChanged = page == Page.APPEARANCE
+                && displayedSeasonalColour != MonthlyPalette.seed(0, Calendar.getInstance());
+        if (themeChanged || seasonChanged || !preferences.getAll().equals(displayedPreferences)) {
             showPage(page, scroll.getScrollY());
         } else if (page == Page.ADVANCED_AUDIO) {
             updateAdvancedAudioOptions();
@@ -259,6 +274,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        if (selectorDialog != null) selectorDialog.dismiss();
         if (colourDialog != null) colourDialog.dismiss();
         if (Build.VERSION.SDK_INT >= 29) {
             Shizuku.removeRequestPermissionResultListener(shizukuPermission);
@@ -267,6 +283,10 @@ public class MainActivity extends AppCompatActivity {
         }
         if (canyonBrowser != null) canyonBrowser.close();
         super.onDestroy();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        return (canyonBrowser != null && canyonBrowser.key(event)) || super.dispatchKeyEvent(event);
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
@@ -415,12 +435,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void whatsNew(LinearLayout content) {
         int body = com.google.android.material.R.style.TextAppearance_Material3_BodyLarge;
-        text(setting(section(content, R.string.appearance)), R.string.update_app_theme, body, 0);
-        LinearLayout music = setting(section(content, R.string.music_playback));
-        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) {
-            text(music, R.string.update_room_music, body, 12);
-        }
-        text(music, R.string.update_preset_audio, body, 0);
+        if (Build.VERSION.SDK_INT >= 31)
+            text(setting(section(content, R.string.appearance)), R.string.update_system_colours, body, 0);
+        text(setting(section(content, R.string.fullscreen_visualizer)), R.string.update_controllers, body, 0);
         action(content, R.string.open_music_settings, androidx.appcompat.R.attr.borderlessButtonStyle, () -> {
             noticePosition = scroll.getScrollY();
             showPage(Page.MUSIC, 0);
@@ -583,8 +600,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void visualizerTileShortcut(LinearLayout content) {
         LinearLayout fullscreen = setting(section(content, R.string.fullscreen_visualizer));
+        text(fullscreen, R.string.visualizer_tile_help, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
+        action(fullscreen, R.string.open_full_screen, 0, () -> startActivity(new Intent(this, VisualizerActivity.class)));
         if (Build.VERSION.SDK_INT >= 33 && getSystemService(StatusBarManager.class) != null) {
-            text(fullscreen, R.string.visualizer_tile_help, com.google.android.material.R.style.TextAppearance_Material3_BodyMedium, 8);
             action(fullscreen, R.string.add_visualizer_tile, com.google.android.material.R.attr.materialButtonOutlinedStyle,
                     () -> getSystemService(StatusBarManager.class).requestAddTileService(
                             new ComponentName(this, VisualizerTileService.class), getString(R.string.music_visualizer),
@@ -598,6 +616,8 @@ public class MainActivity extends AppCompatActivity {
         } else {
             helper(fullscreen, R.string.visualizer_tile_manual);
         }
+        helper(fullscreen, R.string.controller_help);
+        helper(fullscreen, R.string.controller_motion_help);
     }
 
     private void screensaver(LinearLayout content, WallpaperSettings settings) {
@@ -975,11 +995,25 @@ public class MainActivity extends AppCompatActivity {
         help.setTextColor(colour(com.google.android.material.R.attr.colorOnSurfaceVariant));
     }
 
+    // Sharing wallpaper colours is independent of Material's support for theming this Activity.
+    static int wallpaperColourHelp(int sdk, String manufacturer) {
+        if (sdk < 31) return 0;
+        if ("samsung".equalsIgnoreCase(manufacturer)) return R.string.match_android_help_samsung;
+        if ("google".equalsIgnoreCase(manufacturer)) return R.string.match_android_help;
+        return R.string.match_android_help_other;
+    }
+
     private void colourSettings(LinearLayout parent, WallpaperSettings settings) {
-        boolean monthly = settings.colourMonth >= 1 && settings.colourMonth <= 12;
         int[] month = {settings.lastMonth};
+        Calendar today = Calendar.getInstance();
+        CharSequence[] months = getResources().getTextArray(R.array.months);
+        for (int i = 0; i < months.length; i++)
+            months[i] = paletteLabel(months[i], MonthlyPalette.seed(i + 1, today));
+        CharSequence[] modes = getResources().getTextArray(R.array.colour_modes);
+        displayedSeasonalColour = MonthlyPalette.seed(0, today);
+        modes[0] = paletteLabel(modes[0], displayedSeasonalColour);
         LinearLayout options = column();
-        LinearLayout monthRow = selector(options, R.string.month, 0, month[0], R.array.months,
+        LinearLayout monthRow = selector(options, R.string.month, 0, month[0], months,
                 new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, value -> {
                     month[0] = value;
                     preferences.edit().putInt(WallpaperSettings.COLOUR_MONTH, value)
@@ -990,17 +1024,45 @@ public class MainActivity extends AppCompatActivity {
         colourSwatch(custom, R.string.upper_colour, WallpaperSettings.CUSTOM_SECONDARY, settings.customSecondary);
         colourSwatch(custom, R.string.glow_colour, WallpaperSettings.CUSTOM_TERTIARY, settings.customTertiary);
         options.addView(custom, fullWidth());
-        selector(parent, R.string.colour_mode, 0, monthly ? -1 : settings.colourMonth,
-                R.array.colour_modes, new int[]{0, WallpaperSettings.COLOUR_SYSTEM, -1, WallpaperSettings.COLOUR_CUSTOM},
+        LinearLayout matching = column();
+        LinearLayout hint = column();
+        int help = wallpaperColourHelp(Build.VERSION.SDK_INT, Build.MANUFACTURER);
+        if (help != 0) {
+            toggle(matching, R.string.match_android_colours, help,
+                    WallpaperSettings.MATCH_ANDROID_COLOURS, settings.matchAndroidColours);
+            options.addView(matching, fullWidth());
+            hint.setPadding(dp(20), 0, dp(20), dp(12));
+            helper(hint, R.string.match_android_hint);
+            options.addView(hint, fullWidth());
+        }
+        IntConsumer show = mode -> {
+            monthRow.setVisibility(mode == -1 ? View.VISIBLE : View.GONE);
+            custom.setVisibility(mode == WallpaperSettings.COLOUR_CUSTOM ? View.VISIBLE : View.GONE);
+            matching.setVisibility(mode == 0 || mode == -1 ? View.VISIBLE : View.GONE);
+            hint.setVisibility(mode == WallpaperSettings.COLOUR_SYSTEM ? View.VISIBLE : View.GONE);
+        };
+        int selected = settings.colourMonth >= 1 && settings.colourMonth <= 12 ? -1 : settings.colourMonth;
+        selector(parent, R.string.colour_mode, 0, selected, modes, getResources().getTextArray(R.array.colour_modes),
+                new int[]{0, WallpaperSettings.COLOUR_SYSTEM, -1, WallpaperSettings.COLOUR_CUSTOM},
                 mode -> {
                     preferences.edit().putInt(WallpaperSettings.COLOUR_MONTH, mode == -1 ? month[0] : mode)
                             .putInt(WallpaperSettings.LAST_MONTH, month[0]).apply();
-                    monthRow.setVisibility(mode == -1 ? View.VISIBLE : View.GONE);
-                    custom.setVisibility(mode == WallpaperSettings.COLOUR_CUSTOM ? View.VISIBLE : View.GONE);
+                    show.accept(mode);
                 });
         parent.addView(options, fullWidth());
-        monthRow.setVisibility(monthly ? View.VISIBLE : View.GONE);
-        custom.setVisibility(settings.colourMonth == WallpaperSettings.COLOUR_CUSTOM ? View.VISIBLE : View.GONE);
+        show.accept(selected);
+    }
+
+    private CharSequence paletteLabel(CharSequence name, int seed) {
+        int tint = MaterialColors.getColorRoles(seed, true).getAccentContainer();
+        GradientDrawable sample = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{seed, tint});
+        sample.setCornerRadius(dp(8));
+        sample.setBounds(0, 0, dp(32), dp(16));
+        SpannableString label = new SpannableString("   " + name);
+        label.setSpan(new ImageSpan(sample, Build.VERSION.SDK_INT >= 29 ? ImageSpan.ALIGN_CENTER : ImageSpan.ALIGN_BOTTOM),
+                0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return label;
     }
 
     private LinearLayout selector(LinearLayout parent, int title, int help, String key, int selected, int labels, int[] values) {
@@ -1013,8 +1075,13 @@ public class MainActivity extends AppCompatActivity {
         return selector(parent, title, help, selected, getResources().getStringArray(labels), values, onSelected);
     }
 
-    private LinearLayout selector(LinearLayout parent, int title, int help, int selected, String[] options,
+    private LinearLayout selector(LinearLayout parent, int title, int help, int selected, CharSequence[] options,
                                   int[] values, IntConsumer onSelected) {
+        return selector(parent, title, help, selected, options, options, values, onSelected);
+    }
+
+    private LinearLayout selector(LinearLayout parent, int title, int help, int selected,
+                                  CharSequence[] options, CharSequence[] choices, int[] values, IntConsumer onSelected) {
         LinearLayout row = setting(parent);
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
@@ -1034,9 +1101,13 @@ public class MainActivity extends AppCompatActivity {
         valueText.setText(options[current[0]]);
         describeSelector(row, title, help, options[current[0]]);
         makeButton(row);
-        row.setOnClickListener(view -> new MaterialAlertDialogBuilder(this)
+        row.setOnClickListener(view -> selectorDialog = new MaterialAlertDialogBuilder(this)
                 .setTitle(title)
-                .setSingleChoiceItems(options, current[0], (dialog, position) -> {
+                .setOnDismissListener(dialog -> {
+                    if (selectorDialog == dialog) selectorDialog = null;
+                    if (resumed && refreshAfterPicker) refreshSettings();
+                })
+                .setSingleChoiceItems(choices, current[0], (dialog, position) -> {
                     current[0] = position;
                     valueText.setText(options[position]);
                     describeSelector(row, title, help, options[position]);
@@ -1064,8 +1135,8 @@ public class MainActivity extends AppCompatActivity {
         row.setForeground(getDrawable(ripple.resourceId));
     }
 
-    private void describeSelector(View row, int title, int help, String value) {
-        row.setContentDescription(getString(title) + ", " + value + (help == 0 ? "" : ". " + getString(help)));
+    private void describeSelector(View row, int title, int help, CharSequence value) {
+        row.setContentDescription(getString(title) + ", " + value.toString().trim() + (help == 0 ? "" : ". " + getString(help)));
     }
 
     private void colourSwatch(LinearLayout parent, int title, String key, int selected) {
@@ -1278,6 +1349,7 @@ public class MainActivity extends AppCompatActivity {
         dialog.setOnDismissListener(ignored -> {
             getSavedStateRegistry().unregisterSavedStateProvider(key);
             colourDialog = null;
+            if (resumed && refreshAfterPicker) refreshSettings();
         });
         getSavedStateRegistry().registerSavedStateProvider(key, () -> {
             Bundle saved = new Bundle();

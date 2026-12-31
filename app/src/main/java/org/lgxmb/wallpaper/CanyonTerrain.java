@@ -6,12 +6,17 @@ import java.nio.FloatBuffer;
 /** Spectrum rows travel from the horizon toward the viewer. Kept with the CPU scene across GL surfaces. */
 final class CanyonTerrain {
     static final int SIZE = 128;
+    // At 64 rows/s a provisional ridge takes a quarter second to replace the first sample.
+    private static final int SEED_BLEND = 16;
     final float[] rows = new float[SIZE * SIZE];
     private final float[] targets = new float[SIZE * SIZE];
     private final float[] valleyRows = new float[SIZE * SIZE], valleyTargets = new float[SIZE * SIZE];
     final float[] rowSlides = new float[SIZE];
     final long[] rowRevisions = new long[SIZE];
     final CanyonFlight flight = new CanyonFlight();
+    private final double[] rowTimes = new double[SIZE], rowLeads = new double[SIZE];
+    private final float[] audioOffsets = new float[SIZE];
+    private double lastMappedRow;
     // The spring advances on real rows. Startup can fill the visible grid independently.
     private final float[] height = new float[SIZE], velocity = new float[SIZE];
     private final float[] row = new float[SIZE], target = new float[SIZE];
@@ -34,7 +39,9 @@ final class CanyonTerrain {
     private float lastSpeed;
     private float spectrumWidth = Float.NaN;
     private long lastSignal = -SIZE, seedStart;
-    private double seedPosition = SIZE;
+    private double seedPosition = SIZE + SEED_BLEND;
+    private final float[] previewHeight = new float[SIZE], previewTarget = new float[SIZE];
+    private final float[] previewWeight = new float[SIZE];
     private float audioBlendLeft, seedFade = 1;
 
     CanyonTerrain() {
@@ -67,7 +74,6 @@ final class CanyonTerrain {
         float elapsed = Math.min(seconds, .1f);
         boolean live = capture != null && spectrum != null && audioBlendLeft <= 0;
         if (elapsed > 0) {
-            elapsedSeconds += elapsed;
             if (spectrum == null) {
                 // Keep moving through the last live levels while the input reconnects.
                 float decay = (float) Math.exp(-elapsed / .75f);
@@ -85,13 +91,18 @@ final class CanyonTerrain {
         // The flight samples a changing speed at the end of the frame. Integrate the
         // ramp by its midpoint, retaining the stock 60 Hz half-tick lead.
         // Keep exact packet boundaries when a beat coincides with a row crossing.
-        double step = capture != null && elapsed > 0 && frameNs > previousFrameNs
-                ? Math.min(frameNs - previousFrameNs, 100_000_000L) * 1e-9 : elapsed;
+        long startNs = MusicSnapshots.frameStart(previousFrameNs, frameNs);
+        double step = capture != null && elapsed > 0 && frameNs > startNs
+                ? (frameNs - startNs) * 1e-9 : elapsed;
+        if (elapsed > 0) elapsedSeconds += step;
         double distance = step * speed;
         if (elapsed > 0 && lastSpeed > 0 && speed > 0)
             distance += .5 * (1. / 60 - step) * (speed - lastSpeed);
         lastSpeed = speed;
         if (elapsed > 0) {
+            // If simulation dropped time, the first row must also skip those packets.
+            // Keep the open window across ordinary frames between slow row crossings.
+            if (live && startNs > previousFrameNs) lastRowNs = startNs;
             previousFrameNs = frameNs;
             if (!live) lastRowNs = frameNs;
         }
@@ -133,7 +144,6 @@ final class CanyonTerrain {
         boolean start = audible && committed - lastSignal >= SIZE;
         if (audible) lastSignal = committed;
         seedFade = start ? 0 : Math.min(1, seedFade + 3 * (float) elapsed);
-        peak = Math.max(peak, 1);
         double startingFraction = fraction;
         if (start) seedStart = committed;
         fraction += distance;
@@ -148,19 +158,25 @@ final class CanyonTerrain {
                 long endNs = previousFrameNs - Math.round(remaining * elapsed * 1e9);
                 history.readPeaks(Math.max(lastRowNs, endNs - 100_000_000L), endNs, 0, rowAudio);
                 lastRowNs = endNs;
-                peak = Math.max(1, shape(rowAudio, rowWidth));
+                peak = shape(rowAudio, rowWidth);
             } else if (rowWidth != spectrumWidth) {
-                peak = Math.max(1, shape(spectrum, rowWidth));
+                peak = shape(spectrum, rowWidth);
             }
             if (preset != null) {
                 shapeValley(preset, remaining);
+                if (peak > 0) addRipples(Math.min(.02f, peak));
                 spring(valley, valleyVelocity, valleyTarget);
             }
-            commit(1 / peak, (float) (slide + remaining * (lastSlide - slide)));
+            commit(1 / Math.max(1, peak), (float) (slide + remaining * (lastSlide - slide)));
+            if (preset != null) {
+                double secondsAgo = remaining * elapsed;
+                timeRow(elapsedSeconds - secondsAgo, flight.audioLeadMs(secondsAgo) * .001);
+            }
         }
         // Fill only the missing rows. A long frame may cross a live row before the first note.
-        if (start || seedPosition < SIZE)
+        if (start || seedPosition < SIZE + SEED_BLEND)
             seedHistory(elapsed, distance, startingFraction, start, history, width, spectrum);
+        if (preset != null && lastSignal >= 0) alignAudio();
         lastSlide = slide;
         lastWidth = width;
         if (preset != null) System.arraycopy(preset, 20, lastValley, 0, 4);
@@ -185,6 +201,18 @@ final class CanyonTerrain {
             peak = Math.max(peak, row[x]);
         }
         return audible ? peak : 0;
+    }
+
+    // The captured scan targets include a small positive ripple before smoothing.
+    // Anchor it to the terrain row so redraws and audio timing cannot move it.
+    private void addRipples(float strength) {
+        for (int x = 0; x < SIZE; x++) {
+            int bits = ((int) committed * SIZE + x + 1) * 0x9e3779b9;
+            bits = (bits ^ (bits >>> 16)) * 0x85ebca6b;
+            bits = (bits ^ (bits >>> 13)) * 0xc2b2ae35;
+            bits ^= bits >>> 16;
+            valleyTarget[x] += (bits >>> 8) * (strength * 0x1p-24f);
+        }
     }
 
     private void initializeValley(float[] preset) {
@@ -236,13 +264,85 @@ final class CanyonTerrain {
     private void storeRow(float[] values, int slot) {
         System.arraycopy(values, 0, rows, slot * SIZE, SIZE);
         System.arraycopy(target, 0, targets, slot * SIZE, SIZE);
+        previewWeight[slot] = 0;
         rowRevisions[slot] = ++revision;
     }
 
-    // Each pair carries the mesh height and undamped target used by the scan line.
+    private void timeRow(double now, double requested) {
+        int newest = (int) committed & (SIZE - 1);
+        int previous = (newest - 1) & (SIZE - 1);
+        rowTimes[newest] = now;
+        audioOffsets[newest] = 0;
+        // A preset cut must not abruptly rewind the music or skip a section.
+        double limit = .5 * (now - rowTimes[previous]);
+        rowLeads[newest] = committed == 1 ? requested : rowLeads[previous]
+                + Math.max(-limit, Math.min(limit, requested - rowLeads[previous]));
+    }
+
+    // At playback time T the console can already sample T + lead. A live input
+    // cannot. As each row travels toward us, ease in the advance over two
+    // lead intervals. Interpolate between crossings too, so a slow preset
+    // doesn't move its music in visible steps.
+    private void alignAudio() {
+        int newest = (int) committed & (SIZE - 1);
+        // The shader reveals the incoming row over one crossing. Let older
+        // rows borrow it at the same rate or they jump ahead as soon as it arrives.
+        double previous = rowTimes[(newest - 1) & (SIZE - 1)];
+        double reveal = fraction * fraction * (3 - 2 * fraction);
+        long changed = 0;
+        // Provisional rows have no crossing time and must never sample each other.
+        for (int age = 1; age < SIZE && age < committed - seedStart; age++) {
+            int slot = (newest - age) & (SIZE - 1);
+            double lead = rowLeads[slot];
+            if (lastMappedRow - rowTimes[slot] >= 2) break;
+            if (lead <= 0 || lastMappedRow - rowTimes[slot] >= 2 * lead) continue;
+            double t = Math.min(1, (elapsedSeconds - rowTimes[slot]) / (2 * lead));
+            // Leave an eighth of the separation at each crossing. Blend the
+            // capped advances so lifting the cap mid-row cannot spike velocity.
+            double desired = lead * t * t * (3 - 2 * t);
+            double before = Math.min(desired, .875 * (previous - rowTimes[slot]));
+            double after = Math.min(desired, .875 * (rowTimes[newest] - rowTimes[slot]));
+            double wanted = rowTimes[slot] + before + reveal * (after - before);
+            // Start at the last interpolation bracket. A changing flight
+            // speed changes row spacing, so use actual crossings here.
+            int ahead = (int) audioOffsets[slot];
+            int a = (slot + ahead) & (SIZE - 1), b = (a + 1) & (SIZE - 1);
+            while (ahead + 1 < age && rowTimes[b] < wanted) {
+                ahead++;
+                a = b;
+                b = (a + 1) & (SIZE - 1);
+            }
+            float offset = (float) (ahead + (wanted - rowTimes[a]) / (rowTimes[b] - rowTimes[a]));
+            if (offset == audioOffsets[slot]) continue;
+            audioOffsets[slot] = offset;
+            if (changed == 0) changed = ++revision;
+            rowRevisions[slot] = changed;
+        }
+        lastMappedRow = previous;
+    }
+
+    // Retime only music height and its undamped scan target. The valley,
+    // lateral motion and material stay locked to the original world row.
     void writeRows(FloatBuffer out, int first, int count) {
-        for (int i = first * SIZE, end = (first + count) * SIZE; i < end; i++)
-            out.put(rows[i]).put(targets[i]).put(valleyRows[i]).put(valleyTargets[i]);
+        for (int slot = first; slot < first + count; slot++) {
+            float offset = audioOffsets[slot];
+            int a = (slot + (int) offset) & (SIZE - 1), b = (a + 1) & (SIZE - 1);
+            float t = offset - (int) offset;
+            float[] heightA = rows, targetA = targets;
+            if (previewWeight[slot] > 0) {
+                // These slots have no live crossing or lead. Blend the scan target and surface together.
+                heightA = previewHeight;
+                targetA = previewTarget;
+                a = 0;
+                b = slot;
+                t = 1 - previewWeight[slot];
+            }
+            for (int x = 0; x < SIZE; x++) {
+                int i = a * SIZE + x, j = b * SIZE + x, k = slot * SIZE + x;
+                out.put(heightA[i] + t * (rows[j] - heightA[i])).put(targetA[i] + t * (targets[j] - targetA[i]))
+                        .put(valleyRows[k]).put(valleyTargets[k]);
+            }
+        }
     }
 
     private final float[] rowWork = new float[SIZE];
@@ -275,13 +375,27 @@ final class CanyonTerrain {
                 }
             }
             seedShape(peak > 0 ? peak : shape(spectrum, width));
-            for (long i = committed + 1; i <= seedStart + SIZE; i++) storeRow(rowWork, (int) i & (SIZE - 1));
+            System.arraycopy(rowWork, 0, previewHeight, 0, SIZE);
+            System.arraycopy(target, 0, previewTarget, 0, SIZE);
+            for (long i = committed + 1; i <= seedStart + SIZE; i++) {
+                int slot = (int) i & (SIZE - 1);
+                audioOffsets[slot] = 0;
+                storeRow(rowWork, slot);
+            }
         }
         int from = (int) (seedPosition + 1e-10);
         double cursor = seedPosition + step;
-        seedPosition = cursor + 1e-10 >= SIZE ? SIZE : cursor;
-        int to = (int) (seedPosition + 1e-10);
-        if (from == to) return;
+        seedPosition = Math.min(SIZE + SEED_BLEND, cursor);
+        int to = Math.min(SIZE, (int) (seedPosition + 1e-10));
+        // A 64 Hz replacement can land anywhere in view. Ease it between samples
+        // and upload only rows still changing, including the end of the fill.
+        for (int i = Math.max(1, from - SEED_BLEND + 1); i <= Math.min(from, SIZE); i++) {
+            int slot = (int) (seedStart + i) & (SIZE - 1);
+            if (previewWeight[slot] == 0) continue;
+            previewWeight[slot] = previewAt(i);
+            rowRevisions[slot] = ++revision;
+        }
+        if (from >= to) return;
         // Hold the preview through silence. Each replacement takes its own 1/64 s of history.
         if (history == null && !start) {
             float peak = shape(spectrum, width);
@@ -299,8 +413,16 @@ final class CanyonTerrain {
                 if (!(rowPeak > 0)) continue;
                 seedShape(rowPeak);
             }
-            storeRow(rowWork, (int) slot & (SIZE - 1));
+            if (java.util.Arrays.equals(target, previewTarget)) continue;
+            int index = (int) slot & (SIZE - 1);
+            storeRow(rowWork, index);
+            previewWeight[index] = previewAt(i);
         }
+    }
+
+    private float previewAt(int i) {
+        float t = (float) Math.min(1, (seedPosition - i) / SEED_BLEND);
+        return 1 - t * t * (3 - 2 * t);
     }
 
     private void seedShape(float peak) {

@@ -11,8 +11,17 @@ final class CanyonPresets {
     static final int YAW = CONTROLS, PITCH = YAW + 1, GRAZING_RGB = PITCH + 1, SIZE = GRAZING_RGB + 3;
     static final String[] GROUP_NAMES = {"Bir A", "Bir B", "Bir C", "Voyage", "Volcano", "Volvic", "Blue"};
     private static final int[] OFFSETS = {0, 4, 8, 12, 22, 26, 31, 35};
+    // The music player selects a packet this far ahead of playback. This is
+    // selector timing, independent of the 46 blended terrain controls.
+    private static final int[] AUDIO_LEAD_MS = {
+        441, 441, 441, 441,  441, 288, 299, 441,  130, 441, 441, 441,
+        0, 904, 939, 346, 192, 669, 692, 242, 172, 325,
+        145, 380, 233, 165,  0, 0, 0, 0, 0,  270, 270, 370, 1000
+    };
 
     static int count(int group) { return OFFSETS[group + 1] - OFFSETS[group]; }
+
+    static int audioLeadMs(int group, int index) { return AUDIO_LEAD_MS[row(group, index)]; }
 
     static int row(int group, int index) { return OFFSETS[group] + index; }
 

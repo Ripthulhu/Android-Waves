@@ -66,6 +66,36 @@ function checkCanyonTile(gl, post, source, result, filterLevels, filterMask, fil
         throw Error('Canyon tile has a hollow centre: ' + blue);
 }
 
+// One texel on the desktop's 756 x 288 lens spans almost nine output pixels.
+// Check each scale and the blends between them at equal distances from a light.
+function checkCanyonLens(gl, post, floatTarget, bindCones) {
+    const glow = floatTarget(9,[0,0,0,1]);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,4,4,1,1,gl.RGBA,gl.FLOAT,new Float32Array([1,1,1,1]));
+    const blank = floatTarget(1,[0,0,0,1]);
+    const output = floatTarget(81,[0,0,0,1]);
+    bindCones(Array(4).fill(glow.texture));
+    gl.bindTexture(gl.TEXTURE_2D,blank.texture);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D,blank.texture);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(post('nativeResolution'),false);
+    gl.uniform1i(post('focusSamples'),4);
+    gl.uniform1f(post('retention'),0);
+    gl.uniform1f(post('presetRetention'),0);
+    gl.uniform3f(post('grain'),0,0,0);
+    gl.viewport(0,0,81,81);
+    const rgba = new Float32Array(81*81*4);
+    const at = (x,y) => rgba[4*((40+y)*81+40+x)];
+    for (let layer=0;layer<=3;layer+=.5) {
+        gl.uniform1f(post('softness'),(2.1+layer)/6);
+        gl.drawArrays(gl.TRIANGLES,0,3);
+        gl.readPixels(0,0,81,81,gl.RGBA,gl.FLOAT,rgba);
+        const energy = rgba.reduce((sum,c,i) => i%4===0 ? sum+c : sum, 0);
+        if (Math.abs(energy-81) > 1 || Math.abs(at(5,0)-at(3,4)) > .045*at(0,0))
+            throw Error('Canyon light changed shape or energy on cone '+layer);
+    }
+}
+
 // The Volcano 01 trail samples a different row, while Volcano 03 keeps
 // the same pixel. Measure the horizontal residual after half a second.
 function checkCanyonGrain(gl, post, floatTarget, bindCones) {

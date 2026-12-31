@@ -3,7 +3,7 @@
 #define glareSample(level, uv) sampleGlareLevel(level, uv, vec2(textureSize(level, 0)))
 
 vec3 sampleGlareLevel(highp sampler2D level, vec2 uv, vec2 size) {
-    if (min(size.x, size.y) >= 64. || max(size.x, size.y) == 1.)
+    if (min(size.x, size.y) > 64. || max(size.x, size.y) == 1.)
         return texture(level, uv).rgb;
 
     // Reconstruct coarse halos with a cubic B-spline. Bilinear cells leave flat sides on glows.

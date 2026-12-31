@@ -17,6 +17,7 @@ final class GaiaFlight {
     private double phase;
     private float initialExposure;
     private double tappedEnd = Double.POSITIVE_INFINITY;
+    private double trackEnd = Double.POSITIVE_INFINITY;
     private boolean tappedStart;
     private boolean hasCut;
 
@@ -42,31 +43,44 @@ final class GaiaFlight {
     }
 
     void nextAngle() {
+        requestCut(true);
+    }
+
+    // A distinct playing item shortens the shot without retiming its camera path.
+    void onTrackChanged() {
+        requestCut(false);
+    }
+
+    private boolean requestCut(boolean tap) {
         // A running fade-out will already switch to the next angle in darkness.
-        if (Double.isFinite(tappedEnd) || shot().duration - phase < AUTO_FADE_WINDOW) return;
+        if (Double.isFinite(tappedEnd) || Double.isFinite(trackEnd)
+                || shot().duration - phase < AUTO_FADE_WINDOW) return false;
         // During fade-in, queue one full-length fade-out after the shot reaches full light.
         double tapLength = TAP_FADE_SECONDS * shot().rate;
         double start = phase;
         if (hasCut) start = Math.max(start, tappedStart ? tapLength : AUTO_FADE_WINDOW);
-        tappedEnd = start + tapLength;
+        if (tap) tappedEnd = start + tapLength;
+        else trackEnd = start + AUTO_FADE_WINDOW;
+        return true;
     }
 
     // Desktop commands are queued individually. A new cut must not reverse
     // an incoming shot's brightness while it is still fading in.
     boolean tryQueuedAngle() {
-        if (Double.isFinite(tappedEnd) || visibility() < 1) return false;
-        nextAngle();
-        return Double.isFinite(tappedEnd);
+        return visibility() >= 1 && requestCut(true);
     }
+
+    private double automaticEnd() { return Math.min(shot().duration, trackEnd); }
 
     void advance(double elapsed) {
         phase += elapsed * shot().rate;
-        while (phase >= Math.min(shot().duration, tappedEnd)) {
-            double cut = Math.min(shot().duration, tappedEnd);
+        while (phase >= Math.min(automaticEnd(), tappedEnd)) {
+            double cut = Math.min(automaticEnd(), tappedEnd);
             double overrun = (phase - cut) / shot().rate;
             float outgoingExposure = exposureAt(cut);
             tappedStart = Double.isFinite(tappedEnd);
             tappedEnd = Double.POSITIVE_INFINITY;
+            trackEnd = Double.POSITIVE_INFINITY;
             int previous = order[cursor];
             if (++cursor == order.length) shuffle(previous);
             initialExposure = GaiaPaths.clampExposure(shotIndex(), outgoingExposure);
@@ -86,7 +100,7 @@ final class GaiaFlight {
     }
 
     float visibility() {
-        double distance = shot().duration - phase;
+        double distance = automaticEnd() - phase;
         // Automatic cuts use the shot clock. Tap fades use elapsed seconds on either lens.
         if (hasCut && !tappedStart) distance = Math.min(distance, phase);
         double tapLength = TAP_FADE_SECONDS * shot().rate;

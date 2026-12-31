@@ -894,6 +894,68 @@ public final class VisualizerVariantsTest {
         }
     }
 
+    @Test public void halfFadeKeepsBothScenesAndReleasesSpareTargetInCanyon() throws Exception {
+        int red = WallpaperSettings.MUSIC_FILAMENTS, blue = WallpaperSettings.MUSIC_ALIEN_CONTACT;
+        int canyon = WallpaperSettings.MUSIC_CANYON;
+        WaveScene scene = new WaveScene();
+        boolean[] disabled = new boolean[WallpaperSettings.MUSIC_MODES.length];
+        WaveRenderer renderer = new WaveRenderer(app, scene, WaveRenderer.Output.SRGB, true, disabled);
+        try {
+            Field spare = WaveRenderer.class.getDeclaredField("transitionTarget");
+            spare.setAccessible(true);
+            Field field = WaveRenderer.class.getDeclaredField("effects");
+            field.setAccessible(true);
+            MusicEffect[] effects = (MusicEffect[]) field.get(renderer);
+            // These two families have no post-processing that would tint the test colours.
+            effects[red] = solid(1, 0);
+            effects[blue] = solid(0, 1);
+            float[] levels = new float[MusicBands.SNAPSHOT_SIZE];
+            scene.activate(renderer, WaveScene.Host.FULLSCREEN);
+            for (int percent : new int[]{100, 75}) {
+                prefs.edit().putInt(WallpaperSettings.RESOLUTION, percent).apply();
+                select(renderer, scene, red, 0);
+                renderer.surfaceChanged(LONG, SHORT);
+                Arrays.fill(scene.musicWeights, 0);
+                scene.musicWeights[red] = scene.musicWeights[blue] = .5f;
+                // Native resolution swaps targets on each frame. A smaller source needs a copy.
+                for (int frame = 0; frame < 2; frame++) {
+                    renderer.drawFrame(0, 0, levels);
+                    byte[] pixel = pixels(1, 1);
+                    String context = percent + "% frame " + frame + " RGBA " + Arrays.toString(pixel);
+                    assertEquals(context, 128, pixel[0] & 255, 1);
+                    assertEquals(0, pixel[1] & 255);
+                    assertEquals(context, 128, pixel[2] & 255, 1);
+                }
+                WaveRenderer.Target previous = (WaveRenderer.Target) spare.get(renderer);
+                assertNotNull(previous);
+                scene.musicWeights[red] = scene.musicWeights[blue] = 0;
+                scene.musicWeights[canyon] = 1;
+                renderer.drawFrame(0, 0, levels);
+                assertFalse(disabled[canyon]);
+                if (previous.format == GL_RGBA16F) {
+                    assertNull(spare.get(renderer));
+                    assertEquals(0, previous.texture);
+                }
+                scene.musicWeights[WallpaperSettings.MUSIC_OFF] = scene.musicWeights[canyon] = .5f;
+                renderer.drawFrame(0, 0, levels);
+                assertFalse(disabled[canyon]);
+                if (previous.format == GL_RGBA16F) assertNull(spare.get(renderer));
+                else assertSame(previous, spare.get(renderer));
+                assertEquals(GL_NO_ERROR, glGetError());
+            }
+        } finally {
+            renderer.release();
+        }
+    }
+
+    private static MusicEffect solid(float red, float blue) {
+        return (scene, background, light, shortSide, target) -> {
+            target.bind();
+            glClearColor(red, 0, blue, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        };
+    }
+
     @Test public void failedEffectLeavesWavesOnTheSameOutput() throws Exception {
         WaveScene scene = new WaveScene();
         boolean[] disabled = new boolean[WallpaperSettings.MUSIC_MODES.length];
@@ -921,6 +983,31 @@ public final class VisualizerVariantsTest {
             assertArrayEquals(waves, pixels(LONG, SHORT));
             renderer.drawFrame(0, 0, spectrum);
             assertArrayEquals(waves, pixels(LONG, SHORT));
+        } finally {
+            renderer.release();
+        }
+    }
+
+    @Test public void prewarmedGaiaFollowsOutputChangesWithoutRelinking() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.DISPLAY_P3, false);
+        try {
+            Field target = WaveRenderer.class.getDeclaredField("monthlyTarget");
+            target.setAccessible(true);
+            org.junit.Assume.assumeTrue(((WaveRenderer.Target) target.get(renderer)).format == GL_RGBA16F);
+            renderer.warmGaia(false);
+            Field gaia = WaveRenderer.class.getDeclaredField("gaia");
+            gaia.setAccessible(true);
+            WaveRenderer.Program warmed = gaiaProgram((GaiaRenderer) gaia.get(renderer));
+            int[] hdr = new int[1];
+            for (WaveRenderer.Output output : new WaveRenderer.Output[] {
+                    WaveRenderer.Output.DISPLAY_P3, WaveRenderer.Output.HDR10,
+                    WaveRenderer.Output.SRGB, WaveRenderer.Output.HDR10, WaveRenderer.Output.DISPLAY_P3}) {
+                renderer.setOutput(output);
+                assertSame(warmed, gaiaProgram((GaiaRenderer) gaia.get(renderer)));
+                glGetUniformiv(warmed.id, warmed.location("uHdr"), hdr, 0);
+                assertEquals(output.name(), output == WaveRenderer.Output.HDR10 ? 1 : 0, hdr[0]);
+                assertEquals(GL_NO_ERROR, glGetError());
+            }
         } finally {
             renderer.release();
         }
@@ -960,21 +1047,39 @@ public final class VisualizerVariantsTest {
         }
     }
 
+    @Test public void tinyGaiaUploadBudgetMakesProgressAcrossFrames() throws Exception {
+        WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
+        GaiaRenderer gaia = null;
+        try {
+            int[] limit = new int[1];
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE, limit, 0);
+            GaiaMaps.request(app.getAssets(), limit[0]).join();
+            gaia = new GaiaRenderer(renderer, app.getAssets(), WaveRenderer.Output.SRGB);
+            for (int i = 0; i < 4; i++) gaia.prepare(false, 1, 1 << 20);
+            assertFalse("A tiny budget should split large maps across frames", gaia.ready());
+            for (int i = 0; i < 512 && !gaia.ready(); i++) gaia.prepare(false, 1, 1 << 20);
+            assertTrue("Every budgeted upload must make progress", gaia.ready());
+            assertEquals(GL_NO_ERROR, glGetError());
+        } finally {
+            if (gaia != null) gaia.release();
+            renderer.release();
+        }
+    }
+
     @Test public void gaiaMapsShowDaylightTwilightAndCityLights() throws Exception {
         WaveRenderer renderer = new WaveRenderer(app, new WaveScene(), WaveRenderer.Output.SRGB, true);
         GaiaRenderer gaia = null;
         WaveRenderer.Target target = null;
         try {
-            gaia = new GaiaRenderer(renderer, app.getAssets());
+            gaia = new GaiaRenderer(renderer, app.getAssets(), WaveRenderer.Output.SRGB);
             gaia.prepare(false);
             assertFalse("One warmup frame must leave time to draw the outgoing scene", gaia.ready());
             gaia.prepare(true);
             assertTrue("A new surface must be able to present the inherited Gaia frame", gaia.ready());
             target = new WaveRenderer.Target(LONG, SHORT, GL_RGBA8);
             gaia.draw(new GaiaFlight(), 0, 1, target);
-            int[] current = new int[1];
-            glGetIntegerv(GL_CURRENT_PROGRAM, current, 0);
-            int p = current[0];
+            // The emulator can lose the GL_CURRENT_PROGRAM query after a binary cache hit.
+            int p = gaiaProgram(gaia).id;
             // Look straight down at 40.72 N, 74.00 W on the production globe.
             glUniform3f(glGetUniformLocation(p, "uEyeDirection"), -.66288f, .65236f, -.36744f);
             glUniform3f(glGetUniformLocation(p, "uForward"), .66288f, -.65236f, .36744f);
@@ -1036,6 +1141,12 @@ public final class VisualizerVariantsTest {
     }
 
     // The recorded fixture places world +Z at 45 degrees east, independent of the test clock.
+    private static WaveRenderer.Program gaiaProgram(GaiaRenderer gaia) throws ReflectiveOperationException {
+        Field program = GaiaRenderer.class.getDeclaredField("program");
+        program.setAccessible(true);
+        return (WaveRenderer.Program) program.get(gaia);
+    }
+
     private static void fixtureSun(int program, float yaw, float latitude) {
         glUniform2f(glGetUniformLocation(program, "uSunAngles"), yaw, latitude);
         glUniform2f(glGetUniformLocation(program, "uSubsolar"), (float) (Math.PI * .75) - yaw, latitude);

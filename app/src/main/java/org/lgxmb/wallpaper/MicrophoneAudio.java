@@ -10,23 +10,32 @@ import android.media.AudioRecordingConfiguration;
 import android.media.AudioRouting;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Log;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Private to one explicitly opened fullscreen microphone session. */
 final class MicrophoneAudio {
-    private final AudioManager audioManager;
+    // Finish releasing the previous recorder before starting another after a quick focus change.
+    private static final ThreadPoolExecutor WORKER = new ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(), task -> new Thread(task, "Waves microphone"));
+    private final Context context;
+    private final Handler mainHandler;
     private final Runnable onFailure;
     private final MusicSnapshots history = new MusicSnapshots();
-    private volatile Thread worker;
-    private AudioRecord active;
+    private volatile CountDownLatch session;
     private int boostDb;
     private volatile float gain = 1;
 
-    MicrophoneAudio(Context context, Runnable onFailure) {
-        audioManager = context.getSystemService(AudioManager.class);
+    MicrophoneAudio(Context context, Handler mainHandler, Runnable onFailure) {
+        this.context = context.getApplicationContext();
+        this.mainHandler = mainHandler;
         this.onFailure = onFailure;
     }
 
@@ -35,21 +44,18 @@ final class MicrophoneAudio {
             boostDb = responseBoostDb;
             gain = (float) Math.pow(10, boostDb / 20.0);
         }
-        if (worker != null) return;
-        worker = new Thread(this::capture, "Waves microphone");
-        worker.start();
+        if (session != null) return;
+        CountDownLatch stop = new CountDownLatch(1);
+        session = stop;
+        WORKER.execute(() -> capture(stop));
     }
 
     synchronized void stop() {
-        worker = null;
+        CountDownLatch stop = session;
+        if (stop == null) return;
+        session = null;
+        stop.countDown();
         history.clear();
-        if (active == null) return;
-        try {
-            active.stop(); // Wakes a blocking read. The worker releases the recorder.
-        } catch (IllegalStateException unavailable) {
-            Log.i("MicrophoneAudio", "Microphone already stopped", unavailable);
-        }
-        active = null;
     }
 
     boolean snapshot(long previousFrameNs, long frameNs, float[] output) {
@@ -59,12 +65,13 @@ final class MicrophoneAudio {
     MusicSnapshots history() { return history; }
 
     @SuppressLint("MissingPermission") // The activity requests RECORD_AUDIO before showing this session.
-    private void capture() {
-        Thread self = Thread.currentThread();
+    private void capture(CountDownLatch stop) {
+        if (session != stop) return;
         AudioRecord record = null;
         AtomicBoolean checkRoute = new AtomicBoolean(true);
         AudioRouting.OnRoutingChangedListener routing = ignored -> checkRoute.set(true);
         try {
+            AudioManager audioManager = context.getSystemService(AudioManager.class);
             if (audioManager.isMicrophoneMute()) throw new IllegalStateException("Phone microphone is muted");
             // Builder defaults to mono PCM16 at the device's preferred rate.
             record = new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC).build();
@@ -72,13 +79,11 @@ final class MicrophoneAudio {
                 if (device.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC && record.setPreferredDevice(device)) break;
             }
             record.addOnRoutingChangedListener(routing, null);
-            synchronized (this) {
-                if (worker != self) return;
-                record.startRecording();
-                if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
-                    throw new IllegalStateException("Phone microphone did not start");
-                active = record;
-            }
+            if (session != stop) return;
+            record.startRecording();
+            if (session != stop) return;
+            if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
+                throw new IllegalStateException("Phone microphone did not start");
 
             int rate = record.getSampleRate();
             short[] samples = new short[Math.max(128, rate / 60)];
@@ -86,11 +91,16 @@ final class MicrophoneAudio {
             CanyonSpectrum spectrum = new CanyonSpectrum();
             int filled = 0;
             long nextMuteCheck = 0;
-            while (worker == self) {
-                int count = record.read(samples, filled, samples.length - filled, AudioRecord.READ_BLOCKING);
-                if (count <= 0) throw new IllegalStateException("Microphone read returned " + count);
+            while (session == stop) {
+                int count = record.read(samples, filled, samples.length - filled, AudioRecord.READ_NON_BLOCKING);
+                if (count < 0) throw new IllegalStateException("Microphone read returned " + count);
                 filled += count;
-                if (filled < samples.length) continue;
+                if (filled < samples.length) {
+                    // Sleep until the missing samples are due. Focus loss wakes this wait immediately.
+                    long waitNs = (samples.length - filled) * 1_000_000_000L / rate;
+                    if (stop.await(Math.max(2_000_000L, waitNs), TimeUnit.NANOSECONDS)) return;
+                    continue;
+                }
                 if (checkRoute.getAndSet(false)) {
                     AudioDeviceInfo routed = record.getRoutedDevice();
                     if (routed == null || routed.getType() != AudioDeviceInfo.TYPE_BUILTIN_MIC)
@@ -100,7 +110,7 @@ final class MicrophoneAudio {
                     // A client silenced by Android keeps receiving successful reads of zero PCM.
                     long now = SystemClock.elapsedRealtime();
                     if (now >= nextMuteCheck) {
-                        if (isInputMuted(record)) throw new IllegalStateException("Phone microphone is silenced");
+                        if (isInputMuted(audioManager, record)) throw new IllegalStateException("Phone microphone is silenced");
                         nextMuteCheck = now + 1000;
                     }
                     Arrays.fill(levels, 0);
@@ -108,27 +118,30 @@ final class MicrophoneAudio {
                     spectrum.analyze(samples, rate, levels, true, gain);
                 }
                 synchronized (this) {
-                    if (worker == self) history.record(System.nanoTime(), levels);
+                    if (session == stop) history.record(System.nanoTime(), levels);
                 }
                 filled = 0;
             }
-        } catch (RuntimeException unavailable) {
-            if (worker == self) {
+        } catch (InterruptedException | RuntimeException unavailable) {
+            if (unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (session == stop) {
                 Log.i("MicrophoneAudio", "Phone microphone unavailable", unavailable);
-                onFailure.run();
+                mainHandler.post(() -> {
+                    if (session == stop) onFailure.run();
+                });
             }
         } finally {
-            synchronized (this) {
-                if (active == record) active = null;
-            }
             if (record != null) {
-                record.removeOnRoutingChangedListener(routing);
-                record.release();
+                try {
+                    record.removeOnRoutingChangedListener(routing);
+                } finally {
+                    record.release(); // Also stops capture.
+                }
             }
         }
     }
 
-    private boolean isInputMuted(AudioRecord record) {
+    private static boolean isInputMuted(AudioManager audioManager, AudioRecord record) {
         if (audioManager.isMicrophoneMute()) return true;
         if (Build.VERSION.SDK_INT < 29) return false;
         AudioRecordingConfiguration config = record.getActiveRecordingConfiguration();

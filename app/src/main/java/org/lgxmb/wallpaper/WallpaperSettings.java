@@ -15,6 +15,7 @@ public final class WallpaperSettings {
     public static final String WAVE_POSITION = "wavePositionPercent";
     public static final String SCROLL_STRENGTH = "scrollStrengthPercent";
     public static final String COLOUR_MONTH = "colourMonth";
+    public static final String MATCH_ANDROID_COLOURS = "matchAndroidColours";
     public static final int COLOUR_SYSTEM = 13;
     public static final int COLOUR_CUSTOM = 14;
     public static final String LAST_MONTH = "lastMonth";
@@ -61,6 +62,7 @@ public final class WallpaperSettings {
     public final boolean canyonSmoothTerrain;
     public final int canyonFocusSamples;
     public final int lastMonth, customPrimary, customSecondary, customTertiary;
+    public final boolean matchAndroidColours;
     public final int screensaverBackgroundPercent, screensaverWavePercent, screensaverSparklePercent;
     public final int hdrMode;
     public final boolean fxaa, panEnabled, navigationParticles, phoneMotion, extraWaveMotion;
@@ -83,6 +85,7 @@ public final class WallpaperSettings {
         scrollStrengthPercent = range(values, SCROLL_STRENGTH, 0, 0, 100);
         panDistancePercent = range(values, PAN_DISTANCE, 30, 0, 100);
         colourMonth = range(values, COLOUR_MONTH, COLOUR_SYSTEM, 0, COLOUR_CUSTOM);
+        matchAndroidColours = flag(values, MATCH_ANDROID_COLOURS, false);
         lastMonth = range(values, LAST_MONTH, colourMonth >= 1 && colourMonth <= 12 ? colourMonth : 1, 1, 12);
         customPrimary = number(values, CUSTOM_PRIMARY, SystemPalette.FALLBACK_PRIMARY) | 0xff000000;
         customSecondary = number(values, CUSTOM_SECONDARY, SystemPalette.FALLBACK_SECONDARY) | 0xff000000;
@@ -129,10 +132,18 @@ public final class WallpaperSettings {
     }
 
     static int nextVisualizer(int current, boolean[] unavailable, boolean spectrumOnly) {
+        return stepVisualizer(current, unavailable, spectrumOnly, 1, false);
+    }
+
+    static int stepVisualizer(int current, boolean[] unavailable, boolean spectrumOnly,
+                              int direction, boolean includeWaves) {
+        int first = includeWaves ? 0 : 1;
         int index = 0;
         while (index < MUSIC_MODES.length && MUSIC_MODES[index] != current) index++;
         for (int count = 1; count < MUSIC_MODES.length; count++) {
-            if (++index >= MUSIC_MODES.length) index = 1;
+            index += direction;
+            if (index >= MUSIC_MODES.length) index = first;
+            if (index < first) index = MUSIC_MODES.length - 1;
             int next = MUSIC_MODES[index];
             if (!unavailable[next] && (!spectrumOnly || usesSpectrum(next))) return next;
         }

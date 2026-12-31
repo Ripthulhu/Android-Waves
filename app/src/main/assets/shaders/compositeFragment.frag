@@ -105,8 +105,12 @@ vec3 displayColour(vec3 rgb) {
 }
 void main() {
   highp vec2 backdropUV=vUV+(vUV-.5)*uBackdropCrop.xy+vec2(uBackdropCrop.z,0);
-  vec3 background=texture(uBackdrop,backdropUV).rgb;
-  if(uMusicMix>0.0) background=mix(background,texture(uMusicBackdrop,backdropUV).rgb,uMusicMix);
+  vec3 background;
+  if(uMusicMix==1.0) background=texture(uMusicBackdrop,backdropUV).rgb;
+  else {
+    background=texture(uBackdrop,backdropUV).rgb;
+    if(uMusicMix>0.0) background=mix(background,texture(uMusicBackdrop,backdropUV).rgb,uMusicMix);
+  }
   bool extended=uBackdropScale>1.0;
   vec2 ambient=vec2(1.0,0.0);
   // Only over-range RGB controls need the undecorated cache representation.

@@ -7,7 +7,7 @@ flat in float vSunClearance;
 layout(location=0) out vec4 outColor;
 uniform highp sampler2D uSurface, uClouds, uCities, uWater;
 uniform vec2 uGain;
-uniform bool uFixedPoint;
+uniform bool uFixedPoint, uHdr;
 uniform vec4 uEarthLighting; // ground albedo, atmospheric scattering, sea and land reflectivity
 uniform vec2 uCloudLighting; // reflectance and coverage of the high-detail cloud layer
 uniform vec2 uGlintPower; // sea and land exponents of the captured reflection lookup
@@ -319,9 +319,11 @@ void main() {
     vec3 display = mix(linearToSrgb(max(lighting,0.0)),lighting,seaShare*(1.0-solarShare)*headroom);
     // Android can dim the wallpaper after HDR encoding, collapsing many shadow pixels to one code.
     // Dither the dark planet before that conversion and keep black, space and daylight intact.
-    float shadow = planet * (1.0-smoothstep(10./255.,25./255.,max(display.r,max(display.g,display.b))));
-    float threshold = fract(52.9829189*fract(dot(gl_FragCoord.yx,vec2(.06711056,.00583715))));
-    display += (2.0*threshold-1.0)*shadow*min(display,vec3(1.5/255.));
+    if (uHdr) {
+        float shadow = planet * (1.0-smoothstep(10./255.,25./255.,max(display.r,max(display.g,display.b))));
+        float threshold = fract(52.9829189*fract(dot(gl_FragCoord.yx,vec2(.06711056,.00583715))));
+        display += (2.0*threshold-1.0)*shadow*min(display,vec3(1.5/255.));
+    }
     display *= uGain.y;
     if (uFixedPoint) display /= max(1.0, max(display.r, max(display.g, display.b)));
     outColor = vec4(display,mix(solarShare,1.0,rimShare));
